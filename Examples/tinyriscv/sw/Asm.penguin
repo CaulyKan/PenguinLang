@@ -116,39 +116,41 @@ namespace tinyriscv {
                 if (v.is_some() && v.some >= 0 && v.some <= 31) { return v.some; }
             }
         }
-        if (name == "zero") { return 0; }
-        if (name == "ra") { return 1; }
-        if (name == "sp") { return 2; }
-        if (name == "gp") { return 3; }
-        if (name == "tp") { return 4; }
-        if (name == "t0") { return 5; }
-        if (name == "t1") { return 6; }
-        if (name == "t2") { return 7; }
-        if (name == "s0" || name == "fp") { return 8; }
-        if (name == "s1") { return 9; }
-        if (name == "a0") { return 10; }
-        if (name == "a1") { return 11; }
-        if (name == "a2") { return 12; }
-        if (name == "a3") { return 13; }
-        if (name == "a4") { return 14; }
-        if (name == "a5") { return 15; }
-        if (name == "a6") { return 16; }
-        if (name == "a7") { return 17; }
-        if (name == "s2") { return 18; }
-        if (name == "s3") { return 19; }
-        if (name == "s4") { return 20; }
-        if (name == "s5") { return 21; }
-        if (name == "s6") { return 22; }
-        if (name == "s7") { return 23; }
-        if (name == "s8") { return 24; }
-        if (name == "s9") { return 25; }
-        if (name == "s10") { return 26; }
-        if (name == "s11") { return 27; }
-        if (name == "t3") { return 28; }
-        if (name == "t4") { return 29; }
-        if (name == "t5") { return 30; }
-        if (name == "t6") { return 31; }
-        return -1;
+        return match (name) {
+            "zero"      => 0;
+            "ra"        => 1;
+            "sp"        => 2;
+            "gp"        => 3;
+            "tp"        => 4;
+            "t0"        => 5;
+            "t1"        => 6;
+            "t2"        => 7;
+            "s0" | "fp" => 8;
+            "s1"        => 9;
+            "a0"        => 10;
+            "a1"        => 11;
+            "a2"        => 12;
+            "a3"        => 13;
+            "a4"        => 14;
+            "a5"        => 15;
+            "a6"        => 16;
+            "a7"        => 17;
+            "s2"        => 18;
+            "s3"        => 19;
+            "s4"        => 20;
+            "s5"        => 21;
+            "s6"        => 22;
+            "s7"        => 23;
+            "s8"        => 24;
+            "s9"        => 25;
+            "s10"       => 26;
+            "s11"       => 27;
+            "t3"        => 28;
+            "t4"        => 29;
+            "t5"        => 30;
+            "t6"        => 31;
+            _           => -1;
+        };
     }
 
     // ── instruction encoders ─────────────────────────────────────────────
@@ -259,14 +261,16 @@ namespace tinyriscv {
             let c: i64 = string_char_code_at(s, i);
             if (c == 92 && i + 1 < n) {
                 let e: i64 = string_char_code_at(s, i + 1);
-                if (e == 110) { out.append("\n"); }
-                else if (e == 116) { out.append("\t"); }
-                else if (e == 114) { out.append("\r"); }
-                else if (e == 48) { out.append(string_char_at("\0", 0)); }
-                else if (e == 92) { out.append("\\"); }
-                else if (e == 34) { out.append("\""); }
-                else if (e == 39) { out.append("'"); }
-                else { out.append(string_char_at(s, i + 1)); }
+                match (e) {
+                    110 => { out.append("\n"); };    // \n
+                    116 => { out.append("\t"); };    // \t
+                    114 => { out.append("\r"); };    // \r
+                    48  => { out.append(string_char_at("\0", 0)); };  // \0
+                    92  => { out.append("\\"); };    // backslash
+                    34  => { out.append("\""); };    // double quote
+                    39  => { out.append("'"); };     // single quote
+                    _   => { out.append(string_char_at(s, i + 1)); };
+                };
                 i = i + 2;
             } else {
                 out.append(string_char_at(s, i));
@@ -335,40 +339,36 @@ namespace tinyriscv {
 
     fun encode_item(names: mut TList<string>, addrs: mut TList<i64>, it: mut AsmItem) -> u32 {
         let m: string = it.mnem;
-        if (m == "lui") {
-            let imm: Option<i64> = esl.parse_int(it.b);
-            return enc_u(cast<u32>(0x37), reg_num(it.a), imm.some);
-        }
-        if (m == "addi") {
-            let imm: Option<i64> = esl.parse_int(it.c);
-            return enc_i(cast<u32>(0x13), reg_num(it.a), 0, reg_num(it.b), imm.some);
-        }
-        if (m == "andi") {
-            let imm: Option<i64> = esl.parse_int(it.c);
-            return enc_i(cast<u32>(0x13), reg_num(it.a), 7, reg_num(it.b), imm.some);
-        }
-        if (m == "lbu") {
-            let mem: mut StrPair = split_memop(it.b);
-            return enc_i(cast<u32>(0x03), reg_num(it.a), 4, reg_num(mem.b), resolve_memoff(names, addrs, mem.a));
-        }
-        if (m == "lw") {
-            let mem: mut StrPair = split_memop(it.b);
-            return enc_i(cast<u32>(0x03), reg_num(it.a), 2, reg_num(mem.b), resolve_memoff(names, addrs, mem.a));
-        }
-        if (m == "sw") {
-            let mem: mut StrPair = split_memop(it.b);
-            return enc_s(cast<u32>(0x23), 2, reg_num(mem.b), reg_num(it.a), resolve_memoff(names, addrs, mem.a));
-        }
-        if (m == "beq") {
-            return enc_b(cast<u32>(0x63), 0, reg_num(it.a), reg_num(it.b), resolve_target(names, addrs, it.c, it.addr));
-        }
-        if (m == "bne") {
-            return enc_b(cast<u32>(0x63), 1, reg_num(it.a), reg_num(it.b), resolve_target(names, addrs, it.c, it.addr));
-        }
-        if (m == "jal") {
-            return enc_j(cast<u32>(0x6F), reg_num(it.a), resolve_target(names, addrs, it.b, it.addr));
-        }
-        return cast<u32>(0);
+        return match (m) {
+            "lui" => {
+                let imm: Option<i64> = esl.parse_int(it.b);
+                enc_u(cast<u32>(0x37), reg_num(it.a), imm.some)
+            };
+            "addi" => {
+                let imm: Option<i64> = esl.parse_int(it.c);
+                enc_i(cast<u32>(0x13), reg_num(it.a), 0, reg_num(it.b), imm.some)
+            };
+            "andi" => {
+                let imm: Option<i64> = esl.parse_int(it.c);
+                enc_i(cast<u32>(0x13), reg_num(it.a), 7, reg_num(it.b), imm.some)
+            };
+            "lbu" => {
+                let mem: mut StrPair = split_memop(it.b);
+                enc_i(cast<u32>(0x03), reg_num(it.a), 4, reg_num(mem.b), resolve_memoff(names, addrs, mem.a))
+            };
+            "lw" => {
+                let mem: mut StrPair = split_memop(it.b);
+                enc_i(cast<u32>(0x03), reg_num(it.a), 2, reg_num(mem.b), resolve_memoff(names, addrs, mem.a))
+            };
+            "sw" => {
+                let mem: mut StrPair = split_memop(it.b);
+                enc_s(cast<u32>(0x23), 2, reg_num(mem.b), reg_num(it.a), resolve_memoff(names, addrs, mem.a))
+            };
+            "beq" => enc_b(cast<u32>(0x63), 0, reg_num(it.a), reg_num(it.b), resolve_target(names, addrs, it.c, it.addr));
+            "bne" => enc_b(cast<u32>(0x63), 1, reg_num(it.a), reg_num(it.b), resolve_target(names, addrs, it.c, it.addr));
+            "jal" => enc_j(cast<u32>(0x6F), reg_num(it.a), resolve_target(names, addrs, it.b, it.addr));
+            _     => cast<u32>(0);
+        };
     }
 
     // Assemble `src` into newline-separated 8-hex-digit words.
@@ -444,46 +444,44 @@ namespace tinyriscv {
                 }
             }
 
-            // pseudo-op expansion (sizes fixed: li = 2 instructions)
-            if (mnem == "li") {
-                let imm: Option<i64> = esl.parse_int(ob);
-                let hi: i64 = floor_shift(imm.some + 2048, 12);
-                let lo: i64 = imm.some - lshift(hi, 12);
-                push_instr(items, off, "lui", oa, cast<string>(hi), "");
-                off = off + 4;
-                push_instr(items, off, "addi", oa, oa, cast<string>(lo));
-                off = off + 4;
-                continue;
-            }
-            if (mnem == "j") {
-                push_instr(items, off, "jal", "x0", oa, "");
-                off = off + 4;
-                continue;
-            }
-            if (mnem == "jal" && oc == "" && ob != "") {
-                // one-operand jal: link into ra
-                push_instr(items, off, "jal", "ra", ob, "");
-                off = off + 4;
-                continue;
-            }
-            if (mnem == "beqz") {
-                push_instr(items, off, "beq", oa, "x0", ob);
-                off = off + 4;
-                continue;
-            }
-            if (mnem == "bnez") {
-                push_instr(items, off, "bne", oa, "x0", ob);
-                off = off + 4;
-                continue;
-            }
-            if (mnem == "nop") {
-                push_instr(items, off, "addi", "x0", "x0", "0");
-                off = off + 4;
-                continue;
-            }
-
-            push_instr(items, off, mnem, oa, ob, oc);
-            off = off + 4;
+            // pseudo-op expansion (sizes fixed: li = 2 instructions); the
+            // fallback arm emits the mnemonic as a real instruction
+            match (mnem) {
+                "li" => {
+                    let imm: Option<i64> = esl.parse_int(ob);
+                    let hi: i64 = floor_shift(imm.some + 2048, 12);
+                    let lo: i64 = imm.some - lshift(hi, 12);
+                    push_instr(items, off, "lui", oa, cast<string>(hi), "");
+                    off = off + 4;
+                    push_instr(items, off, "addi", oa, oa, cast<string>(lo));
+                    off = off + 4;
+                };
+                "j" => {
+                    push_instr(items, off, "jal", "x0", oa, "");
+                    off = off + 4;
+                };
+                "jal" if (oc == "" && ob != "") => {
+                    // one-operand jal: link into ra
+                    push_instr(items, off, "jal", "ra", ob, "");
+                    off = off + 4;
+                };
+                "beqz" => {
+                    push_instr(items, off, "beq", oa, "x0", ob);
+                    off = off + 4;
+                };
+                "bnez" => {
+                    push_instr(items, off, "bne", oa, "x0", ob);
+                    off = off + 4;
+                };
+                "nop" => {
+                    push_instr(items, off, "addi", "x0", "x0", "0");
+                    off = off + 4;
+                };
+                _ => {
+                    push_instr(items, off, mnem, oa, ob, oc);
+                    off = off + 4;
+                };
+            };
         }
 
         // Pass B: encode.
@@ -491,33 +489,37 @@ namespace tinyriscv {
         let i: mut i64 = 0;
         while (i < items.size()) {
             let it: mut AsmItem = cast<mut AsmItem>(items.at(i).some);
-            if (it.kind == 0) {
-                out.append("0x" + esl.hex8(encode_item(names, addrs, it)));
-                out.append("\n");
-            } else if (it.kind == 1) {
-                // pack bytes little-endian into words, NUL-padded
-                let nb: i64 = string_length(it.data);
-                let words: i64 = (nb + 3) / 4;
-                let w: mut i64 = 0;
-                while (w < words) {
-                    let word: mut u32 = cast<u32>(0);
-                    let b: mut i64 = 3;
-                    while (b >= 0) {
-                        let idx: i64 = w * 4 + b;
-                        if (idx < nb) {
-                            word = cast<u32>(cast<i64>(word) | lshift(string_char_code_at(it.data, idx) & 255, b * 8));
-                        }
-                        b = b - 1;
-                    }
-                    out.append("0x" + esl.hex8(word));
+            match (it.kind) {
+                0 => {
+                    out.append("0x" + esl.hex8(encode_item(names, addrs, it)));
                     out.append("\n");
-                    w = w + 1;
-                }
-            } else {
-                let v: Option<i64> = esl.parse_int(it.data);
-                out.append("0x" + esl.hex8(cast<u32>(v.some)));
-                out.append("\n");
-            }
+                };
+                1 => {
+                    // pack bytes little-endian into words, NUL-padded
+                    let nb: i64 = string_length(it.data);
+                    let words: i64 = (nb + 3) / 4;
+                    let w: mut i64 = 0;
+                    while (w < words) {
+                        let word: mut u32 = cast<u32>(0);
+                        let b: mut i64 = 3;
+                        while (b >= 0) {
+                            let idx: i64 = w * 4 + b;
+                            if (idx < nb) {
+                                word = cast<u32>(cast<i64>(word) | lshift(string_char_code_at(it.data, idx) & 255, b * 8));
+                            }
+                            b = b - 1;
+                        }
+                        out.append("0x" + esl.hex8(word));
+                        out.append("\n");
+                        w = w + 1;
+                    }
+                };
+                _ => {
+                    let v: Option<i64> = esl.parse_int(it.data);
+                    out.append("0x" + esl.hex8(cast<u32>(v.some)));
+                    out.append("\n");
+                };
+            };
             i = i + 1;
         }
         return out.to_string();

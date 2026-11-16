@@ -47,6 +47,13 @@ public enum ErrorCode
     // ── Enum ──
     E_ENUM_VARIANT,        // Enum variant error (name, arity)
 
+    // ── Pattern matching (match expression) ──
+    E_MATCH_NOT_EXHAUSTIVE,     // match is missing variants / has no wildcard fallback
+    E_UNREACHABLE_MATCH_ARM,    // arm fully covered by earlier unguarded arms
+    E_PATTERN_TYPE_MISMATCH,    // pattern does not fit the scrutinee type
+    E_DUPLICATE_PATTERN_BINDING,// same binding name bound twice in one arm
+    E_MATCH_SCRUTINEE_NOT_MATCHABLE, // scrutinee type has no matchable shape (interface/class)
+
     // ── Iterator / yield ──
     E_ITERATOR_INVALID,    // For-loop iterator error
     E_YIELD_CONTEXT,       // Yield outside generator / return mismatch

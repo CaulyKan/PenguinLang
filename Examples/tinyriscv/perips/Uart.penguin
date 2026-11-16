@@ -72,23 +72,22 @@ namespace tinyriscv {
         impl IBusSlave {
             fun bus_read(this, addr: u32) -> u32 {
                 let r: u32 = bits(addr, 3, 0);
-                if (r == cast<u32>(4)) {
-                    if (this.busy()) { return cast<u32>(1); }
-                    return cast<u32>(0);
-                }
-                if (r == cast<u32>(0)) { return this.ctrl; }
-                if (r == cast<u32>(8)) { return this.baud; }
-                return cast<u32>(0);
+                return match (r) {
+                    // STATUS: bit0 tx_busy
+                    0 => this.ctrl;
+                    4 => { if (this.busy()) { cast<u32>(1) } else { cast<u32>(0) } };
+                    8 => this.baud;
+                    _ => cast<u32>(0);
+                };
             }
             fun bus_write(mut this, addr: u32, w: u32) {
                 let r: u32 = bits(addr, 3, 0);
-                if (r == cast<u32>(0)) {
-                    this.ctrl = w;
-                } else if (r == cast<u32>(8)) {
-                    this.baud = w;
-                } else if (r == cast<u32>(12)) {
-                    this.start_tx(w);
-                }
+                match (r) {
+                    0  => { this.ctrl = w; };       // CTRL
+                    8  => { this.baud = w; };       // BAUD
+                    12 => { this.start_tx(w); };    // TXDATA
+                    _  => {};
+                };
             }
         }
     }

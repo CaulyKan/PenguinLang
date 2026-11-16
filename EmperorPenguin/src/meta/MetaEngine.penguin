@@ -1579,6 +1579,42 @@ class MetaEngine {
             r.is_tick_unit = we.is_tick_unit;
             return new Expression.wait_expr(r);
         }
+        if (expr is Expression.try_bind) {
+            let tb: TryBindExpression = expr.try_bind;
+            let r: mut TryBindExpression = new TryBindExpression();
+            r.variable_name = tb.variable_name;
+            if (tb.type_spec.is_some()) { r.type_spec = new Option<TypeSpecifier>.some(tb.type_spec.some); }
+            if (tb.rhs.is_some()) { r.rhs = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(tb.rhs.some)); }
+            r.location = tb.location;
+            return new Expression.try_bind(r);
+        }
+        if (expr is Expression.match_expr) {
+            // The binding-time match rewrite (BindExprMatch) moves arm
+            // guards/bodies into synthesized if/try-bind chains LONG after
+            // this walk — a bare compiler() call (or #defined/#error/another
+            // #fun) inside an arm body must be rewritten HERE, while the
+            // tree is still a match. Without this case the arm subtrees fell
+            // through to the leaf passthrough unvisited and unit-B binding
+            // failed with "Cannot resolve symbol 'compiler'" (calls in plain
+            // if/else blocks worked because if_expr has a case above) — the
+            // MetaMatchArmCompilerSymbol sentinel.
+            let me: MatchExpression = expr.match_expr;
+            let r: mut MatchExpression = new MatchExpression();
+            r.location = me.location;
+            if (me.scrutinee.is_some()) { r.scrutinee = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(me.scrutinee.some)); }
+            let ai: mut i64 = 0;
+            while (ai < cast<i64>(me.arms.size())) {
+                let arm: MatchArm = me.arms.at(cast<u64>(ai)).some;
+                let ra: mut MatchArm = new MatchArm();
+                ra.pattern = arm.pattern;
+                if (arm.guard.is_some()) { ra.guard = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(arm.guard.some)); }
+                if (arm.body.is_some()) { ra.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(arm.body.some)); }
+                ra.location = arm.location;
+                r.arms.push(ra);
+                ai = ai + 1;
+            }
+            return new Expression.match_expr(r);
+        }
         // Leaves: pass through unchanged
         return expr;
     }

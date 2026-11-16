@@ -1817,6 +1817,15 @@ namespace BabyPenguin.SemanticInterface
                     if (Model.ResolveShortSymbol(tb.VariableName!.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tb.ScopeId) == null)
                         AddVariableSymbol(tb.VariableName!.Name, true, new Or<string, IType>(TryBindBindType(tb)), tb.SourceLocation, null, false, null, Mutability.Unspecified, tb.ScopeId);
                     return Model.BasicTypeNodes.Bool.ToType(Mutability.Immutable);
+                case MatchExpression m:
+                    {
+                        // A match is rewritten at binding time into an
+                        // if/try-bind/is/== chain (memoized on the node —
+                        // AddExpression reuses the same subtree); its type is
+                        // the chain's type. See MatchRewriter.
+                        var rewritten = MatchRewriter.EnsureRewritten(m, this);
+                        return ResolveExpressionType(rewritten);
+                    }
                 case Expression exp:
                     return ResolveExpressionType(exp.SubExpression!);
                 case LogicalOrExpression exp:
@@ -2048,6 +2057,8 @@ namespace BabyPenguin.SemanticInterface
                             return ResolveExpressionType(exp.WhileExpression!);
                         case PrimaryExpression.Type.Cast:
                             return ResolveExpressionType(exp.CastExpression!);
+                        case PrimaryExpression.Type.MatchExpression:
+                            return ResolveExpressionType(exp.MatchExpression!);
                     }
                     break;
                 case NewExpression exp:
@@ -3057,6 +3068,23 @@ namespace BabyPenguin.SemanticInterface
                 case TryBindExpression tb:
                     AddGeneralTryBind(tb, to, isVariableInitialize);
                     break;
+                case MatchExpression m:
+                    {
+                        // Compile the match by rewriting it (once, memoized)
+                        // into an if/try-bind/is/== chain: evaluate the
+                        // scrutinee ONCE into the memoized `$m` temp symbol,
+                        // register the synthesized `let` declarations, then
+                        // compile the chain through the normal paths.
+                        // ResolveExpressionType(m) already ran above (the
+                        // `to` allocation), so EnsureRewritten is a memo hit.
+                        var rewritten = MatchRewriter.EnsureRewritten(m, this);
+                        var scrutSym = m.ScrutineeTempSymbol
+                            ?? throw new BabyPenguinException("match rewrite is missing its scrutinee symbol", m.SourceLocation, code: ErrorCode.E_INTERNAL);
+                        AddExpression(m.Scrutinee!, false, scrutSym);
+                        MatchRewriter.RegisterSynthesizedDeclarations(m, this);
+                        AddExpression(rewritten, isVariableInitialize, to);
+                    }
+                    break;
                 case Expression exp:
                     {
                         AddExpression(exp.SubExpression!, isVariableInitialize, to);
@@ -3478,6 +3506,9 @@ namespace BabyPenguin.SemanticInterface
                             break;
                         case PrimaryExpression.Type.Cast:
                             AddExpression(exp.CastExpression!, isVariableInitialize, to);
+                            break;
+                        case PrimaryExpression.Type.MatchExpression:
+                            AddExpression(exp.MatchExpression!, isVariableInitialize, to);
                             break;
                         default:
                             break;

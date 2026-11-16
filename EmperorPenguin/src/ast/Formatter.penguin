@@ -424,7 +424,7 @@ fun space_before_lparen(prev: string) -> bool {
     // declarations and casts glue to their argument list.
     return prev == "if" || prev == "while" || prev == "for" || prev == "catch"
         || prev == "elif" || prev == "return" || prev == "wait" || prev == "connect"
-        || prev == "emit" || prev == "on";
+        || prev == "emit" || prev == "on" || prev == "match";
 }
 
 }

@@ -211,6 +211,12 @@ namespace emperor {
                     this.advance_chars(5);
                     continue;
                 }
+                if (this.match_keyword("match")) {
+                    tokens.push(new Token(new TokenType.Match(), "match", new SourceLocation(this.filename, this.line, this.col)));
+                    this.col = this.col + 5;
+                    this.advance_chars(5);
+                    continue;
+                }
                 if (this.match_keyword("async")) {
                     tokens.push(new Token(new TokenType.Async(), "async", new SourceLocation(this.filename, this.line, this.col)));
                     this.col = this.col + 5;
@@ -448,6 +454,12 @@ namespace emperor {
                 }
                 if (this.match_string("==")) {
                     tokens.push(new Token(new TokenType.EqualEqual(), "==", new SourceLocation(this.filename, this.line, this.col)));
+                    this.col = this.col + 2;
+                    this.advance_chars(2);
+                    continue;
+                }
+                if (this.match_string("=>")) {
+                    tokens.push(new Token(new TokenType.FatArrow(), "=>", new SourceLocation(this.filename, this.line, this.col)));
                     this.col = this.col + 2;
                     this.advance_chars(2);
                     continue;

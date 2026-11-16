@@ -42,19 +42,14 @@ namespace tinyriscv {
 
     // Emit the field-extraction statements for one format.
     #fun gen_field_stmts(e: mut InsnEntry) -> string {
-        if (e.fmt == "U") {
-            return "d.rd = bits(w, 11, 7); d.imm = cast<u32>(cast<i64>(w) & cast<i64>(0xFFFFF000));";
-        }
-        if (e.fmt == "I") {
-            return "d.rd = bits(w, 11, 7); d.rs1 = bits(w, 19, 15); d.imm = sext(bits(w, 31, 20), 12);";
-        }
-        if (e.fmt == "S") {
-            return "d.rs1 = bits(w, 19, 15); d.rs2 = bits(w, 24, 20); d.imm = sext(cast<u32>(lshift(cast<i64>(bits(w, 31, 25)), 5) | cast<i64>(bits(w, 11, 7))), 12);";
-        }
-        if (e.fmt == "B") {
-            return "d.rs1 = bits(w, 19, 15); d.rs2 = bits(w, 24, 20); d.imm = sext(cast<u32>(lshift(cast<i64>(bit(w, 31)), 12) | lshift(cast<i64>(bits(w, 30, 25)), 5) | lshift(cast<i64>(bits(w, 11, 8)), 1) | lshift(cast<i64>(bit(w, 7)), 11)), 13);";
-        }
-        return "d.rd = bits(w, 11, 7); d.imm = sext(cast<u32>(lshift(cast<i64>(bit(w, 31)), 20) | lshift(cast<i64>(bits(w, 30, 21)), 1) | lshift(cast<i64>(bit(w, 20)), 11) | lshift(cast<i64>(bits(w, 19, 12)), 12)), 21);";
+        return match (e.fmt) {
+            "U" => "d.rd = bits(w, 11, 7); d.imm = cast<u32>(cast<i64>(w) & cast<i64>(0xFFFFF000));";
+            "I" => "d.rd = bits(w, 11, 7); d.rs1 = bits(w, 19, 15); d.imm = sext(bits(w, 31, 20), 12);";
+            "S" => "d.rs1 = bits(w, 19, 15); d.rs2 = bits(w, 24, 20); d.imm = sext(cast<u32>(lshift(cast<i64>(bits(w, 31, 25)), 5) | cast<i64>(bits(w, 11, 7))), 12);";
+            "B" => "d.rs1 = bits(w, 19, 15); d.rs2 = bits(w, 24, 20); d.imm = sext(cast<u32>(lshift(cast<i64>(bit(w, 31)), 12) | lshift(cast<i64>(bits(w, 30, 25)), 5) | lshift(cast<i64>(bits(w, 11, 8)), 1) | lshift(cast<i64>(bit(w, 7)), 11)), 13);";
+            // J format
+            _   => "d.rd = bits(w, 11, 7); d.imm = sext(cast<u32>(lshift(cast<i64>(bit(w, 31)), 20) | lshift(cast<i64>(bits(w, 30, 21)), 1) | lshift(cast<i64>(bit(w, 20)), 11) | lshift(cast<i64>(bits(w, 19, 12)), 12)), 21);";
+        };
     }
 
     // Generate the whole decode function: reset defaults, then an

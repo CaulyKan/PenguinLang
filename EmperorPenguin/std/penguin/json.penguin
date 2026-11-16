@@ -131,34 +131,42 @@ enum JsonValue {
     fun is_error(this) -> bool { return this is JsonValue.json_error; }
 
     fun as_bool(this) -> bool {
-        if (this is JsonValue.json_bool) { return this.json_bool; }
-        if (this is JsonValue.json_int) { return string_to_int(this.json_int) != 0; }
-        if (this is JsonValue.json_string) { return this.json_string == "true"; }
-        return false;
+        return match (this) {
+            json_bool(b)   => b;
+            json_int(t)    => string_to_int(t) != 0;
+            json_string(s) => s == "true";
+            _              => false;
+        };
     }
 
     fun as_i64(this) -> i64 {
-        if (this is JsonValue.json_int) { return string_to_int(this.json_int); }
-        if (this is JsonValue.json_float) { return cast<i64>(_parse_float_text(this.json_float)); }
-        if (this is JsonValue.json_string) { return string_to_int(this.json_string); }
-        if (this is JsonValue.json_bool) { if (this.json_bool) { return 1; } return 0; }
-        return 0;
+        return match (this) {
+            json_int(t)    => string_to_int(t);
+            json_float(t)  => cast<i64>(_parse_float_text(t));
+            json_string(t) => string_to_int(t);
+            json_bool(b)   => if (b) { 1 } else { 0 };
+            _              => 0;
+        };
     }
 
     fun as_f64(this) -> f64 {
-        if (this is JsonValue.json_float) { return _parse_float_text(this.json_float); }
-        if (this is JsonValue.json_int) { return cast<f64>(string_to_int(this.json_int)); }
-        if (this is JsonValue.json_string) { return _parse_float_text(this.json_string); }
-        if (this is JsonValue.json_bool) { if (this.json_bool) { return 1.0; } return 0.0; }
-        return 0.0;
+        return match (this) {
+            json_float(t)  => _parse_float_text(t);
+            json_int(t)    => cast<f64>(string_to_int(t));
+            json_string(t) => _parse_float_text(t);
+            json_bool(b)   => if (b) { 1.0 } else { 0.0 };
+            _              => 0.0;
+        };
     }
 
     fun as_string(this) -> string {
-        if (this is JsonValue.json_string) { return this.json_string; }
-        if (this is JsonValue.json_int) { return this.json_int; }
-        if (this is JsonValue.json_float) { return this.json_float; }
-        if (this is JsonValue.json_bool) { if (this.json_bool) { return "true"; } return "false"; }
-        return "";
+        return match (this) {
+            json_string(s) => s;
+            json_int(t)    => t;
+            json_float(t)  => t;
+            json_bool(b)   => if (b) { "true" } else { "false" };
+            _              => "";
+        };
     }
 
     // Defensive: wrong variant -> a fresh empty container (callers gate on is_*).
@@ -286,29 +294,31 @@ class JsonWriter {
     // Write an arbitrary JsonValue (DOM path). Number variants emit their
     // verbatim token text so the original spelling round-trips.
     fun value(mut this, v: JsonValue) {
-        if (v is JsonValue.json_null) { this.value_null(); }
-        else if (v is JsonValue.json_bool) { this.value_bool(v.json_bool); }
-        else if (v is JsonValue.json_int) { this._value_text(v.json_int); }
-        else if (v is JsonValue.json_float) { this._value_text(v.json_float); }
-        else if (v is JsonValue.json_string) { this.value_string(v.json_string); }
-        else if (v is JsonValue.json_array) {
-            this.begin_array();
-            let i: mut u64 = 0;
-            while (i < v.json_array.size()) {
-                this.value(v.json_array.at(i).some);
-                i = i + 1;
-            }
-            this.end_array();
-        } else if (v is JsonValue.json_object) {
-            this.begin_object();
-            for (let _k in v.json_object.iter_keys()) {
-                this.key(_k);
-                this.value(v.json_object.get(_k).some);
-            }
-            this.end_object();
-        } else {
-            this.value_null();
-        }
+        match (v) {
+            json_null      => { this.value_null(); };
+            json_bool(b)   => { this.value_bool(b); };
+            json_int(t)    => { this._value_text(t); };
+            json_float(t)  => { this._value_text(t); };
+            json_string(s) => { this.value_string(s); };
+            json_array(a)  => {
+                this.begin_array();
+                let i: mut u64 = 0;
+                while (i < a.size()) {
+                    this.value(a.at(i).some);
+                    i = i + 1;
+                }
+                this.end_array();
+            };
+            json_object(o) => {
+                this.begin_object();
+                for (let _k in o.iter_keys()) {
+                    this.key(_k);
+                    this.value(o.get(_k).some);
+                }
+                this.end_object();
+            };
+            _              => { this.value_null(); };
+        };
     }
 
     fun to_string(this) -> string { return this.sb.to_string(); }
@@ -962,11 +972,10 @@ fun _unicode_escape(code: i64) -> string {
     if (json_deserializable_type(T)) {
         impl std.IJsonSerializable<__builtin.Option<T>> {
             fun json_serialize(this) -> string {
-                if (this is __builtin.Option<T>.some) {
-                    return this.some.json_serialize();
-                } else {
-                    return "null";
-                }
+                return match (this) {
+                    some(v) => v.json_serialize();
+                    none    => "null";
+                };
             }
             fun json_deserialize(json: string) -> mut __builtin.Option<T> {
                 if (json == "null") {

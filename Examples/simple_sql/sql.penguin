@@ -287,11 +287,12 @@
 
 // SQL comparison operator -> penguin operator
 #fun _sql_cmp_op(op: string, sql: string) -> string {
-    if (op == "=" || op == "==") { return "=="; }
-    if (op == "!=" || op == "<>") { return "!="; }
-    if (op == "<" || op == "<=" || op == ">" || op == ">=") { return op; }
-    compiler().error("simple_sql: '" + op + "' is not a comparison operator in: " + sql);
-    return "==";
+    return match (op) {
+        "=" | "=="              => "==";
+        "!=" | "<>"             => "!=";
+        "<" | "<=" | ">" | ">=" => op;
+        t                       => { compiler().error("simple_sql: '" + t + "' is not a comparison operator in: " + sql); "==" };
+    };
 }
 
 // col cmp value (the primary of the WHERE grammar)
@@ -670,9 +671,10 @@
         return compiler().create_expression("0");
     }
     let kw: string = _sql_lower(toks.at(cast<u64>(0)).some);
-    if (kw == "update") { return _sql_gen_update(toks, args, sql); }
-    if (kw == "insert") { return _sql_gen_insert(toks, args, sql); }
-    if (kw == "delete") { return _sql_gen_delete(toks, args, sql); }
-    compiler().error("simple_sql: #sql_execute supports UPDATE / INSERT / DELETE, got: " + sql);
-    return compiler().create_expression("0");
+    return match (kw) {
+        "update" => _sql_gen_update(toks, args, sql);
+        "insert" => _sql_gen_insert(toks, args, sql);
+        "delete" => _sql_gen_delete(toks, args, sql);
+        _        => { compiler().error("simple_sql: #sql_execute supports UPDATE / INSERT / DELETE, got: " + sql); compiler().create_expression("0") };
+    };
 }

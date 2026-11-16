@@ -201,14 +201,48 @@ class ValidateControlFlowPass {
         }
     }
 
+    // An empty statement: an expression statement with no bound expression,
+    // or one wrapping a void literal (the parser emits `;` as
+    // ExpressionStatement(void)). Trailing empty statements never change a
+    // block's control flow — without skipping them, `fun f() -> T { if (c)
+    // { return a; } else { return b; }; }` (block-like statement + trailing
+    // `;`) would be judged as not returning, while the same body without the
+    // semicolon passes.
+    fun is_empty_stmt(this, stmt: BoundStatement) -> bool {
+        if (stmt is BoundStatement.expression) {
+            let es: BoundExpressionStatement = stmt.expression;
+            if (es.expression.is_none()) { return true; }
+            if (es.expression.some is BoundExpression.literal) {
+                let lit: BoundLiteralExpression = es.expression.some.literal;
+                if (lit.literal_kind is LiteralKind.VoidLiteral) { return true; }
+            }
+        }
+        return false;
+    }
+
+    // The last statement that carries control flow: scans back past trailing
+    // empty statements. none when every statement is empty (or the list is
+    // empty).
+    fun last_effective_stmt(this, stmts: _utils.List<BoundStatement>) -> Option<BoundStatement> {
+        let i: mut i64 = cast<i64>(stmts.size()) - 1;
+        while (i >= 0) {
+            let s: BoundStatement = stmts.at(cast<u64>(i)).some;
+            if (!this.is_empty_stmt(s)) {
+                return new Option<BoundStatement>.some(s);
+            }
+            i = i - 1;
+        }
+        return new Option<BoundStatement>.none();
+    }
+
     fun expr_always_returns(this, expr: BoundExpression) -> bool {
         _utils.trace_enter("Enter expr_always_returns");
         if (expr is BoundExpression.code_block) {
             let cb: BoundCodeBlockExpression = expr.code_block;
-            if (cast<i64>(cb.statements.size()) == 0) { return false; }
-            let last_idx: i64 = cast<i64>(cb.statements.size()) - 1;
-            let last: BoundStatement = cb.statements.at(cast<u64>(last_idx)).some;
-            return this.stmt_always_returns(last);
+            if (let last := this.last_effective_stmt(cb.statements).some) {
+                return this.stmt_always_returns(last);
+            }
+            return false;
         }
         // Handle if/else if/else chains where else_block is itself an if_expr
         if (expr is BoundExpression.if_expr) {
@@ -253,9 +287,10 @@ class ValidateControlFlowPass {
         }
         if (stmt is BoundStatement.block) {
             let block: BoundBlockStatement = stmt.block;
-            if (cast<i64>(block.statements.size()) == 0) { return false; }
-            let last_idx: i64 = cast<i64>(block.statements.size()) - 1;
-            return this.stmt_always_returns(block.statements.at(cast<u64>(last_idx)).some);
+            if (let last := this.last_effective_stmt(block.statements).some) {
+                return this.stmt_always_returns(last);
+            }
+            return false;
         }
         return false;
     }

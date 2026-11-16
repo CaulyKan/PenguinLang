@@ -32,9 +32,10 @@ namespace tinyriscv {
         // whichever module evaluates first.
         impl IBusMaster {
             fun bus_req(this) -> bool {
-                let s: Option<DecPacket> = this.id_in.current();
-                if (s.is_none()) { return false; }
-                return is_mem_op(s.some.op);
+                return match (this.id_in.current()) {
+                    some(s) => is_mem_op(s.op);
+                    none    => false;
+                };
             }
         }
 

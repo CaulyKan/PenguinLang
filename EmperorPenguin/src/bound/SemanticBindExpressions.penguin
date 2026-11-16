@@ -30,6 +30,7 @@ class BindExpressionsPass {
     literal: mut BindExprLiteral;
     lambda: mut BindExprLambda;
     generator: mut BindExprGenerator;
+    matchexpr: mut BindExprMatch;
 
     fun new(mut this, model: mut SemanticModel) {
         this.model = new Option<SemanticModel>.some(model);
@@ -41,6 +42,7 @@ class BindExpressionsPass {
         this.literal = new BindExprLiteral(this);
         this.lambda = new BindExprLambda(this);
         this.generator = new BindExprGenerator(this);
+        this.matchexpr = new BindExprMatch(this);
     }
 
     fun bind_expression(mut this, expr: Expression, scope: mut BoundScope) -> Option<BoundExpression> {
@@ -121,6 +123,12 @@ class BindExpressionsPass {
             // pattern variable into the current region scope, return a bool
             // expression that writes the payload when the check succeeds.
             return this.castnew.bind_try_bind(expr.try_bind, scope);
+        }
+        if (expr is Expression.match_expr) {
+            // match expression — rewritten at binding time into an equivalent
+            // if / try-bind / is / == chain (BindExprMatch), mirroring
+            // BabyPenguin's MatchRewriter.
+            return this.matchexpr.bind_match(expr.match_expr, scope);
         }
         if (expr is Expression.wait_expr) {
             // wait is a scheduler suspension point — desugared per form into

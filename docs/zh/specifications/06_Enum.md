@@ -24,7 +24,17 @@ let b = new Option<i32>.none();
 ```
 
 ## 检查枚举
-Penguin-lang 支持用 'is' 关键字检查枚举是否匹配某变体。用变体名读取载荷，例如 `a.some`。
+对枚举做分派的首选形式是 `match`——带穷尽性检查并可绑定载荷（见[基本执行流](./02_BasicExecutionFlow.md)）：
+```
+initial {
+    let a = new Option<i32>.some(1);
+    match (a) {
+        some(v) => println("a is some(" + cast<string>(v) + ")");
+        none    => println("a is none");
+    }
+}
+```
+只需要检查单个变体时，'is' 关键字仍然可用。用变体名读取载荷，例如 `a.some`。
 ```
 initial {
 	let a = new Option<i32>.some(1);
@@ -39,6 +49,7 @@ initial {
 ```
 if (cast<string>(a) == cast<string>(b)) { ... }
 ```
+`match` 只按变体分派——不比较载荷，枚举相等仍按上面的 `cast<string>` 方式处理。
 
 ## 枚举成员
 与类一样，枚举可以有自己的成员：

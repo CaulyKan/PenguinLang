@@ -52,6 +52,13 @@ export enum ErrorCode {
     // Enum
     E_ENUM_VARIANT;
 
+    // Match expression (must stay in sync with BabyPenguin ErrorCode.cs)
+    E_MATCH_NOT_EXHAUSTIVE;
+    E_UNREACHABLE_MATCH_ARM;
+    E_PATTERN_TYPE_MISMATCH;
+    E_DUPLICATE_PATTERN_BINDING;
+    E_MATCH_SCRUTINEE_NOT_MATCHABLE;
+
     // Iterator / yield
     E_ITERATOR_INVALID;
     E_YIELD_CONTEXT;
@@ -114,6 +121,11 @@ export fun error_code_name(code: ErrorCode) -> string {
     if (code is ErrorCode.E_NO_CONSTRUCTOR) { return "E_NO_CONSTRUCTOR"; }
     if (code is ErrorCode.E_NEW_INTERFACE) { return "E_NEW_INTERFACE"; }
     if (code is ErrorCode.E_ENUM_VARIANT) { return "E_ENUM_VARIANT"; }
+    if (code is ErrorCode.E_MATCH_NOT_EXHAUSTIVE) { return "E_MATCH_NOT_EXHAUSTIVE"; }
+    if (code is ErrorCode.E_UNREACHABLE_MATCH_ARM) { return "E_UNREACHABLE_MATCH_ARM"; }
+    if (code is ErrorCode.E_PATTERN_TYPE_MISMATCH) { return "E_PATTERN_TYPE_MISMATCH"; }
+    if (code is ErrorCode.E_DUPLICATE_PATTERN_BINDING) { return "E_DUPLICATE_PATTERN_BINDING"; }
+    if (code is ErrorCode.E_MATCH_SCRUTINEE_NOT_MATCHABLE) { return "E_MATCH_SCRUTINEE_NOT_MATCHABLE"; }
     if (code is ErrorCode.E_ITERATOR_INVALID) { return "E_ITERATOR_INVALID"; }
     if (code is ErrorCode.E_YIELD_CONTEXT) { return "E_YIELD_CONTEXT"; }
     if (code is ErrorCode.E_EVENT_INVALID) { return "E_EVENT_INVALID"; }

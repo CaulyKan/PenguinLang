@@ -137,47 +137,53 @@ async fun band_task(kind: i64, img: string, w: i64, h: i64, y0: i64, y1: i64) ->
         let x: mut i64 = 0;
         while (x < w) {
             let v: mut i64 = 0;
-            if (kind == 0) {
-                v = gen_pixel(x, y, w, h);
-            } else if (kind == 4) {
-                // BMP gray extract: img is the raw BMP; (B+G+R)/3 halved
-                // into the pipeline's 0..127 range. Rows are bottom-up.
-                let doff: i64 = le32(img, 10);
-                let row_bytes: i64 = (w * 3 + 3) / 4 * 4;
-                let off: i64 = doff + (h - 1 - y) * row_bytes + x * 3;
-                v = (__builtin.string_char_code_at(img, off)
-                    + __builtin.string_char_code_at(img, off + 1)
-                    + __builtin.string_char_code_at(img, off + 2)) / 6;
-            } else if (kind == 1) {
-                // separable gaussian, horizontal 1-3-5-3-1 / 16
-                v = (at(img, w, h, x - 2, y) + at(img, w, h, x + 2, y)
-                     + 3 * at(img, w, h, x - 1, y) + 3 * at(img, w, h, x + 1, y)
-                     + 5 * at(img, w, h, x, y)) / 16;
-            } else if (kind == 2) {
-                // vertical pass — halo rows come straight from the input
-                v = (at(img, w, h, x, y - 2) + at(img, w, h, x, y + 2)
-                     + 3 * at(img, w, h, x, y - 1) + 3 * at(img, w, h, x, y + 1)
-                     + 5 * at(img, w, h, x, y)) / 16;
-            } else {
-                // sobel Gx/Gy on the blurred image; magnitude, threshold
-                let p00: i64 = at(img, w, h, x - 1, y - 1);
-                let p01: i64 = at(img, w, h, x, y - 1);
-                let p02: i64 = at(img, w, h, x + 1, y - 1);
-                let p10: i64 = at(img, w, h, x - 1, y);
-                let p12: i64 = at(img, w, h, x + 1, y);
-                let p20: i64 = at(img, w, h, x - 1, y + 1);
-                let p21: i64 = at(img, w, h, x, y + 1);
-                let p22: i64 = at(img, w, h, x + 1, y + 1);
-                let gx0: i64 = (p02 + 2 * p12 + p22) - (p00 + 2 * p10 + p20);
-                let gy0: i64 = (p20 + 2 * p21 + p22) - (p00 + 2 * p01 + p02);
-                let gx: i64 = if (gx0 < 0) { -gx0 } else { gx0 };
-                let gy: i64 = if (gy0 < 0) { -gy0 } else { gy0 };
-                if (gx + gy > 48) {
-                    v = 100;
-                } else {
-                    v = 0;
-                }
-            }
+            match (kind) {
+                0 => {
+                    v = gen_pixel(x, y, w, h);
+                };
+                4 => {
+                    // BMP gray extract: img is the raw BMP; (B+G+R)/3 halved
+                    // into the pipeline's 0..127 range. Rows are bottom-up.
+                    let doff: i64 = le32(img, 10);
+                    let row_bytes: i64 = (w * 3 + 3) / 4 * 4;
+                    let off: i64 = doff + (h - 1 - y) * row_bytes + x * 3;
+                    v = (__builtin.string_char_code_at(img, off)
+                        + __builtin.string_char_code_at(img, off + 1)
+                        + __builtin.string_char_code_at(img, off + 2)) / 6;
+                };
+                1 => {
+                    // separable gaussian, horizontal 1-3-5-3-1 / 16
+                    v = (at(img, w, h, x - 2, y) + at(img, w, h, x + 2, y)
+                         + 3 * at(img, w, h, x - 1, y) + 3 * at(img, w, h, x + 1, y)
+                         + 5 * at(img, w, h, x, y)) / 16;
+                };
+                2 => {
+                    // vertical pass — halo rows come straight from the input
+                    v = (at(img, w, h, x, y - 2) + at(img, w, h, x, y + 2)
+                         + 3 * at(img, w, h, x, y - 1) + 3 * at(img, w, h, x, y + 1)
+                         + 5 * at(img, w, h, x, y)) / 16;
+                };
+                _ => {
+                    // sobel Gx/Gy on the blurred image; magnitude, threshold
+                    let p00: i64 = at(img, w, h, x - 1, y - 1);
+                    let p01: i64 = at(img, w, h, x, y - 1);
+                    let p02: i64 = at(img, w, h, x + 1, y - 1);
+                    let p10: i64 = at(img, w, h, x - 1, y);
+                    let p12: i64 = at(img, w, h, x + 1, y);
+                    let p20: i64 = at(img, w, h, x - 1, y + 1);
+                    let p21: i64 = at(img, w, h, x, y + 1);
+                    let p22: i64 = at(img, w, h, x + 1, y + 1);
+                    let gx0: i64 = (p02 + 2 * p12 + p22) - (p00 + 2 * p10 + p20);
+                    let gy0: i64 = (p20 + 2 * p21 + p22) - (p00 + 2 * p01 + p02);
+                    let gx: i64 = if (gx0 < 0) { -gx0 } else { gx0 };
+                    let gy: i64 = if (gy0 < 0) { -gy0 } else { gy0 };
+                    if (gx + gy > 48) {
+                        v = 100;
+                    } else {
+                        v = 0;
+                    }
+                };
+            };
             sb.append(cast<string>(cast<char>(v)));
             x = x + 1;
         }

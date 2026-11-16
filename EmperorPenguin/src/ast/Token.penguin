@@ -45,6 +45,7 @@ namespace emperor {
         LessEqual;
         Assign;
         EqualEqual;
+        FatArrow;
         Greater;
         GreaterEqual;
         Pipe;
@@ -76,6 +77,7 @@ namespace emperor {
         I8;
         If;
         Impl;
+        Match;
         In;
         Initial;
         Interface;
@@ -172,7 +174,10 @@ namespace emperor {
             return token;
         }
 
-        fun match(this, expected: TokenType) -> bool {
+        // Historically `match` — renamed when `match` became a keyword
+        // (match expression round). `take`: consume the token when its type
+        // matches, leaving the stream untouched otherwise.
+        fun take(this, expected: TokenType) -> bool {
             if (cast<string>(this.peek_type()) == cast<string>(expected)) {
                 this.advance();
                 return true;

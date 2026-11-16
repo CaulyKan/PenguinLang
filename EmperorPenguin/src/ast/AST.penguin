@@ -371,6 +371,116 @@ class TryBindExpression {
     }
 }
 
+// `match (scrutinee) { pattern [if guard] => body; ... }` — an exhaustive
+// checked dispatch expression. Like BabyPenguin, the match introduces no IR
+// or bound-layer node: at binding time (BindExprMatch) it is rewritten
+// in-memory into an equivalent if / try-bind / is / == chain and fed back
+// through the existing binder. This node only exists between parse and
+// binding (see .agents/plans/match-expression.md).
+class MatchExpression {
+    scrutinee: mut Option<Expression> = new Option<Expression>.none();
+    arms: mut _utils.List<MatchArm> = new _utils.List<MatchArm>();
+    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    impl IExpression {
+        fun build_text(this: IExpression) -> string {
+            _utils.trace_enter("Enter build_text");
+            let self = cast<MatchExpression>(this);
+            let mut sb = new StringBuilder();
+            sb.append("match (");
+            sb.append(self.scrutinee.some.build_text());
+            sb.append(") {");
+            let i: mut i64 = 0;
+            while (i < cast<i64>(self.arms.size())) {
+                sb.append("\n");
+                sb.append(self.arms.at(cast<u64>(i)).some.build_text());
+                i = i + 1;
+            }
+            sb.append("\n}");
+            return sb.to_string();
+        }
+    }
+}
+
+// One `pattern [if guard] => body;` arm.
+class MatchArm {
+    pattern: mut MatchPattern = new MatchPattern(new MatchPatternKind.Literal());
+    guard: mut Option<Expression> = new Option<Expression>.none();
+    body: mut Option<Expression> = new Option<Expression>.none();
+    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    fun build_text(this) -> string {
+        let guard_text: string = if (this.guard.is_some()) { " if (" + this.guard.some.build_text() + ")" } else { "" };
+        return this.pattern.build_text() + guard_text + " => " + this.body.some.build_text() + ";";
+    }
+}
+
+enum MatchPatternKind {
+    Literal;
+    Name;
+    Or;
+}
+
+// A match pattern. The parser records the SHAPE only; the semantic layer
+// (BindExprMatch) decides, per scrutinee type, whether a bare name is a
+// variant short-name (variant names take priority, Rust rule) or a value
+// binding. Field meanings mirror BabyPenguin's MatchPattern node.
+class MatchPattern {
+    kind: MatchPatternKind = new MatchPatternKind.Literal();
+    // Literal arm text verbatim (`123`, `"abc"`, `true`). A leading `'` marks
+    // a char constant — rejected semantically (V1), like BabyPenguin.
+    literal_text: mut string = "";
+    // `mut` prefix on a name pattern (bare value binding only).
+    has_mut_prefix: mut bool = false;
+    // First (or only) path segment, verbatim including generic arguments
+    // (`Option<i32>`). Parsed via parse_identifierWithGeneric + build_text.
+    first_segment: mut string = "";
+    // Second path segment after `.` (full-path form); "" for short names.
+    last_segment: mut string = "";
+    has_payload: mut bool = false;
+    payload_name: mut string = "";
+    payload_is_mut: mut bool = false;
+    or_members: mut _utils.List<MatchPattern> = new _utils.List<MatchPattern>();
+    location: mut SourceLocation = new SourceLocation("", 0, 0);
+
+    fun new(mut this, kind: mut MatchPatternKind) {
+        this.kind = kind;
+    }
+
+    // The variant name this pattern refers to (short form), i.e. the last
+    // path segment — `none`, `json_null`.
+    fun short_name(this) -> string {
+        if (string_length(this.last_segment) > 0) { return this.last_segment; }
+        return this.first_segment;
+    }
+
+    fun build_text(this) -> string {
+        if (this.kind is MatchPatternKind.Literal) { return this.literal_text; }
+        let mut sb = new StringBuilder();
+        if (this.kind is MatchPatternKind.Or) {
+            let i: mut i64 = 0;
+            while (i < cast<i64>(this.or_members.size())) {
+                if (i > 0) { sb.append(" | "); }
+                sb.append(this.or_members.at(cast<u64>(i)).some.build_text());
+                i = i + 1;
+            }
+            return sb.to_string();
+        }
+        // Name pattern
+        if (this.has_mut_prefix) { sb.append("mut "); }
+        sb.append(this.first_segment);
+        if (string_length(this.last_segment) > 0) {
+            sb.append(".");
+            sb.append(this.last_segment);
+        }
+        if (this.has_payload) {
+            sb.append("(");
+            if (this.payload_is_mut) { sb.append("mut "); }
+            sb.append(this.payload_name);
+            sb.append(")");
+        }
+        return sb.to_string();
+    }
+}
+
 class NewExpression {
     type_name: mut string = "";
     generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
@@ -555,6 +665,7 @@ enum Expression {
     meta_call: MetaCallExpression;
     specializing_impl: SpecializingImplExpression;
     try_bind: TryBindExpression;
+    match_expr: MatchExpression;
 
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
@@ -580,6 +691,7 @@ enum Expression {
         if (this is Expression.meta_call) { return this.meta_call.build_text(); }
         if (this is Expression.specializing_impl) { return this.specializing_impl.build_text(); }
         if (this is Expression.try_bind) { return this.try_bind.build_text(); }
+        if (this is Expression.match_expr) { return this.match_expr.build_text(); }
         return "";
     }
 }

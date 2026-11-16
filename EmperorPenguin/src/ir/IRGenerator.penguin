@@ -1556,6 +1556,26 @@ class IRGenerator {
                 }
             } else {
                 let then_lbl: IRLabel = this.builder.func.alloc_label("then");
+                if (!is_void) {
+                    // Else-less VALUE if: the result register is assigned only
+                    // in the then block, but the cond-false edge jumps straight
+                    // to merge — a plain SSA register def in `then` does not
+                    // dominate the merge use ("Instruction does not dominate
+                    // all uses!"). Give it a defensive zero BEFORE the branch
+                    // (same pattern as lower_try_bind's pattern variable): two
+                    // defs make scan_mutable_regs back it with an entry alloca
+                    // (store-at-def / load-at-use), restoring dominance. The
+                    // fall-through reads the zero-initialized slot — the value
+                    // a binding-time match chain relies on for its
+                    // exhaustiveness-unreachable terminal path.
+                    let zero_val: mut string = "0";
+                    let is_ptr: mut bool = false;
+                    if (ir_type == "ptr") { is_ptr = true; }
+                    if (string_length(ir_type) >= 4 && string_substring(ir_type, 0, 4) == "ref<") { is_ptr = true; }
+                    if (string_length(ir_type) >= 8 && string_substring(ir_type, 0, 8) == "mut ref<") { is_ptr = true; }
+                    if (is_ptr) { zero_val = "null"; }
+                    this.builder.emit_const_direct(result, zero_val, loc);
+                }
                 this.builder.emit_br_cond(cond, then_lbl, merge_lbl, loc);
                 this.builder.emit_label(then_lbl);
                 if (expr.then_block.is_some()) {

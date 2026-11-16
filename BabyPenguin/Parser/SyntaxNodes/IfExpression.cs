@@ -42,16 +42,16 @@ namespace BabyPenguin.Parser.SyntaxNodes
         }
 
         [ChildrenNode]
-        public ISyntaxExpression? Condition { get; private set; }
+        public ISyntaxExpression? Condition { get; set; }
 
         [ChildrenNode]
-        public CodeBlockExpression? MainBranch { get; private set; }
+        public CodeBlockExpression? MainBranch { get; set; }
 
         [ChildrenNode]
-        public CodeBlockExpression? ElseBranch { get; private set; }
+        public CodeBlockExpression? ElseBranch { get; set; }
 
         [ChildrenNode]
-        public IfExpression? ElseBranchExpression { get; private set; }
+        public IfExpression? ElseBranchExpression { get; set; }
 
         [SexpValue]
         public bool HasElse => ElseBranch is not null || ElseBranchExpression is not null;

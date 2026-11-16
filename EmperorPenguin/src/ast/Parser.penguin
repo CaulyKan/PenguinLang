@@ -134,6 +134,8 @@ fun _mark_ast_exported(def: Definition) {
                 return this.parse_codeBlockExpression();
             } else if (token.token_type is TokenType.If) {
                 return this.parse_ifExpression();
+            } else if (token.token_type is TokenType.Match) {
+                return this.parse_matchExpression();
             } else if (token.token_type is TokenType.While) {
                 return this.parse_whileExpression();
             } else if (token.token_type is TokenType.Cast) {
@@ -196,12 +198,12 @@ fun _mark_ast_exported(def: Definition) {
         fun parse_tryBindExpression(this) -> Expression {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Let());
-            if (this.stream.match(new TokenType.Mut())) {
+            if (this.stream.take(new TokenType.Mut())) {
                 this.report_error("E_PARSE: `let mut` is not supported in try-bind yet");
             }
             let name_token: Token = this.stream.advance();
             let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 type_spec_val = new Option<TypeSpecifier>.some(this.parse_typeSpecifier());
             }
             this.stream.expect(new TokenType.ColonAssign());
@@ -321,7 +323,7 @@ fun _mark_ast_exported(def: Definition) {
                 then_block = new Option<Expression>.some(new Expression.code_block(wrapper));
             }
             let else_block: mut Option<Expression> = new Option<Expression>.none();
-            if (this.stream.match(new TokenType.Else())) {
+            if (this.stream.take(new TokenType.Else())) {
                 if (this.stream.peek_type() is TokenType.If) {
                     else_block = new Option<Expression>.some(this.parse_ifExpression());
                 } else if (this.stream.peek_type() is TokenType.LBrace) {
@@ -339,6 +341,119 @@ fun _mark_ast_exported(def: Definition) {
             node.then_block = then_block;
             node.else_block = else_block;
             return new Expression.if_expr(node);
+        }
+
+        // matchExpression: 'match' '(' expression ')' '{' matchArm+ '}';
+        // matchArm: matchPattern ('if' '(' expression ')')? '=>' expression ';'
+        // Classification: Sequence
+        fun parse_matchExpression(this) -> Expression {
+            let start_loc: SourceLocation = this.cur_loc();
+            this.stream.expect(new TokenType.Match());
+            this.stream.expect(new TokenType.LParen());
+            let scrutinee = this.parse_expression();
+            this.stream.expect(new TokenType.RParen());
+            let mut node = new MatchExpression();
+            node.scrutinee = new Option<Expression>.some(scrutinee);
+            node.location = start_loc;
+            this.stream.expect(new TokenType.LBrace());
+            while (!(this.stream.peek_type() is TokenType.RBrace)) {
+                if (this.stream.is_at_end()) {
+                    this.report_error("E_PARSE: unterminated match arm list (reached end of input)");
+                    break;
+                }
+                let pos_before: i64 = this.stream.pos;
+                node.arms.push(this.parse_matchArm());
+                if (this.stream.pos == pos_before) {
+                    this.report_error("E_PARSE: match arm parsing made no progress at '" + this.stream.peek().text + "'");
+                    this.stream.advance();
+                }
+            }
+            this.stream.expect(new TokenType.RBrace());
+            return new Expression.match_expr(node);
+        }
+
+        // matchPattern: literalPattern | variantPattern | wildcardPattern | bindingPattern | orPattern
+        // The parser records the SHAPE only — whether a bare name is a variant
+        // short-name or a value binding is decided by the semantic layer per
+        // scrutinee type (variant names take priority, Rust rule).
+        fun parse_matchPattern(this) -> MatchPattern {
+            let tok: Token = this.stream.peek();
+            let p: mut MatchPattern = new MatchPattern(new MatchPatternKind.Literal());
+            p.location = this.tok_loc(tok);
+            if (tok.token_type is TokenType.Constant || tok.token_type is TokenType.Stringliteral
+                || tok.token_type is TokenType.True || tok.token_type is TokenType.False) {
+                let lit: Token = this.stream.advance();
+                p.kind = new MatchPatternKind.Literal();
+                p.literal_text = lit.text;
+                return p;
+            }
+            if (tok.token_type is TokenType.Mut) {
+                this.stream.advance();
+                p.has_mut_prefix = true;
+            }
+            if (this.stream.peek_type() is TokenType.Identifier) {
+                // First segment via parse_identifierWithGeneric so a generic
+                // prefix (`Option<i32>.some(v)`) keeps its args in the text.
+                let first_expr: Expression = this.parse_identifierWithGeneric();
+                if (first_expr is Expression.identifier) {
+                    p.first_segment = first_expr.identifier.build_text();
+                }
+                if (this.stream.peek_type() is TokenType.Dot) {
+                    this.stream.advance();
+                    let last_tok: Token = this.stream.advance();
+                    p.last_segment = last_tok.text;
+                }
+                if (this.stream.peek_type() is TokenType.LParen) {
+                    this.stream.advance();
+                    p.has_payload = true;
+                    if (this.stream.take(new TokenType.Mut())) {
+                        p.payload_is_mut = true;
+                    }
+                    let payload_tok: Token = this.stream.advance();
+                    p.payload_name = payload_tok.text;
+                    this.stream.expect(new TokenType.RParen());
+                }
+                p.kind = new MatchPatternKind.Name();
+                return p;
+            }
+            this.report_error("E_PARSE: expected a match pattern but got '" + tok.text + "'");
+            this.stream.advance();
+            p.kind = new MatchPatternKind.Name();
+            p.first_segment = tok.text;
+            return p;
+        }
+
+        // One `pattern [if (guard)] => body;` arm. An arm pattern followed by
+        // `|` becomes an or-pattern (members: payload-less variants/literals).
+        fun parse_matchArm(this) -> MatchArm {
+            let start_loc: SourceLocation = this.cur_loc();
+            let first: mut MatchPattern = this.parse_matchPattern();
+            let pattern: mut MatchPattern = first;
+            if (this.stream.peek_type() is TokenType.Pipe) {
+                let or_p: mut MatchPattern = new MatchPattern(new MatchPatternKind.Or());
+                or_p.location = first.location;
+                or_p.or_members.push(first);
+                while (this.stream.take(new TokenType.Pipe())) {
+                    or_p.or_members.push(this.parse_matchPattern());
+                }
+                pattern = or_p;
+            }
+            let guard: mut Option<Expression> = new Option<Expression>.none();
+            if (this.stream.peek_type() is TokenType.If) {
+                this.stream.advance();
+                this.stream.expect(new TokenType.LParen());
+                guard = new Option<Expression>.some(this.parse_expression());
+                this.stream.expect(new TokenType.RParen());
+            }
+            this.stream.expect(new TokenType.FatArrow());
+            let body: Expression = this.parse_expression();
+            this.stream.expect(new TokenType.Semicolon());
+            let arm: mut MatchArm = new MatchArm();
+            arm.pattern = pattern;
+            arm.guard = guard;
+            arm.body = new Option<Expression>.some(body);
+            arm.location = start_loc;
+            return arm;
         }
 
         // whileExpression: 'while' '(' expression ')' codeBlockExpression;
@@ -376,7 +491,18 @@ fun _mark_ast_exported(def: Definition) {
                 if (this.stream.peek_type() is TokenType.RBrace) { break; }
                 let _loop_guard_pos: mut i64 = this.stream.pos;
                 let next: Token = this.stream.peek();
-                if (next.token_type is TokenType.If || next.token_type is TokenType.While || next.token_type is TokenType.LBrace) {
+                if (next.token_type is TokenType.Match) {
+                    // Statement-position match: keep it an ordinary expression
+                    // statement (NOT a block-expression statement — the binder
+                    // drops a block statement's trailing value, which would
+                    // silently discard the whole dispatch chain).
+                    let m_expr: Expression = this.parse_matchExpression();
+                    this.stream.take(new TokenType.Semicolon());
+                    let mes: mut ExpressionStatement = new ExpressionStatement();
+                    mes.expression = new Option<Expression>.some(m_expr);
+                    mes.location = this.cur_loc();
+                    node.statements.push(new Statement.expression(mes));
+                } else if (next.token_type is TokenType.If || next.token_type is TokenType.While || next.token_type is TokenType.LBrace) {
                     // Block-like expressions: parse as expression, wrap without semicolon
                     let expr: Expression = this.parse_expression();
                     let bs: BlockExpressionStatement = new BlockExpressionStatement();
@@ -640,7 +766,7 @@ fun _mark_ast_exported(def: Definition) {
             let args: mut _utils.List<Expression> = new _utils.List<Expression>();
             if (!(this.stream.peek_type() is TokenType.RParen)) {
                 args.push(this.parse_expression());
-                while (this.stream.match(new TokenType.Comma())) {
+                while (this.stream.take(new TokenType.Comma())) {
                     args.push(this.parse_expression());
                 }
             }
@@ -726,7 +852,7 @@ fun _mark_ast_exported(def: Definition) {
             let fca: mut FunctionCallArguments = new FunctionCallArguments();
             if (!(this.stream.peek_type() is TokenType.RParen)) {
                 fca.items.push(this.parse_expression());
-                while (this.stream.match(new TokenType.Comma())) {
+                while (this.stream.take(new TokenType.Comma())) {
                     fca.items.push(this.parse_expression());
                 }
             }
@@ -1062,11 +1188,11 @@ fun _mark_ast_exported(def: Definition) {
             let name_token: Token = this.stream.advance();
             this.check_name_token(name_token, "a variable");
             let fd: FunctionDefinition = new FunctionDefinition(name_token.text);
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 fd.return_type = new Option<TypeSpecifier>.some(ts);
             }
-            if (this.stream.match(new TokenType.Assign())) {
+            if (this.stream.take(new TokenType.Assign())) {
                 this.check_initializer_after_assign();
                 let expr = this.parse_expression();
                 fd.body = new Option<Expression>.some(expr);
@@ -1081,11 +1207,11 @@ fun _mark_ast_exported(def: Definition) {
             this.check_name_token(name_token, "a field");
             let node: mut ClassFieldDefinition = new ClassFieldDefinition(name_token.text);
             node.location = this.tok_loc(name_token);
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 node.type_spec = new Option<TypeSpecifier>.some(ts);
             }
-            if (this.stream.match(new TokenType.Assign())) {
+            if (this.stream.take(new TokenType.Assign())) {
                 this.check_initializer_after_assign();
                 let init_val: Expression = this.parse_expression();
                 node.initializer = new Option<Expression>.some(init_val);
@@ -1735,7 +1861,7 @@ fun _mark_ast_exported(def: Definition) {
             let name_token: Token = this.stream.advance();
             let node: EnumMemberDefinition = new EnumMemberDefinition(name_token.text);
             node.location = this.tok_loc(name_token);
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 node.type_spec = new Option<TypeSpecifier>.some(ts);
             }
@@ -1756,7 +1882,7 @@ fun _mark_ast_exported(def: Definition) {
             if (next.token_type is TokenType.Let) {
                 // letKeyword declaration ';'
                 this.stream.advance();
-                if (this.stream.match(new TokenType.Mut())) { }
+                if (this.stream.take(new TokenType.Mut())) { }
                 this.parse_declaration();
                 this.stream.expect(new TokenType.Semicolon());
                 let empty_let: ExpressionStatement = new ExpressionStatement();
@@ -1778,11 +1904,11 @@ fun _mark_ast_exported(def: Definition) {
                 let saved_pos: i64 = this.stream.pos;
                 this.stream.advance();
                 let is_mut: mut bool = false;
-                if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+                if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
                 let var_name: Token = this.stream.advance();
                 let var_type: mut string = "";
                 let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-                if (this.stream.match(new TokenType.Colon())) {
+                if (this.stream.take(new TokenType.Colon())) {
                     let ts = this.parse_typeSpecifier();
                     var_type = ts.build_text();
                     type_spec_val = new Option<TypeSpecifier>.some(ts);
@@ -1801,7 +1927,7 @@ fun _mark_ast_exported(def: Definition) {
                         this.report_error("Cannot use 'let mut' with an explicit type specifier. Use 'let' instead.");
                     }
                     let init_val: mut Option<Expression> = new Option<Expression>.none();
-                    if (this.stream.match(new TokenType.Assign())) {
+                    if (this.stream.take(new TokenType.Assign())) {
                         this.check_initializer_after_assign();
                         init_val = new Option<Expression>.some(this.parse_expression());
                     }
@@ -1818,6 +1944,16 @@ fun _mark_ast_exported(def: Definition) {
             }
             if (next.token_type is TokenType.If) {
                 return this.parse_ifStatement();
+            }
+            if (next.token_type is TokenType.Match) {
+                // Statement position: the match block ends at '}' and needs no
+                // trailing semicolon (like if/while blocks) — parse the match
+                // expression and wrap it as an expression statement.
+                let block: Expression = this.parse_matchExpression();
+                let es: mut ExpressionStatement = new ExpressionStatement();
+                es.expression = new Option<Expression>.some(block);
+                es.location = start_loc;
+                return new Statement.expression(es);
             }
             if (next.token_type is TokenType.While) {
                 return this.parse_whileStatement();
@@ -1919,7 +2055,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.RParen());
             let then_stmt = this.parse_statement();
             let else_stmt: mut Option<Statement> = new Option<Statement>.none();
-            if (this.stream.match(new TokenType.Else())) {
+            if (this.stream.take(new TokenType.Else())) {
                 else_stmt = new Option<Statement>.some(this.parse_statement());
             }
             let node: mut IfStatement = new IfStatement();
@@ -1954,11 +2090,11 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.LParen());
             this.stream.expect(new TokenType.Let());
             let is_mut: mut bool = false;
-            if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+            if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             let name_token: Token = this.stream.advance();
             let var_type: mut string = "";
             let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 var_type = ts.build_text();
                 type_spec_val = new Option<TypeSpecifier>.some(ts);
@@ -2078,7 +2214,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.LParen());
             let name_token: Token = this.stream.advance();
             node.catch_var_name = name_token.text;
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts: TypeSpecifier = this.parse_typeSpecifier();
                 node.catch_type_spec = new Option<TypeSpecifier>.some(ts);
             }
@@ -2101,7 +2237,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.Colon());
             let ts: TypeSpecifier = this.parse_typeSpecifier();
             node.type_spec = new Option<TypeSpecifier>.some(ts);
-            if (this.stream.match(new TokenType.Assign())) {
+            if (this.stream.take(new TokenType.Assign())) {
                 let default_expr: Expression = this.parse_expression();
                 node.default_expr = new Option<Expression>.some(default_expr);
             }
@@ -2192,17 +2328,17 @@ fun _mark_ast_exported(def: Definition) {
                 let let_loc: SourceLocation = this.cur_loc();
                 this.stream.advance();
                 let is_mut: mut bool = false;
-                if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+                if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
                 let name_tok: Token = this.stream.advance();
                 let gvar: mut GlobalVariableDefinition = new GlobalVariableDefinition(name_tok.text);
                 gvar.is_mutable = is_mut;
                 gvar.location = let_loc;
                 gvar.source_file = this.stream.peek().location.filename;
-                if (this.stream.match(new TokenType.Colon())) {
+                if (this.stream.take(new TokenType.Colon())) {
                     let ts: TypeSpecifier = this.parse_typeSpecifier();
                     gvar.type_spec = new Option<TypeSpecifier>.some(ts);
                 }
-                if (this.stream.match(new TokenType.Assign())) {
+                if (this.stream.take(new TokenType.Assign())) {
                     let expr: Expression = this.parse_expression();
                     gvar.initializer = new Option<Expression>.some(expr);
                 }
@@ -2365,7 +2501,7 @@ fun _mark_ast_exported(def: Definition) {
             let node: mut MetaFunctionDefinition = new MetaFunctionDefinition(name_token.text);
             node.location = start_loc;
             node.source_file = this.stream.peek().location.filename;
-            if (this.stream.match(new TokenType.LParen())) {
+            if (this.stream.take(new TokenType.LParen())) {
                 while (!(this.stream.peek_type() is TokenType.RParen)) {
                     let mp = this.parse_metaParameter();
                     node.parameters.push(mp);
@@ -2373,7 +2509,7 @@ fun _mark_ast_exported(def: Definition) {
                 }
                 this.stream.expect(new TokenType.RParen());
             }
-            if (this.stream.match(new TokenType.Arrow())) {
+            if (this.stream.take(new TokenType.Arrow())) {
                 let ret_type = this.parse_typeSpecifier();
                 node.return_type = new Option<TypeSpecifier>.some(ret_type);
             }
@@ -2405,7 +2541,7 @@ fun _mark_ast_exported(def: Definition) {
             let name_token: Token = this.stream.advance();
             let node: mut MetaParameter = new MetaParameter();
             node.name = name_token.text;
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 // M6-step2 4c: 'type'/'ast' stay bare keywords; any other kind is a
                 // FULL type specifier so generic reference types parse — (l: List<i64>)
                 // previously left the <i64> unconsumed. Map to the ABI kind: scalars
@@ -2552,10 +2688,10 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.LParen());
             this.stream.expect(new TokenType.Let());
             let is_mut: mut bool = false;
-            if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+            if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             let name_token: Token = this.stream.advance();
             let var_type: mut string = "";
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let type_token: Token = this.stream.advance();
                 var_type = type_token.text;
             }
@@ -2595,10 +2731,10 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.LParen());
             this.stream.expect(new TokenType.Let());
             let is_mut: mut bool = false;
-            if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+            if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             let name_token: Token = this.stream.advance();
             let var_type: mut string = "";
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let type_token: Token = this.stream.advance();
                 var_type = type_token.text;
             }
@@ -2788,12 +2924,12 @@ fun _mark_ast_exported(def: Definition) {
         // Classification: Sequence
         fun parse_thisParameter(this) -> Parameter {
             let is_mut: mut bool = false;
-            if (this.stream.match(new TokenType.Mut())) { is_mut = true; }
+            if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             this.stream.expect(new TokenType.ThisKw());
             let node: Parameter = new Parameter("this");
             node.is_this = true;
             node.is_mutable = is_mut;
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 node.type_spec = new Option<TypeSpecifier>.some(ts);
             }
@@ -2830,11 +2966,11 @@ fun _mark_ast_exported(def: Definition) {
             let name_token: Token = this.stream.advance();
             this.check_name_token(name_token, "a parameter");
             let node: Parameter = new Parameter(name_token.text);
-            if (this.stream.match(new TokenType.Colon())) {
+            if (this.stream.take(new TokenType.Colon())) {
                 let ts = this.parse_typeSpecifier();
                 node.type_spec = new Option<TypeSpecifier>.some(ts);
             }
-            if (this.stream.match(new TokenType.Assign())) {
+            if (this.stream.take(new TokenType.Assign())) {
                 let default_val: Expression = this.parse_expression();
                 node.default_value = new Option<Expression>.some(default_val);
             }
@@ -2852,7 +2988,7 @@ fun _mark_ast_exported(def: Definition) {
                     params.push(this.parse_singleParameter());
                 }
             }
-            while (this.stream.match(new TokenType.Comma())) {
+            while (this.stream.take(new TokenType.Comma())) {
                 if (this.stream.peek_type() is TokenType.RParen) { break; }
                 params.push(this.parse_singleParameter());
             }
@@ -2874,7 +3010,7 @@ fun _mark_ast_exported(def: Definition) {
                 this.parse_parameterList(node.parameters);
                 this.stream.expect(new TokenType.RParen());
             }
-            if (this.stream.match(new TokenType.Arrow())) {
+            if (this.stream.take(new TokenType.Arrow())) {
                 let ret_type = this.parse_typeSpecifier();
                 node.return_type = new Option<TypeSpecifier>.some(ret_type);
             }
@@ -2940,11 +3076,11 @@ fun _mark_ast_exported(def: Definition) {
             node.location = this.tok_loc(name_token);
             node.source_file = name_token.location.filename;
             if (name_token.text == "new") { node.is_new = true; }
-            if (this.stream.match(new TokenType.LParen())) {
+            if (this.stream.take(new TokenType.LParen())) {
                 this.parse_parameterList(node.parameters);
                 this.stream.expect(new TokenType.RParen());
             }
-            if (this.stream.match(new TokenType.Arrow())) {
+            if (this.stream.take(new TokenType.Arrow())) {
                 let ret_type = this.parse_typeSpecifier();
                 node.return_type = new Option<TypeSpecifier>.some(ret_type);
             }

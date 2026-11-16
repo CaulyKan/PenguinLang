@@ -49,6 +49,7 @@ namespace BabyPenguin.Parser.SyntaxNodes
             WhileExpression,
             Cast,
             TryBind,
+            MatchExpression,
         }
 
         public override void Build(SyntaxWalker walker, ParserRuleContext ctx)
@@ -114,6 +115,11 @@ namespace BabyPenguin.Parser.SyntaxNodes
                     TryBindExpression = Build<TryBindExpression>(walker, context.tryBindExpression());
                     PrimaryExpressionType = Type.TryBind;
                 }
+                else if (context.matchExpression() != null)
+                {
+                    MatchExpression = Build<MatchExpression>(walker, context.matchExpression());
+                    PrimaryExpressionType = Type.MatchExpression;
+                }
                 else if (context.children.OfType<ExpressionContext>().Any())
                 {
                     ParenthesizedExpression = Build<Expression>(walker, context.expression()).GetEffectiveExpression();
@@ -159,6 +165,7 @@ namespace BabyPenguin.Parser.SyntaxNodes
             Type.WhileExpression => this,
             Type.Cast => CastExpression!,
             Type.TryBind => TryBindExpression!,
+            Type.MatchExpression => this,
             _ => throw new NotImplementedException(),
         };
 
@@ -194,6 +201,9 @@ namespace BabyPenguin.Parser.SyntaxNodes
         [ChildrenNode]
         public TryBindExpression? TryBindExpression { get; set; }
 
+        [ChildrenNode]
+        public MatchExpression? MatchExpression { get; set; }
+
         public bool IsSimple => PrimaryExpressionType switch
         {
             Type.Identifier => true,
@@ -207,6 +217,7 @@ namespace BabyPenguin.Parser.SyntaxNodes
             Type.WhileExpression => false,
             Type.Cast => false,
             Type.TryBind => false,
+            Type.MatchExpression => false,
             _ => throw new NotImplementedException("Invalid primary expression type"),
         };
 
@@ -228,6 +239,7 @@ namespace BabyPenguin.Parser.SyntaxNodes
                 Type.WhileExpression => WhileExpression!.BuildText(),
                 Type.Cast => CastExpression!.BuildText(),
                 Type.TryBind => TryBindExpression!.BuildText(),
+                Type.MatchExpression => MatchExpression!.BuildText(),
                 _ => throw new NotImplementedException($"Unsupported PrimaryExpressionType: {PrimaryExpressionType}")
             };
         }

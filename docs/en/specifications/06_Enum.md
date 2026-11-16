@@ -24,7 +24,17 @@ let b = new Option<i32>.none();
 ```
 
 ## Checking an enum
-Penguin-lang supports using the 'is' keyword to check if an enum matches a variant. Use the variant name to read the payload, e.g. `a.some`.
+The primary way to dispatch on an enum is `match` — exhaustive checking with payload bindings (see [Basic Execution Flow](./02_BasicExecutionFlow.md)):
+```
+initial {
+    let a = new Option<i32>.some(1);
+    match (a) {
+        some(v) => println("a is some(" + cast<string>(v) + ")");
+        none    => println("a is none");
+    }
+}
+```
+For a single variant check the 'is' keyword still works. Use the variant name to read the payload, e.g. `a.some`.
 ```
 initial {
     let a = new Option<i32>.some(1);
@@ -39,6 +49,7 @@ To compare two enum values for equality, cast both to `string`:
 ```
 if (cast<string>(a) == cast<string>(b)) { ... }
 ```
+`match` dispatches on the variant only — it does not compare payloads, so enum equality still goes through `cast<string>` as above.
 
 ## Enum members
 Like classes, enums can have their own members:

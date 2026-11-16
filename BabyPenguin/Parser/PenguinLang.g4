@@ -13,7 +13,40 @@ primaryExpression:
 	| whileExpression
 	| 'cast' '<' typeSpecifier '>' '(' expression ')'
 	| tryBindExpression
+	| matchExpression
 	| metaCallExpression;
+
+// match as expression - exhaustive checked dispatch over an enum or a
+// primitive (see .agents/plans/match-expression.md). Arms are `;`-separated
+// like enum variant declarations; the arm body is a plain expression (a
+// brace block is naturally covered by codeBlockExpression). The match is
+// rewritten at binding time into if / try-bind / is / == chains, so nothing
+// below the syntax layer ever sees a match node.
+matchExpression: 'match' '(' expression ')' '{' matchArm+ '}';
+
+matchArm: matchPattern ('if' '(' expression ')')? '=>' expression ';';
+
+// orPattern members are restricted to payload-less shapes (literal or
+// variant without '('); binding inside an or arm is rejected by the
+// semantic layer (E_PATTERN_TYPE_MISMATCH).
+matchPattern: orPattern | literalPattern | variantPattern;
+
+orPattern: orPatternMember ('|' orPatternMember)+;
+
+orPatternMember: literalPattern | variantPattern;
+
+literalPattern: Constant | StringLiteral | boolLiteral;
+
+// variantOrBinding shape: `none` / `JsonValue.json_null` / `some(v)` /
+// `some(mut v)` / `Option<i32>.some(v)` / a bare binding `t` / `mut t`.
+// Whether a bare single-segment name is a variant SHORT name or a value
+// binding is decided by the semantic layer (variant names take priority —
+// Rust rule); the grammar stays ambiguous-free by having exactly one
+// candidate shape. `_` is a plain Identifier (no lexer change) and gets
+// wildcard semantics semantically.
+variantPattern: 'mut'? identifierWithGeneric ('.' identifier)? payloadPattern?;
+
+payloadPattern: '(' 'mut'? identifier ')';
 
 // ── Compile-time conditional compilation (batch 2.2) ──
 // Surface forms align with EmperorPenguin's lexer/parser: `#define("K","V")`

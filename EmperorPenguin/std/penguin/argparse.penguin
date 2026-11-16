@@ -308,11 +308,13 @@ fun _arg_missing_arg(specs: std.Vector<std.ArgInfo>, pos_index: i64, prog: strin
     let i: mut i64 = 0;
     while (i < n) {
         let c: string = string_char_at(s, i);
-        if (c == "\"") { r = r + "\\\""; }
-        else if (c == "\\") { r = r + "\\\\"; }
-        else if (c == "\n") { r = r + "\\n"; }
-        else if (c == "\t") { r = r + "\\t"; }
-        else { r = r + c; }
+        match (c) {
+            "\"" => { r = r + "\\\""; };
+            "\\" => { r = r + "\\\\"; };
+            "\n" => { r = r + "\\n"; };
+            "\t" => { r = r + "\\t"; };
+            _    => { r = r + c; };
+        };
         i = i + 1;
     }
     return r;

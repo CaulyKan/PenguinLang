@@ -87,38 +87,43 @@ namespace tinyriscv {
         // The register VALUES the EX stage would read this cycle (committed
         // regfile). Used by the branch decision below.
         fun ex_rs1v(this) -> u32 {
-            let s: Option<DecPacket> = this.slot();
-            if (s.is_none()) { return cast<u32>(0); }
-            return this.regs.read(s.some.rs1);
+            return match (this.slot()) {
+                some(s) => this.regs.read(s.rs1);
+                none    => cast<u32>(0);
+            };
         }
 
         fun ex_rs2v(this) -> u32 {
-            let s: Option<DecPacket> = this.slot();
-            if (s.is_none()) { return cast<u32>(0); }
-            return this.regs.read(s.some.rs2);
+            return match (this.slot()) {
+                some(s) => this.regs.read(s.rs2);
+                none    => cast<u32>(0);
+            };
         }
 
         // jump_flag_o: a taken branch / jal sits in EX this cycle.
         fun jump_flag(this) -> bool {
-            let s: Option<DecPacket> = this.slot();
-            if (s.is_none()) { return false; }
-            if (s.some.op == OP_BEQ()) { return this.ex_rs1v() == this.ex_rs2v(); }
-            if (s.some.op == OP_BNE()) { return this.ex_rs1v() != this.ex_rs2v(); }
-            if (s.some.op == OP_JAL()) { return true; }
-            return false;
+            return match (this.slot()) {
+                some(s) => if (s.op == OP_BEQ()) { this.ex_rs1v() == this.ex_rs2v() }
+                           else if (s.op == OP_BNE()) { this.ex_rs1v() != this.ex_rs2v() }
+                           else if (s.op == OP_JAL()) { true }
+                           else { false };
+                none    => false;
+            };
         }
 
         fun jump_target(this) -> u32 {
-            let s: Option<DecPacket> = this.slot();
-            if (s.is_none()) { return cast<u32>(0); }
-            return s.some.pc + s.some.imm;
+            return match (this.slot()) {
+                some(s) => s.pc + s.imm;
+                none    => cast<u32>(0);
+            };
         }
 
         // hold_flag_rib_i: the EX stage drives the RIB this cycle.
         fun m0_busy(this) -> bool {
-            let s: Option<DecPacket> = this.slot();
-            if (s.is_none()) { return false; }
-            return is_mem_op(s.some.op);
+            return match (this.slot()) {
+                some(s) => is_mem_op(s.op);
+                none    => false;
+            };
         }
     }
 
