@@ -392,6 +392,13 @@ class MetaEngine {
     }
 
     fun compile_meta_function(mut this, bmf: BoundMetaFunctionDefinition) -> bool {
+        // Probe/create the JIT session BEFORE the (expensive) unit-B synthesis:
+        // on a backend without a meta JIT (pass1 on the BabyPenguin VM) the
+        // penguin_jit_create extern throws E_RUNTIME_LOOKUP here, so a called
+        // #fun fails LOUDLY and immediately. Deferring init() to step (e) made
+        // pass1 parse/bind/emit all of unit B first — minutes of wasted work
+        // before the same clean error (MetaFunPass1NoJitFailsLoudly).
+        this.init();
         // The unit-B rewrite folds #defined reads and #define writes
         // against the #fun's DEFINING file's define view (file-scoped store).
         this.option_view_file = bmf.location.filename;
