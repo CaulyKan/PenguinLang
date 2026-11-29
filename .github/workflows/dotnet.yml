@@ -31,6 +31,11 @@ jobs:
       # which needs clang >= 22 to assemble and link. ubuntu-24.04 ships clang-18, so
       # install 22 from the official LLVM apt repo and expose the tools as unversioned
       # names via /usr/local/bin (ahead of /usr/bin on PATH, no system clang clobbering).
+      # The LLVM archive publishes one suite per Ubuntu release, and the packages are
+      # built against that release's libraries — the noble suite does NOT install on
+      # 26.04/resolute (its libllvm22 wants `libxml2`, which 26.04 replaced with
+      # `libxml2-16`). Derive the suite from the runner instead of hardcoding noble so
+      # ubuntu-latest keeps working across runner upgrades.
       # What make all actually needs beyond clang:
       #   llvm-ar     — C runtime archives (EmperorPenguin/std/c/Makefile defaults AR=llvm-ar)
       #   llvm-config — every bootstrap/LSP/tools link passes -enable-meta, which builds
@@ -38,9 +43,11 @@ jobs:
       #                 without llvm-config on PATH (EmperorPenguin/emperor_penguin)
       #   clang++     — compiles penguin_jit.cpp once the JIT is enabled
       run: |
+        . /etc/os-release
+        CODENAME="${VERSION_CODENAME:-noble}"
         wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
           | sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg
-        echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+        echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" \
           | sudo tee /etc/apt/sources.list.d/llvm.list
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends clang-22 llvm-22 llvm-22-dev
