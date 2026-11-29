@@ -27,32 +27,33 @@ class MonoAdjudicate {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1/0.2
     // splits): all shared monomorphize state stays on MonomorphizePass
     // (whose own model field is reached via owner).
-    owner: mut Option<MonomorphizePass> = new Option<MonomorphizePass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut MonomorphizePass> = new Option<mut MonomorphizePass>.none();
 
     fun new(mut this, owner: mut MonomorphizePass) {
-        this.owner = new Option<MonomorphizePass>.some(owner);
+        this.owner = new Option<mut MonomorphizePass>.some(owner);
     }
 
     // B1 half 1: adjudicate one round's TYPE instantiation requests
     // (class/enum/interface). Construction goes through ensure_specialized_def
     // (the shared creation funnel — the B1 record is written inside it from
     // the "fixpoint-type" site tag set here).
-    fun adjudicate_type_requests(mut this, instantiations: _utils.List<BoundType>, result: mut BoundCompilationUnit, unit: CompilationUnit, specialized_defs: mut _utils.List<BoundDefinition>, specialized_asts: mut _utils.List<Definition>) {
+    fun adjudicate_type_requests(mut this, instantiations: _utils.List<mut BoundType>, result: mut BoundCompilationUnit, unit: CompilationUnit, specialized_defs: mut _utils.List<mut BoundDefinition>, specialized_asts: mut _utils.List<mut Definition>) {
         let owner: mut MonomorphizePass = this.owner.some;
         // catch_up_def takes `mut this`: rebind the (immutably-typed)
         // Option payload to a mutable binding first.
         let m: mut SemanticModel = owner.model.some;
         let i: mut i64 = 0;
         while (i < cast<i64>(instantiations.size())) {
-            let inst: BoundType = instantiations.at(cast<u64>(i)).some;
+            let inst: mut BoundType = instantiations.at(cast<u64>(i)).some;
             if (let template_def := inst.type_definition.some) {
                 if (template_def is BoundDefinition.class_def) {
-                    let cls: BoundClassDefinition = template_def.class_def;
+                    let cls: mut BoundClassDefinition = template_def.class_def;
                     if (cast<i64>(cls.generic_params.size()) > 0) {
-                        let ast_def: Option<Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, cls.name);
+                        let ast_def: Option<mut Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, cls.name);
                         if (ast_def.is_some()) {
                             owner.b1_site = "fixpoint-type";
-                            let spec: Option<BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
+                            let spec: Option<mut BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
                             if (spec.is_some()) {
                                 // (batch 3.3b) the historical catch_up_def call here was a
                                 // CONSTANT no-op: the fixpoint runs at pipeline stage 3, so the
@@ -66,12 +67,12 @@ class MonoAdjudicate {
                     }
                 }
                 if (template_def is BoundDefinition.enum_def) {
-                    let e: BoundEnumDefinition = template_def.enum_def;
+                    let e: mut BoundEnumDefinition = template_def.enum_def;
                     if (cast<i64>(e.generic_params.size()) > 0) {
-                        let ast_def: Option<Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, e.name);
+                        let ast_def: Option<mut Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, e.name);
                         if (ast_def.is_some()) {
                             owner.b1_site = "fixpoint-type";
-                            let spec: Option<BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
+                            let spec: Option<mut BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
                             if (spec.is_some()) {
                                 // (batch 3.3b) constant no-op catch_up_def removed (stage 3).
                                 if (owner.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Monomorphize]   Specialized enum " + e.name); }
@@ -82,12 +83,12 @@ class MonoAdjudicate {
                     }
                 }
                 if (template_def is BoundDefinition.interface_def) {
-                    let iface: BoundInterfaceDefinition = template_def.interface_def;
+                    let iface: mut BoundInterfaceDefinition = template_def.interface_def;
                     if (cast<i64>(iface.generic_params.size()) > 0) {
-                        let ast_def: Option<Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, iface.name);
+                        let ast_def: Option<mut Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, iface.name);
                         if (ast_def.is_some()) {
                             owner.b1_site = "fixpoint-type";
-                            let spec: Option<BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
+                            let spec: Option<mut BoundDefinition> = owner.specialize.ensure_specialized_def(inst, result.global_scope);
                             if (spec.is_some()) {
                                 // (batch 3.3b) constant no-op catch_up_def removed (stage 3).
                                 if (owner.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Monomorphize]   Specialized interface " + iface.name); }
@@ -106,7 +107,7 @@ class MonoAdjudicate {
     // Guards: template-param args skipped; AMBIGUOUS METHOD NAMES skipped (a
     // bare method name several classes define is left to the pass-8
     // receiver-inference path); dedup against this batch + previous rounds.
-    fun adjudicate_function_requests(mut this, func_instantiations: _utils.List<FunctionInstantiation>, result: mut BoundCompilationUnit, unit: CompilationUnit, specialized_defs: mut _utils.List<BoundDefinition>, specialized_asts: mut _utils.List<Definition>) {
+    fun adjudicate_function_requests(mut this, func_instantiations: _utils.List<FunctionInstantiation>, result: mut BoundCompilationUnit, unit: CompilationUnit, specialized_defs: mut _utils.List<mut BoundDefinition>, specialized_asts: mut _utils.List<mut Definition>) {
         let owner: mut MonomorphizePass = this.owner.some;
         let fi: mut i64 = 0;
         while (fi < cast<i64>(func_instantiations.size())) {
@@ -122,7 +123,7 @@ class MonoAdjudicate {
             }
             if (inst_has_tpl) { fi = fi + 1; continue; }
             // Full base name for the mangle (it encodes the qualified name).
-            let inst_tmpl: Option<BoundDefinition> = owner.collect.find_bound_function_def(result.definitions, inst.func_name);
+            let inst_tmpl: Option<mut BoundDefinition> = owner.collect.find_bound_function_def(result.definitions, inst.func_name);
             // AMBIGUOUS METHOD NAMES: a generic method call collected from a
             // member access carries only the bare method name — when several
             // classes define the same-named method template (map/filter/
@@ -149,7 +150,7 @@ class MonoAdjudicate {
                 // try_explicit_generic_specialization on the free template,
                 // member callee → infer_member_callee_sym on the receiver's
                 // class (MethodTemplateNameCollidesWithFreeFunction).
-                let cls_hit: Option<BoundDefinition> = owner.collect.find_bound_function_def_in_class(result.definitions, inst.func_name);
+                let cls_hit: Option<mut BoundDefinition> = owner.collect.find_bound_function_def_in_class(result.definitions, inst.func_name);
                 if (cls_hit.is_some() && cls_hit.some is BoundDefinition.function_def) {
                     if (cls_hit.some.function_def.full_name != inst_tmpl.some.function_def.full_name) {
                         fi = fi + 1;
@@ -165,7 +166,7 @@ class MonoAdjudicate {
             let already_exists: mut bool = false;
             let check_i: mut i64 = 0;
             while (check_i < cast<i64>(specialized_defs.size())) {
-                let sd: BoundDefinition = specialized_defs.at(cast<u64>(check_i)).some;
+                let sd: mut BoundDefinition = specialized_defs.at(cast<u64>(check_i)).some;
                 if (sd is BoundDefinition.function_def) {
                     if (sd.function_def.name == mangled) {
                         already_exists = true;
@@ -177,7 +178,7 @@ class MonoAdjudicate {
             if (!already_exists) {
                 let check_j: mut i64 = 0;
                 while (check_j < cast<i64>(result.definitions.size())) {
-                    let sd: BoundDefinition = result.definitions.at(cast<u64>(check_j)).some;
+                    let sd: mut BoundDefinition = result.definitions.at(cast<u64>(check_j)).some;
                     if (sd is BoundDefinition.function_def) {
                         if (sd.function_def.name == mangled) {
                             already_exists = true;
@@ -187,20 +188,20 @@ class MonoAdjudicate {
                 }
             }
             if (!already_exists) {
-                let tmpl_def: Option<BoundDefinition> = inst_tmpl;
+                let tmpl_def: Option<mut BoundDefinition> = inst_tmpl;
                 if (tmpl_def.is_some() && tmpl_def.some is BoundDefinition.function_def) {
-                    let tmpl_func: BoundFunctionDefinition = tmpl_def.some.function_def;
+                    let tmpl_func: mut BoundFunctionDefinition = tmpl_def.some.function_def;
                     if (cast<i64>(tmpl_func.generic_params.size()) > 0) {
-                        let ast_def: Option<Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, inst.func_name);
+                        let ast_def: Option<mut Definition> = owner.specialize.find_ast_def_by_name(unit.definitions, inst.func_name);
                         if (ast_def.is_some()) {
                             // Find the specialized class scope if this is a method in a specialized generic class
-                            let method_class_scope: Option<BoundScope> = owner.specialize.find_method_class_scope(result.definitions, specialized_defs, inst.func_name);
+                            let method_class_scope: Option<mut BoundScope> = owner.specialize.find_method_class_scope(result.definitions, specialized_defs, inst.func_name);
                             // The specialized function's scope parent is the TEMPLATE's
                             // enclosing scope (file namespace / namespace), so body name
                             // resolution sees the same siblings as the template.
                             let tmpl_parent_scope: mut BoundScope = def_lookup_scope(tmpl_def.some, result.global_scope);
                             owner.b1_site = "fixpoint-func";
-                            let spec_result: Option<BoundDefinition> = owner.specialize.specialize_function_def(
+                            let spec_result: Option<mut BoundDefinition> = owner.specialize.specialize_function_def(
                                 tmpl_func, inst.generic_args, mangled, tmpl_parent_scope, method_class_scope);
                             if (spec_result.is_some()) {
                                 if (spec_result.some is BoundDefinition.function_def) {
@@ -222,13 +223,13 @@ class MonoAdjudicate {
     // mut reference updates persist), fix `this` params for class-method
     // specializations, apply the dyn-lib shipped-instance marking, then push
     // the batch into result.definitions. Returns the batch size.
-    fun finalize_round(mut this, result: mut BoundCompilationUnit, specialized_defs: mut _utils.List<BoundDefinition>, specialized_asts: mut _utils.List<Definition>) -> i64 {
+    fun finalize_round(mut this, result: mut BoundCompilationUnit, specialized_defs: mut _utils.List<mut BoundDefinition>, specialized_asts: mut _utils.List<mut Definition>) -> i64 {
         let owner: mut MonomorphizePass = this.owner.some;
         // Resolve types BEFORE pushing so mut reference updates persist
         let k: mut i64 = 0;
         while (k < cast<i64>(specialized_defs.size())) {
-            let spec_def: BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
-            let ast_def: Definition = specialized_asts.at(cast<u64>(k)).some;
+            let spec_def: mut BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
+            let ast_def: mut Definition = specialized_asts.at(cast<u64>(k)).some;
             if (spec_def is BoundDefinition.function_def) {
                 if (spec_def.function_def.scope.is_some()) {
                     specialized_defs.set(cast<u64>(k), owner.model.some.resolve_types_pass.resolve_pair(ast_def, spec_def, spec_def.function_def.scope.some));
@@ -236,8 +237,8 @@ class MonoAdjudicate {
                     specialized_defs.set(cast<u64>(k), owner.model.some.resolve_types_pass.resolve_pair(ast_def, spec_def, result.global_scope));
                 }
                 // Fix up 'this' parameter type for class method specializations
-                let updated_def: BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
-                let parent_cls: Option<BoundClassDefinition> = owner.specialize.find_parent_class_for_method(result.definitions, specialized_defs, updated_def.function_def.full_name);
+                let updated_def: mut BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
+                let parent_cls: Option<mut BoundClassDefinition> = owner.specialize.find_parent_class_for_method(result.definitions, specialized_defs, updated_def.function_def.full_name);
                 if (parent_cls.is_some()) {
                     owner.specialize.fix_this_param_type(updated_def.function_def, parent_cls.some);
                     specialized_defs.set(cast<u64>(k), updated_def);
@@ -252,7 +253,7 @@ class MonoAdjudicate {
             // a consumer-local template whose specialization mangles onto a
             // shipped name is a metadata/name collision and would silently
             // produce a declaration whose ABI does not match the .so symbol.
-            let resolved_def: BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
+            let resolved_def: mut BoundDefinition = specialized_defs.at(cast<u64>(k)).some;
             if (owner.model.some.build_scopes_pass.is_shipped_instance(resolved_def)) {
                 if (owner.specialize.specialization_template_is_lib_sourced(resolved_def, result)) {
                     owner.model.some.build_scopes_pass.mark_lib_export(resolved_def);

@@ -21,8 +21,8 @@ namespace tinyriscv {
         }
     }
 
-    #fun mem_map() -> mut _utils.List<MemMapEntry> {
-        let t: mut _utils.List<MemMapEntry> = new _utils.List<MemMapEntry>();
+    #fun mem_map() -> mut _utils.List<mut MemMapEntry> {
+        let t: mut _utils.List<mut MemMapEntry> = new _utils.List<mut MemMapEntry>();
         t.push(new MemMapEntry("ROM",  0, "0x00000000"));
         t.push(new MemMapEntry("RAM",  1, "0x10000000"));
         t.push(new MemMapEntry("UART", 3, "0x30000000"));
@@ -32,7 +32,7 @@ namespace tinyriscv {
     // Generate `fun mmio_region_index(addr: u32) -> i64` — the table's index
     // for the region the address decodes to, -1 when undecoded.
     #fun gen_bus_decode() -> ast {
-        let t: mut _utils.List<MemMapEntry> = mem_map();
+        let t: mut _utils.List<mut MemMapEntry> = mem_map();
         let sb: mut StringBuilder = new StringBuilder();
         sb.append("fun mmio_region_index(addr: u32) -> i64 {");
         sb.append("let nib: i64 = cast<i64>(bits(addr, 31, 28));");

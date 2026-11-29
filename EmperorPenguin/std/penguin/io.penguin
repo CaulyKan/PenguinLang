@@ -106,7 +106,9 @@ namespace io {
     // GC simplification (native-arrays round 1).
     class File {
         impl __builtin.IReferenceType;
-        handle: mut u64 = 0;
+        // Field follows the receiver (Auto): written only by the mut-this
+        // open/close; the immutable readers (is_open/tell) only test it.
+        handle: u64 = 0;
 
         fun new(mut this) {}
 
@@ -249,7 +251,9 @@ namespace io {
     // impl IIterator so `for (let line in ...)` desugars onto it.
     class StringLineIterator {
         src: string = "";
-        pos: mut i64 = 0;
+        // Iterator cursor: written only by next(mut this) — follows the
+        // receiver (Auto).
+        pos: i64 = 0;
 
         fun new(mut this, src: string) {
             this.src = src;

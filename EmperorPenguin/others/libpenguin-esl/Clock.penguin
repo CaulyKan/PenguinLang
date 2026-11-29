@@ -51,14 +51,16 @@ namespace esl {
         impl ISync;
 
         evt: mut Event<i64> = new Event<i64>();
-        regs: mut Vector<IReg> = new Vector<IReg>();
+        // Mutable element views: commit_all() calls the `mut this`
+        // do_commit() on every registered observer (F3-B / R4).
+        regs: mut Vector<mut IReg> = new Vector<mut IReg>();
         cycles: mut i64 = 0;
         hook: mut Option<ICycleHook> = new Option<ICycleHook>.none();
 
         fun new(mut this) {}
 
         // Called by Reg's constructor (self-registration).
-        fun attach(mut this, r: IReg) {
+        fun attach(mut this, r: mut IReg) {
             this.regs.push(r);
         }
 

@@ -1,7 +1,8 @@
 # ListForDirectIter
 ## Description
-Direct for-loop over a mutable _utils.List without an explicit .iter() — the compiler desugars
-to iter()/iter_mut() by the loop variable's mutability. Green on all compilers.
+Direct for-loop over a mutable _utils.List without an explicit .iter() — the compiler ALWAYS
+desugars to iter() (F3-B / R2); the loop variable's mutability no longer selects the iteration
+method. Green on all compilers.
 
 ## Apply To
 * BabyPenguin

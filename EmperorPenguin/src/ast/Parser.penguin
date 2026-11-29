@@ -47,7 +47,7 @@ fun normalize_int_literal(text: string) -> string {
 // An exported NAMESPACE cascades: every definition nested inside the exported
 // block is exported too (per-file, static — namespace merging across files is
 // unaffected; a plain `namespace X` in another file does not inherit).
-fun _mark_ast_exported(def: Definition) {
+fun _mark_ast_exported(def: mut Definition) {
     if (def is Definition.function_def) { let f: mut FunctionDefinition = def.function_def; f.is_exported = true; }
     else if (def is Definition.class_def) { let c: mut ClassDefinition = def.class_def; c.is_exported = true; }
     else if (def is Definition.enum_def) { let e: mut EnumDefinition = def.enum_def; e.is_exported = true; }
@@ -76,7 +76,7 @@ fun _mark_ast_exported(def: Definition) {
         specializing_slot_counter: mut i64 = 0;
         current_specializing: mut SpecializingDefinition = new SpecializingDefinition();
 
-        fun new(mut this, tokens: mut _utils.List<Token>) {
+        fun new(mut this, tokens: !mut _utils.List<Token>) {
             this.stream = new TokenStream(tokens);
         }
 
@@ -106,14 +106,14 @@ fun _mark_ast_exported(def: Definition) {
 
         // primaryExpression: Constant | StringLiteral+ | boolLiteral | voidLiteral | identifierWithGeneric | lambdaFunctionExpression | '(' expression ')' | codeBlockExpression | ifExpression | whileExpression | 'cast' '<' typeSpecifier '>' '(' expression ')';
         // Classification: Alternative
-        fun parse_primaryExpression(this) -> Expression {
+        fun parse_primaryExpression(this) -> mut Expression {
             let token: Token = this.stream.peek();
             if (token.token_type is TokenType.Constant) {
                 let tok: Token = this.stream.advance();
                 return new Expression.constant(new ConstantExpression(normalize_int_literal(tok.text)));
             } else if (token.token_type is TokenType.Stringliteral) {
                 let tok: Token = this.stream.advance();
-                let str_expr: StringLiteralExpression = new StringLiteralExpression(tok.text);
+                let str_expr: mut StringLiteralExpression = new StringLiteralExpression(tok.text);
                 return new Expression.string_literal(str_expr);
             } else if (token.token_type is TokenType.True || token.token_type is TokenType.False) {
                 return this.parse_boolLiteral();
@@ -125,10 +125,10 @@ fun _mark_ast_exported(def: Definition) {
                 return this.parse_lambdaFunctionExpression();
             } else if (token.token_type is TokenType.LParen) {
                 this.stream.expect(new TokenType.LParen());
-                let inner = this.parse_expression();
+                let mut inner = this.parse_expression();
                 this.stream.expect(new TokenType.RParen());
-                let paren_expr: ParenthesizedExpression = new ParenthesizedExpression();
-                paren_expr.inner = new Option<Expression>.some(inner);
+                let paren_expr: mut ParenthesizedExpression = new ParenthesizedExpression();
+                paren_expr.inner = new Option<mut Expression>.some(inner);
                 return new Expression.parenthesized(paren_expr);
             } else if (token.token_type is TokenType.LBrace) {
                 return this.parse_codeBlockExpression();
@@ -143,12 +143,12 @@ fun _mark_ast_exported(def: Definition) {
                 this.stream.expect(new TokenType.Less());
                 // Parse a full type specifier so generic args and qualified names work:
                 //   cast<IFoo<u8>>(x), cast<mut Self>(this), cast<ns.Foo>(x)
-                let target_type: TypeSpecifier = this.parse_typeSpecifier();
+                let target_type: mut TypeSpecifier = this.parse_typeSpecifier();
                 this.stream.expect(new TokenType.Greater());
                 this.stream.expect(new TokenType.LParen());
-                let cast_inner: Expression = this.parse_expression();
+                let cast_inner: mut Expression = this.parse_expression();
                 this.stream.expect(new TokenType.RParen());
-                let cast_node: CastExpression = new CastExpression();
+                let cast_node: mut CastExpression = new CastExpression();
                 // Build dotted display name (mirrors the NewExpression parser).
                 let mut sb = new StringBuilder();
                 let qi: mut i64 = 0;
@@ -159,9 +159,9 @@ fun _mark_ast_exported(def: Definition) {
                 }
                 sb.append(target_type.name);
                 cast_node.type_name = sb.to_string();
-                cast_node.target_type = new Option<TypeSpecifier>.some(target_type);
-                cast_node.location = target_type.location;
-                cast_node.inner = new Option<Expression>.some(cast_inner);
+                cast_node.target_type = new Option<mut TypeSpecifier>.some(target_type);
+                cast_node.location = target_type.location.mutable_copy();
+                cast_node.inner = new Option<mut Expression>.some(cast_inner);
                 return new Expression.cast_expr(cast_node);
             } else if (token.token_type is TokenType.Let) {
                 return this.parse_tryBindExpression();
@@ -170,7 +170,7 @@ fun _mark_ast_exported(def: Definition) {
                 let name_token: Token = this.stream.advance();
                 let mc: mut MetaCallExpression = new MetaCallExpression();
                 mc.func_name = name_token.text;
-                mc.location = this.tok_loc(name_token);
+                mc.location = this.tok_loc(name_token).mutable_copy();
                 this.stream.expect(new TokenType.LParen());
                 this.parse_meta_call_arguments(mc);
                 this.stream.expect(new TokenType.RParen());
@@ -195,24 +195,24 @@ fun _mark_ast_exported(def: Definition) {
 
         // `let a [: T] := b` — try-bind expression. Parsed as a primary so the
         // trailing `&&`/`||` bind outside it; the RHS stops at bitwiseOr level.
-        fun parse_tryBindExpression(this) -> Expression {
+        fun parse_tryBindExpression(this) -> mut Expression {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Let());
             if (this.stream.take(new TokenType.Mut())) {
                 this.report_error("E_PARSE: `let mut` is not supported in try-bind yet");
             }
             let name_token: Token = this.stream.advance();
-            let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
+            let type_spec_val: mut Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
             if (this.stream.take(new TokenType.Colon())) {
-                type_spec_val = new Option<TypeSpecifier>.some(this.parse_typeSpecifier());
+                type_spec_val = new Option<mut TypeSpecifier>.some(this.parse_typeSpecifier());
             }
             this.stream.expect(new TokenType.ColonAssign());
-            let rhs: Expression = this.parse_bitwiseOrExpression();
+            let rhs: mut Expression = this.parse_bitwiseOrExpression();
             let node: mut TryBindExpression = new TryBindExpression();
             node.variable_name = name_token.text;
             node.type_spec = type_spec_val;
-            node.rhs = new Option<Expression>.some(rhs);
-            node.location = start_loc;
+            node.rhs = new Option<mut Expression>.some(rhs);
+            node.location = start_loc.mutable_copy();
             return new Expression.try_bind(node);
         }
 
@@ -223,7 +223,7 @@ fun _mark_ast_exported(def: Definition) {
         // this, parse_primaryExpression's fallback returns a constant WITHOUT
         // consuming the keyword token, and the argument loop above spins forever
         // (this was the smoke_4c2 `return #typeof(i32);` hang / SIGKILL 137).
-        fun parse_meta_argument(this) -> Expression {
+        fun parse_meta_argument(this) -> mut Expression {
             let t: Token = this.stream.peek();
             let tt: TokenType = t.token_type;
             if (tt is TokenType.I8 || tt is TokenType.I16 || tt is TokenType.I32 || tt is TokenType.I64
@@ -258,7 +258,7 @@ fun _mark_ast_exported(def: Definition) {
                     this.report_error("E_PARSE: named arguments are not supported in #" + mc.func_name + "(...) - pass arguments positionally");
                     this.stream.advance();
                 }
-                let arg: Expression = this.parse_meta_argument();
+                let arg: mut Expression = this.parse_meta_argument();
                 mc.arguments.push(arg);
                 if (this.stream.peek_type() is TokenType.Comma) { this.stream.advance(); }
                 if (this.stream.pos == pos_before) {
@@ -307,37 +307,37 @@ fun _mark_ast_exported(def: Definition) {
 
         // ifExpression: 'if' '(' expression ')' codeBlockExpression ('else' (codeBlockExpression | ifExpression))?;
         // Classification: Sequence
-        fun parse_ifExpression(this) -> Expression {
+        fun parse_ifExpression(this) -> mut Expression {
             this.stream.expect(new TokenType.If());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let then_block: mut Option<Expression> = new Option<Expression>.none();
+            let then_block: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (this.stream.peek_type() is TokenType.LBrace) {
-                then_block = new Option<Expression>.some(this.parse_codeBlockExpression());
+                then_block = new Option<mut Expression>.some(this.parse_codeBlockExpression());
             } else {
                 // Braceless if: wrap single statement into a code block
-                let stmt = this.parse_statement();
+                let mut stmt = this.parse_statement();
                 let mut wrapper = new CodeBlockExpression();
                 wrapper.statements.push(stmt);
-                then_block = new Option<Expression>.some(new Expression.code_block(wrapper));
+                then_block = new Option<mut Expression>.some(new Expression.code_block(wrapper));
             }
-            let else_block: mut Option<Expression> = new Option<Expression>.none();
+            let else_block: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (this.stream.take(new TokenType.Else())) {
                 if (this.stream.peek_type() is TokenType.If) {
-                    else_block = new Option<Expression>.some(this.parse_ifExpression());
+                    else_block = new Option<mut Expression>.some(this.parse_ifExpression());
                 } else if (this.stream.peek_type() is TokenType.LBrace) {
-                    else_block = new Option<Expression>.some(this.parse_codeBlockExpression());
+                    else_block = new Option<mut Expression>.some(this.parse_codeBlockExpression());
                 } else {
                     // Braceless else: wrap single statement
-                    let else_stmt = this.parse_statement();
+                    let mut else_stmt = this.parse_statement();
                     let mut else_wrapper = new CodeBlockExpression();
                     else_wrapper.statements.push(else_stmt);
-                    else_block = new Option<Expression>.some(new Expression.code_block(else_wrapper));
+                    else_block = new Option<mut Expression>.some(new Expression.code_block(else_wrapper));
                 }
             }
             let mut node = new IfExpression();
-            node.condition = new Option<Expression>.some(condition);
+            node.condition = new Option<mut Expression>.some(condition);
             node.then_block = then_block;
             node.else_block = else_block;
             return new Expression.if_expr(node);
@@ -346,15 +346,15 @@ fun _mark_ast_exported(def: Definition) {
         // matchExpression: 'match' '(' expression ')' '{' matchArm+ '}';
         // matchArm: matchPattern ('if' '(' expression ')')? '=>' expression ';'
         // Classification: Sequence
-        fun parse_matchExpression(this) -> Expression {
+        fun parse_matchExpression(this) -> mut Expression {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Match());
             this.stream.expect(new TokenType.LParen());
-            let scrutinee = this.parse_expression();
+            let mut scrutinee = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
             let mut node = new MatchExpression();
-            node.scrutinee = new Option<Expression>.some(scrutinee);
-            node.location = start_loc;
+            node.scrutinee = new Option<mut Expression>.some(scrutinee);
+            node.location = start_loc.mutable_copy();
             this.stream.expect(new TokenType.LBrace());
             while (!(this.stream.peek_type() is TokenType.RBrace)) {
                 if (this.stream.is_at_end()) {
@@ -376,10 +376,10 @@ fun _mark_ast_exported(def: Definition) {
         // The parser records the SHAPE only — whether a bare name is a variant
         // short-name or a value binding is decided by the semantic layer per
         // scrutinee type (variant names take priority, Rust rule).
-        fun parse_matchPattern(this) -> MatchPattern {
+        fun parse_matchPattern(this) -> mut MatchPattern {
             let tok: Token = this.stream.peek();
             let p: mut MatchPattern = new MatchPattern(new MatchPatternKind.Literal());
-            p.location = this.tok_loc(tok);
+            p.location = this.tok_loc(tok).mutable_copy();
             if (tok.token_type is TokenType.Constant || tok.token_type is TokenType.Stringliteral
                 || tok.token_type is TokenType.True || tok.token_type is TokenType.False) {
                 let lit: Token = this.stream.advance();
@@ -394,7 +394,7 @@ fun _mark_ast_exported(def: Definition) {
             if (this.stream.peek_type() is TokenType.Identifier) {
                 // First segment via parse_identifierWithGeneric so a generic
                 // prefix (`Option<i32>.some(v)`) keeps its args in the text.
-                let first_expr: Expression = this.parse_identifierWithGeneric();
+                let first_expr: mut Expression = this.parse_identifierWithGeneric();
                 if (first_expr is Expression.identifier) {
                     p.first_segment = first_expr.identifier.build_text();
                 }
@@ -425,66 +425,66 @@ fun _mark_ast_exported(def: Definition) {
 
         // One `pattern [if (guard)] => body;` arm. An arm pattern followed by
         // `|` becomes an or-pattern (members: payload-less variants/literals).
-        fun parse_matchArm(this) -> MatchArm {
+        fun parse_matchArm(this) -> mut MatchArm {
             let start_loc: SourceLocation = this.cur_loc();
             let first: mut MatchPattern = this.parse_matchPattern();
             let pattern: mut MatchPattern = first;
             if (this.stream.peek_type() is TokenType.Pipe) {
                 let or_p: mut MatchPattern = new MatchPattern(new MatchPatternKind.Or());
-                or_p.location = first.location;
+                or_p.location = first.location.mutable_copy();
                 or_p.or_members.push(first);
                 while (this.stream.take(new TokenType.Pipe())) {
                     or_p.or_members.push(this.parse_matchPattern());
                 }
                 pattern = or_p;
             }
-            let guard: mut Option<Expression> = new Option<Expression>.none();
+            let guard: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (this.stream.peek_type() is TokenType.If) {
                 this.stream.advance();
                 this.stream.expect(new TokenType.LParen());
-                guard = new Option<Expression>.some(this.parse_expression());
+                guard = new Option<mut Expression>.some(this.parse_expression());
                 this.stream.expect(new TokenType.RParen());
             }
             this.stream.expect(new TokenType.FatArrow());
-            let body: Expression = this.parse_expression();
+            let body: mut Expression = this.parse_expression();
             this.stream.expect(new TokenType.Semicolon());
             let arm: mut MatchArm = new MatchArm();
             arm.pattern = pattern;
             arm.guard = guard;
-            arm.body = new Option<Expression>.some(body);
-            arm.location = start_loc;
+            arm.body = new Option<mut Expression>.some(body);
+            arm.location = start_loc.mutable_copy();
             return arm;
         }
 
         // whileExpression: 'while' '(' expression ')' codeBlockExpression;
         // Classification: Sequence
-        fun parse_whileExpression(this) -> Expression {
+        fun parse_whileExpression(this) -> mut Expression {
             this.stream.expect(new TokenType.While());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let body: mut Option<Expression> = new Option<Expression>.none();
+            let body: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (this.stream.peek_type() is TokenType.LBrace) {
-                body = new Option<Expression>.some(this.parse_codeBlockExpression());
+                body = new Option<mut Expression>.some(this.parse_codeBlockExpression());
             } else {
                 // Braceless while: wrap single statement into a code block, mirroring
                 // parse_ifExpression. Without this, a brace-less while body (e.g. a
                 // nested `while (c) while (c2) {...}`) hit "Expected LBrace" because
                 // the body was unconditionally parsed as a braced codeBlockExpression.
-                let stmt = this.parse_statement();
+                let mut stmt = this.parse_statement();
                 let mut wrapper = new CodeBlockExpression();
                 wrapper.statements.push(stmt);
-                body = new Option<Expression>.some(new Expression.code_block(wrapper));
+                body = new Option<mut Expression>.some(new Expression.code_block(wrapper));
             }
             let mut node = new WhileExpression();
-            node.condition = new Option<Expression>.some(condition);
+            node.condition = new Option<mut Expression>.some(condition);
             node.body = body;
             return new Expression.while_expr(node);
         }
 
         // codeBlockExpression: '{' codeBlockItem* expression? '}';
         // Classification: Sequence
-        fun parse_codeBlockExpression(this) -> Expression {
+        fun parse_codeBlockExpression(this) -> mut Expression {
             this.stream.expect(new TokenType.LBrace());
             let mut node = new CodeBlockExpression();
             while (!(this.stream.is_at_end())) {
@@ -496,59 +496,59 @@ fun _mark_ast_exported(def: Definition) {
                     // statement (NOT a block-expression statement — the binder
                     // drops a block statement's trailing value, which would
                     // silently discard the whole dispatch chain).
-                    let m_expr: Expression = this.parse_matchExpression();
+                    let m_expr: mut Expression = this.parse_matchExpression();
                     this.stream.take(new TokenType.Semicolon());
                     let mes: mut ExpressionStatement = new ExpressionStatement();
-                    mes.expression = new Option<Expression>.some(m_expr);
-                    mes.location = this.cur_loc();
+                    mes.expression = new Option<mut Expression>.some(m_expr);
+                    mes.location = this.cur_loc().mutable_copy();
                     node.statements.push(new Statement.expression(mes));
                 } else if (next.token_type is TokenType.If || next.token_type is TokenType.While || next.token_type is TokenType.LBrace) {
                     // Block-like expressions: parse as expression, wrap without semicolon
-                    let expr: Expression = this.parse_expression();
-                    let bs: BlockExpressionStatement = new BlockExpressionStatement();
-                    bs.expression = new Option<Expression>.some(expr);
+                    let expr: mut Expression = this.parse_expression();
+                    let bs: mut BlockExpressionStatement = new BlockExpressionStatement();
+                    bs.expression = new Option<mut Expression>.some(expr);
                     node.statements.push(new Statement.block_expr(bs));
                 } else if (next.token_type is TokenType.Hash || next.token_type is TokenType.Let || next.token_type is TokenType.For || next.token_type is TokenType.Return || next.token_type is TokenType.Break || next.token_type is TokenType.Continue || next.token_type is TokenType.TryKw || next.token_type is TokenType.Connect || next.token_type is TokenType.Yield || next.token_type is TokenType.InternalSignal || next.token_type is TokenType.Semicolon) {
-                    let stmt = this.parse_statement();
+                    let mut stmt = this.parse_statement();
                     node.statements.push(stmt);
                 } else if (next.token_type is TokenType.Impl && this.in_specializing) {
                     // #specializing: a conditional interface impl at statement
                     // position (top-level or inside an if/else branch).
-                    let impl_def: Definition = this.parse_interfaceImplementation();
+                    let impl_def: mut Definition = this.parse_interfaceImplementation();
                     if (impl_def is Definition.impl_def) {
                         let iexpr: mut SpecializingImplExpression = new SpecializingImplExpression();
-                        iexpr.impl_def = new Option<InterfaceImplementation>.some(impl_def.impl_def);
+                        iexpr.impl_def = new Option<mut InterfaceImplementation>.some(impl_def.impl_def);
                         iexpr.slot = this.specializing_slot_counter;
                         this.specializing_slot_counter = this.specializing_slot_counter + 1;
                         this.current_specializing.impl_fragments.push(impl_def.impl_def);
-                        let bs: BlockExpressionStatement = new BlockExpressionStatement();
-                        bs.expression = new Option<Expression>.some(new Expression.specializing_impl(iexpr));
+                        let bs: mut BlockExpressionStatement = new BlockExpressionStatement();
+                        bs.expression = new Option<mut Expression>.some(new Expression.specializing_impl(iexpr));
                         node.statements.push(new Statement.block_expr(bs));
                     } else {
                         this.report_error("error: #specializing only supports 'impl <Interface> { ... }'; 'impl ... for OtherType' is not supported yet");
                     }
                 } else {
                     // expression or assignment
-                    let expr = this.parse_expression();
+                    let mut expr = this.parse_expression();
                     if (this.stream.peek_type() is TokenType.Semicolon) {
                         this.stream.advance();
-                        let es: ExpressionStatement = new ExpressionStatement();
-                        es.expression = new Option<Expression>.some(expr);
+                        let es: mut ExpressionStatement = new ExpressionStatement();
+                        es.expression = new Option<mut Expression>.some(expr);
                         node.statements.push(new Statement.expression(es));
                     } else if (this.stream.peek_type() is TokenType.RBrace) {
                         // trailing expression (last expression in block)
-                        node.trailing_expr = new Option<Expression>.some(expr);
+                        node.trailing_expr = new Option<mut Expression>.some(expr);
                         break;
                     } else {
                         // assignment: expr op value ;
                         let op_token: Token = this.stream.advance();
-                        let value = this.parse_expression();
+                        let mut value = this.parse_expression();
                         this.stream.expect(new TokenType.Semicolon());
                         let assign: mut AssignmentStatement = new AssignmentStatement();
-                        assign.target = new Option<Expression>.some(expr);
+                        assign.target = new Option<mut Expression>.some(expr);
                         let op3: mut AssignmentOperator = this.token_to_assignment_operator(op_token);
                         assign.operator_value = op3;
-                        assign.value = new Option<Expression>.some(value);
+                        assign.value = new Option<mut Expression>.some(value);
                         node.statements.push(new Statement.assignment(assign));
                     }
                 }
@@ -584,14 +584,14 @@ fun _mark_ast_exported(def: Definition) {
             return false;
         }
 
-        fun parse_identifierWithGeneric(this) -> Expression {
+        fun parse_identifierWithGeneric(this) -> mut Expression {
             let name_token: Token = this.stream.advance();
-            let id_expr: IdentifierExpression = new IdentifierExpression(name_token.text);
+            let id_expr: mut IdentifierExpression = new IdentifierExpression(name_token.text);
 
             // Try to parse <Type, ...> generic args
             if (this.stream.peek_type() is TokenType.Less) {
                 let saved_pos: i64 = this.stream.pos;
-                let generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+                let generic_args: mut _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
                 let parse_ok: mut bool = true;
                 this.stream.advance(); // consume <
                 if (this.stream.peek_type() is TokenType.Greater) {
@@ -599,7 +599,7 @@ fun _mark_ast_exported(def: Definition) {
                     this.stream.advance();
                 } else {
                     if (this.is_type_name_token(this.stream.peek_type()) || this.stream.peek_type() is TokenType.Mut) {
-                        let first: TypeSpecifier = new TypeSpecifier();
+                        let first: mut TypeSpecifier = new TypeSpecifier();
                         // A type arg may have a leading 'mut' (e.g. Test<mut Foo>); without
                         // this, 'mut' is not a type-name token so the generic-args parse
                         // bailed and '<' was misread as a comparison (breaking
@@ -612,7 +612,7 @@ fun _mark_ast_exported(def: Definition) {
                             parse_ok = false;
                         } else {
                             let t1: Token = this.stream.advance();
-                            first.location = this.tok_loc(t1);
+                            first.location = this.tok_loc(t1).mutable_copy();
                             first.name = t1.text;
                             // Qualified type arg: ns.Class — chain dot parts.
                             if (!this.try_parse_qualified_tail(first)) {
@@ -624,7 +624,7 @@ fun _mark_ast_exported(def: Definition) {
                             if (parse_ok) { generic_args.push(first); }
                             while (parse_ok && this.stream.peek_type() is TokenType.Comma) {
                                 this.stream.advance();
-                                let next_type: TypeSpecifier = new TypeSpecifier();
+                                let next_type: mut TypeSpecifier = new TypeSpecifier();
                                 if (this.stream.peek_type() is TokenType.Mut) {
                                     this.stream.advance();
                                     next_type.is_mutable = true;
@@ -634,7 +634,7 @@ fun _mark_ast_exported(def: Definition) {
                                     break;
                                 }
                                 let tn: Token = this.stream.advance();
-                                next_type.location = this.tok_loc(tn);
+                                next_type.location = this.tok_loc(tn).mutable_copy();
                                 next_type.name = tn.text;
                                 if (!this.try_parse_qualified_tail(next_type)) {
                                     parse_ok = false;
@@ -693,7 +693,7 @@ fun _mark_ast_exported(def: Definition) {
         // The shared body of the value-generic backtracking (also used by the
         // postfix member-access arm for QUALIFIED value-template calls,
         // ns.f<4>() — MetaTemplateValueQualifiedCall). Assumes peek is '<'.
-        fun try_parse_value_generic_args_into(this, args: mut _utils.List<Expression>) -> bool {
+        fun try_parse_value_generic_args_into(this, args: mut _utils.List<mut Expression>) -> bool {
             let saved_pos: i64 = this.stream.pos;
             this.stream.advance(); // consume '<'
             if (this.stream.peek_type() is TokenType.Greater) {
@@ -701,10 +701,10 @@ fun _mark_ast_exported(def: Definition) {
                 this.stream.pos = saved_pos;
                 return false;
             }
-            let parsed: mut _utils.List<Expression> = new _utils.List<Expression>();
+            let parsed: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
             let ok: mut bool = true;
             while (true) {
-                let arg: Expression = this.parse_additiveExpression();
+                let arg: mut Expression = this.parse_additiveExpression();
                 parsed.push(arg);
                 if (this.stream.peek_type() is TokenType.Comma) {
                     this.stream.advance();
@@ -742,14 +742,14 @@ fun _mark_ast_exported(def: Definition) {
 
         // postfixExpression: primaryExpression | postfixExpression '.' identifierWithGeneric | postfixExpression '(' expression? (',' expression)* ')' | 'new' typeSpecifier '(' expression? (',' expression)* ')' | 'async' expression | 'wait' expression?;
         // Classification: LeftRecursive
-        fun parse_postfixExpression(this) -> Expression {
-            let mut results = new _utils.List<Expression>();
+        fun parse_postfixExpression(this) -> mut Expression {
+            let mut results = new _utils.List<mut Expression>();
             if (this.stream.peek_type() is TokenType.New) {
             this.stream.expect(new TokenType.New());
             let type_token: Token = this.stream.advance();
             let mut sb = new StringBuilder();
             sb.append(type_token.text);
-            let generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+            let generic_args: mut _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
             if (this.stream.peek_type() is TokenType.Less) {
                 this.parse_genericTypeArgs(generic_args);
             }
@@ -763,7 +763,7 @@ fun _mark_ast_exported(def: Definition) {
                 }
             }
             this.stream.expect(new TokenType.LParen());
-            let args: mut _utils.List<Expression> = new _utils.List<Expression>();
+            let args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
             if (!(this.stream.peek_type() is TokenType.RParen)) {
                 args.push(this.parse_expression());
                 while (this.stream.take(new TokenType.Comma())) {
@@ -771,7 +771,7 @@ fun _mark_ast_exported(def: Definition) {
                 }
             }
             this.stream.expect(new TokenType.RParen());
-            let new_expr: NewExpression = new NewExpression();
+            let new_expr: mut NewExpression = new NewExpression();
             new_expr.type_name = sb.to_string();
             new_expr.generic_args = generic_args;
             new_expr.arguments = args;
@@ -793,17 +793,28 @@ fun _mark_ast_exported(def: Definition) {
             if (string_length(bad) > 0) {
                 this.report_error("E_PARSE: 'async' requires a function call; '" + bad + "' is a keyword and cannot be a callee");
             }
-            let async_inner: Expression = this.parse_expression();
-            let spawn_expr: SpawnAsyncExpression = new SpawnAsyncExpression();
-            spawn_expr.expression = new Option<Expression>.some(async_inner);
+            let async_inner: mut Expression = this.parse_expression();
+            let spawn_expr: mut SpawnAsyncExpression = new SpawnAsyncExpression();
+            spawn_expr.expression = new Option<mut Expression>.some(async_inner);
             return new Expression.spawn_async(spawn_expr);
             } else if (this.stream.peek_type() is TokenType.Wait) {
             this.stream.expect(new TokenType.Wait());
-            let wait_inner: mut Option<Expression> = new Option<Expression>.none();
+            let wait_inner: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (!(this.stream.peek_type() is TokenType.Semicolon) && !(this.stream.peek_type() is TokenType.RParen) && !(this.stream.peek_type() is TokenType.RBrace)) {
-                wait_inner = new Option<Expression>.some(this.parse_expression());
+                wait_inner = new Option<mut Expression>.some(this.parse_expression());
             }
-            let wait_expr: WaitExpression = new WaitExpression();
+            // `wait <expr> tick;` — the long timer-wait form — was REMOVED
+            // (concurrency redesign M0): only `wait <expr>;` exists. `tick`
+            // is a plain identifier, so the stray one is still the next
+            // token here; left alone, the statement parser takes it for an
+            // assignment operator and parses the rest into an EMPTY
+            // expression (the malformed-IR hole). Report the removal at the
+            // `tick` token and swallow it, so recovery resumes at the `;`.
+            if (this.stream.peek_type() is TokenType.Identifier && this.stream.peek().text == "tick") {
+                this.report_error("E_PARSE: wait n tick; long form was removed (concurrency redesign M0): only the short form exists - write wait n;");
+                this.stream.advance();
+            }
+            let wait_expr: mut WaitExpression = new WaitExpression();
             wait_expr.expression = wait_inner;
             return new Expression.wait_expr(wait_expr);
             } else {
@@ -814,14 +825,14 @@ fun _mark_ast_exported(def: Definition) {
                  if (next.token_type is TokenType.Dot) {
             this.stream.expect(new TokenType.Dot());
             let member_token: Token = this.stream.advance();
-            let ma_expr: MemberAccessExpression = new MemberAccessExpression();
-            ma_expr.base_expr = new Option<Expression>.some(results.at(cast<u64>(results.size() - 1)).some);
+            let ma_expr: mut MemberAccessExpression = new MemberAccessExpression();
+            ma_expr.base_expr = new Option<mut Expression>.some(results.at(cast<u64>(results.size() - 1)).some);
             ma_expr.member_name = member_token.text;
             // Try to parse generic args after member name (e.g., obj.method<T>(args))
             if (this.stream.peek_type() is TokenType.Less) {
                 let saved_pos: i64 = this.stream.pos;
                 this.stream.advance(); // consume '<'
-                let ga: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+                let ga: mut _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
                 if (this.try_parse_genericTypeArgs(ga)) {
                     // Accept if followed by (, ), ;, ,, {, >, }, ., or EOF. The '.'
                     // covers a namespace-qualified GENERIC type member access whose
@@ -857,8 +868,8 @@ fun _mark_ast_exported(def: Definition) {
                 }
             }
             this.stream.expect(new TokenType.RParen());
-            let fc_expr: FunctionCallExpression = new FunctionCallExpression();
-            fc_expr.callee = new Option<Expression>.some(results.at(cast<u64>(results.size() - 1)).some);
+            let fc_expr: mut FunctionCallExpression = new FunctionCallExpression();
+            fc_expr.callee = new Option<mut Expression>.some(results.at(cast<u64>(results.size() - 1)).some);
             fc_expr.arguments = fca;
             results.push(new Expression.function_call(fc_expr));
                 } else {
@@ -870,15 +881,15 @@ fun _mark_ast_exported(def: Definition) {
 
         // unaryExpression: postfixExpression | unaryOperator postfixExpression;
         // Classification: Alternative
-        fun parse_unaryExpression(this) -> Expression {
+        fun parse_unaryExpression(this) -> mut Expression {
             let next: Token = this.stream.peek();
             if (next.token_type is TokenType.Ampersand || next.token_type is TokenType.Star || next.token_type is TokenType.Plus || next.token_type is TokenType.Minus || next.token_type is TokenType.Tilde || next.token_type is TokenType.Bang) {
                 let op_token: Token = this.stream.advance();
                 let op: mut UnaryOperator = this.token_to_unary_operator(op_token);
-                let operand: Expression = this.parse_unaryExpression();
-                let node: UnaryExpression = new UnaryExpression();
+                let operand: mut Expression = this.parse_unaryExpression();
+                let node: mut UnaryExpression = new UnaryExpression();
                 node.operator_value = op;
-                node.operand = new Option<Expression>.some(operand);
+                node.operand = new Option<mut Expression>.some(operand);
                 return new Expression.unary(node);
             }
             return this.parse_postfixExpression();
@@ -887,10 +898,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // multiplicativeExpression: unaryExpression (multiplicativeOperator unaryExpression)*;
         // Classification: Binary
-        fun parse_multiplicativeExpression(this) -> Expression {
-            let first: Expression = this.parse_unaryExpression();
+        fun parse_multiplicativeExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_unaryExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -898,7 +909,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_unaryExpression();
+                    let mut right = this.parse_unaryExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -908,7 +919,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -917,10 +928,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // additiveExpression: multiplicativeExpression (additiveOperator multiplicativeExpression)*;
         // Classification: Binary
-        fun parse_additiveExpression(this) -> Expression {
-            let first: Expression = this.parse_multiplicativeExpression();
+        fun parse_additiveExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_multiplicativeExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -928,7 +939,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_multiplicativeExpression();
+                    let mut right = this.parse_multiplicativeExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -938,7 +949,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -947,10 +958,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // relationalExpression: additiveExpression (relationalOperator additiveExpression)*;
         // Classification: Binary
-        fun parse_relationalExpression(this) -> Expression {
-            let first: Expression = this.parse_additiveExpression();
+        fun parse_relationalExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_additiveExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -958,7 +969,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_additiveExpression();
+                    let mut right = this.parse_additiveExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -968,7 +979,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -977,10 +988,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // equalityExpression: relationalExpression (equalityOperator relationalExpression)?;
         // Classification: Binary
-        fun parse_equalityExpression(this) -> Expression {
-            let first: Expression = this.parse_relationalExpression();
+        fun parse_equalityExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_relationalExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -988,7 +999,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_relationalExpression();
+                    let mut right = this.parse_relationalExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -998,7 +1009,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1007,10 +1018,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // bitwiseAndExpression: equalityExpression ('&' equalityExpression)*;
         // Classification: Binary
-        fun parse_bitwiseAndExpression(this) -> Expression {
-            let first: Expression = this.parse_equalityExpression();
+        fun parse_bitwiseAndExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_equalityExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1018,7 +1029,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_equalityExpression();
+                    let mut right = this.parse_equalityExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -1028,7 +1039,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1036,10 +1047,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // bitwiseXorExpression: bitwiseAndExpression ('^' bitwiseAndExpression)*;
         // Classification: Binary
-        fun parse_bitwiseXorExpression(this) -> Expression {
-            let first: Expression = this.parse_bitwiseAndExpression();
+        fun parse_bitwiseXorExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_bitwiseAndExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1047,7 +1058,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_bitwiseAndExpression();
+                    let mut right = this.parse_bitwiseAndExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -1057,7 +1068,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1065,10 +1076,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // bitwiseOrExpression: bitwiseXorExpression ('|' bitwiseXorExpression)*;
         // Classification: Binary
-        fun parse_bitwiseOrExpression(this) -> Expression {
-            let first: Expression = this.parse_bitwiseXorExpression();
+        fun parse_bitwiseOrExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_bitwiseXorExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1076,7 +1087,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_bitwiseXorExpression();
+                    let mut right = this.parse_bitwiseXorExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -1086,7 +1097,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1094,10 +1105,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // logicalAndExpression: bitwiseOrExpression ('&&' bitwiseOrExpression)*;
         // Classification: Binary
-        fun parse_logicalAndExpression(this) -> Expression {
-            let first: Expression = this.parse_bitwiseOrExpression();
+        fun parse_logicalAndExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_bitwiseOrExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1105,7 +1116,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_bitwiseOrExpression();
+                    let mut right = this.parse_bitwiseOrExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -1115,7 +1126,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1123,10 +1134,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // logicalOrExpression: logicalAndExpression ('||' logicalAndExpression)*;
         // Classification: Binary
-        fun parse_logicalOrExpression(this) -> Expression {
-            let first: Expression = this.parse_logicalAndExpression();
+        fun parse_logicalOrExpression(this) -> mut Expression {
+            let first: mut Expression = this.parse_logicalAndExpression();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1134,7 +1145,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_logicalAndExpression();
+                    let mut right = this.parse_logicalAndExpression();
                     operands.push(right);
                 } else {
                     break;
@@ -1144,7 +1155,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1152,69 +1163,69 @@ fun _mark_ast_exported(def: Definition) {
 
         // expression: logicalOrExpression;
         // Classification: Wrapper
-        fun parse_expression(this) -> Expression {
+        fun parse_expression(this) -> mut Expression {
             return this.parse_logicalOrExpression();
         }
 
 
         // typeReferenceDeclaration: 'type' identifier '=' typeSpecifier;
         // Classification: Sequence
-        fun parse_typeReferenceDeclaration(this) -> Definition {
+        fun parse_typeReferenceDeclaration(this) -> mut Definition {
             this.stream.expect(new TokenType.TypeKw());
             let name_token: Token = this.stream.advance();
             this.stream.expect(new TokenType.Assign());
-            let ts = this.parse_typeSpecifier();
+            let mut ts = this.parse_typeSpecifier();
             this.stream.expect(new TokenType.Semicolon());
-            let node: TypeReferenceDefinition = new TypeReferenceDefinition(name_token.text);
-            node.location = this.tok_loc(name_token);
+            let node: mut TypeReferenceDefinition = new TypeReferenceDefinition(name_token.text);
+            node.location = this.tok_loc(name_token).mutable_copy();
             node.source_file = name_token.location.filename;
-            node.type_spec = new Option<TypeSpecifier>.some(ts);
+            node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             return new Definition.type_ref_def(node);
         }
 
         // declarationWithoutInitializer: identifier ':' typeSpecifier;
         // Classification: Sequence
-        fun parse_declarationWithoutInitializer(this) -> Definition {
+        fun parse_declarationWithoutInitializer(this) -> mut Definition {
             let name_token: Token = this.stream.advance();
             this.stream.expect(new TokenType.Colon());
             this.parse_typeSpecifier();
-            let fd: FunctionDefinition = new FunctionDefinition(name_token.text);
+            let fd: mut FunctionDefinition = new FunctionDefinition(name_token.text);
             return new Definition.function_def(fd);
         }
 
         // declaration: identifier (':' typeSpecifier)? ('=' expression)?;
         // Classification: Sequence
-        fun parse_declaration(this) -> Definition {
+        fun parse_declaration(this) -> mut Definition {
             let name_token: Token = this.stream.advance();
             this.check_name_token(name_token, "a variable");
-            let fd: FunctionDefinition = new FunctionDefinition(name_token.text);
+            let fd: mut FunctionDefinition = new FunctionDefinition(name_token.text);
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
-                fd.return_type = new Option<TypeSpecifier>.some(ts);
+                let mut ts = this.parse_typeSpecifier();
+                fd.return_type = new Option<mut TypeSpecifier>.some(ts);
             }
             if (this.stream.take(new TokenType.Assign())) {
                 this.check_initializer_after_assign();
-                let expr = this.parse_expression();
-                fd.body = new Option<Expression>.some(expr);
+                let mut expr = this.parse_expression();
+                fd.body = new Option<mut Expression>.some(expr);
             }
             return new Definition.function_def(fd);
         }
 
         // classDeclaration: identifier (':' typeMutabilitySpecifier? typeSpecifier)? ('=' expression)?;
         // Classification: Sequence
-        fun parse_classDeclaration(this) -> Definition {
+        fun parse_classDeclaration(this) -> mut Definition {
             let name_token: Token = this.stream.advance();
             this.check_name_token(name_token, "a field");
             let node: mut ClassFieldDefinition = new ClassFieldDefinition(name_token.text);
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
-                node.type_spec = new Option<TypeSpecifier>.some(ts);
+                let mut ts = this.parse_typeSpecifier();
+                node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             if (this.stream.take(new TokenType.Assign())) {
                 this.check_initializer_after_assign();
-                let init_val: Expression = this.parse_expression();
-                node.initializer = new Option<Expression>.some(init_val);
+                let init_val: mut Expression = this.parse_expression();
+                node.initializer = new Option<mut Expression>.some(init_val);
             }
             return new Definition.class_field(node);
         }
@@ -1241,8 +1252,8 @@ fun _mark_ast_exported(def: Definition) {
 
         // typeSpecifier: typeMutabilitySpecifier? typeSpecifierWithoutIterable iterableType?;
         // Classification: Sequence
-        fun parse_typeSpecifier(this) -> TypeSpecifier {
-            let node: TypeSpecifier = new TypeSpecifier();
+        fun parse_typeSpecifier(this) -> mut TypeSpecifier {
+            let node: mut TypeSpecifier = new TypeSpecifier();
             let next: Token = this.stream.peek();
             if (next.token_type is TokenType.Mut) {
                 this.stream.advance();
@@ -1262,8 +1273,8 @@ fun _mark_ast_exported(def: Definition) {
                 let name_token: Token = this.stream.advance();
                 let mc: mut MetaCallExpression = new MetaCallExpression();
                 mc.func_name = name_token.text;
-                mc.location = this.tok_loc(name_token);
-                node.location = this.tok_loc(name_token);
+                mc.location = this.tok_loc(name_token).mutable_copy();
+                node.location = this.tok_loc(name_token).mutable_copy();
                 node.name = name_token.text;
                 this.stream.expect(new TokenType.LParen());
                 this.parse_meta_call_arguments(mc);
@@ -1271,13 +1282,13 @@ fun _mark_ast_exported(def: Definition) {
                 if (this.stream.peek_type() is TokenType.LBrace) {
                     this.capture_meta_trailing_block(mc);
                 }
-                node.meta_call = new Option<MetaCallExpression>.some(mc);
+                node.meta_call = new Option<mut MetaCallExpression>.some(mc);
                 return node;
             }
             let type_next: Token = this.stream.peek();
             if (type_next.token_type is TokenType.Fun || type_next.token_type is TokenType.Async_fun) {
                 this.stream.advance();
-                node.location = this.tok_loc(type_next);
+                node.location = this.tok_loc(type_next).mutable_copy();
                 if (this.stream.peek_type() is TokenType.Less) {
                     // `fun<...>` / `async_fun<...>` function types: generic arg 0
                     // is the return type, the rest are parameters.
@@ -1292,7 +1303,7 @@ fun _mark_ast_exported(def: Definition) {
                 }
             } else {
                 let type_token: Token = this.stream.advance();
-                node.location = this.tok_loc(type_token);
+                node.location = this.tok_loc(type_token).mutable_copy();
                 node.name = type_token.text;
                 while (this.stream.peek_type() is TokenType.Dot) {
                     node.qualified_parts.push(node.name);
@@ -1306,10 +1317,10 @@ fun _mark_ast_exported(def: Definition) {
             }
             return node;
         }
-        fun parse_genericTypeArgs(this, list: mut _utils.List<TypeSpecifier>) {
+        fun parse_genericTypeArgs(this, list: mut _utils.List<mut TypeSpecifier>) {
             this.stream.expect(new TokenType.Less());
             if (!(this.stream.peek_type() is TokenType.Greater)) {
-                let first: TypeSpecifier = this.parse_typeSpecifierInGeneric();
+                let first: mut TypeSpecifier = this.parse_typeSpecifierInGeneric();
                 list.push(first);
                 while (this.stream.peek_type() is TokenType.Comma) {
                     this.stream.advance();
@@ -1318,27 +1329,46 @@ fun _mark_ast_exported(def: Definition) {
                         this.stream.advance();
                         break;
                     }
-                    let next_type: TypeSpecifier = this.parse_typeSpecifierInGeneric();
+                    let next_type: mut TypeSpecifier = this.parse_typeSpecifierInGeneric();
                     list.push(next_type);
                 }
             }
             this.stream.expect(new TokenType.Greater());
         }
 
+        // Consume the optional mutability prefix of a type argument in the
+        // non-throwing parser: `mut T` / `!mut T` / `auto T` (mirrors
+        // parse_typeSpecifierInGeneric and parse_identifierWithGeneric — without
+        // this, `is _utils.List<mut RFoo>` failed here, the '<' was misread as a
+        // comparison and the stream ran off the end of input).
+        fun try_take_type_arg_mutability(this, ts: mut TypeSpecifier) {
+            if (this.stream.peek_type() is TokenType.Mut) {
+                this.stream.advance();
+                ts.is_mutable = true;
+            } else if (this.stream.peek().text == "!mut") {
+                this.stream.advance();
+                ts.is_not_mutable = true;
+            } else if (this.stream.peek_type() is TokenType.AutoKw) {
+                this.stream.advance();
+                ts.is_auto_mutability = true;
+            }
+        }
+
         // Non-throwing version of parse_genericTypeArgs for backtracking contexts.
         // Assumes '<' has already been consumed. Returns false on parse failure.
-        fun try_parse_genericTypeArgs(this, list: mut _utils.List<TypeSpecifier>) -> bool {
+        fun try_parse_genericTypeArgs(this, list: mut _utils.List<mut TypeSpecifier>) -> bool {
             // We are positioned right after '<' — parse type args, expect '>' at end
             if (this.stream.peek_type() is TokenType.Greater) {
                 this.stream.advance(); // empty <> — consume >
                 return true;
             }
+            let first: mut TypeSpecifier = new TypeSpecifier();
+            this.try_take_type_arg_mutability(first);
             if (!(this.is_type_name_token(this.stream.peek_type()))) {
                 return false;
             }
-            let first: TypeSpecifier = new TypeSpecifier();
             let t1: Token = this.stream.advance();
-            first.location = this.tok_loc(t1);
+            first.location = this.tok_loc(t1).mutable_copy();
             first.name = t1.text;
             if (t1.token_type is TokenType.Fun || t1.token_type is TokenType.Async_fun) {
                 // A function type as generic argument: `List<fun<i64, string>>`.
@@ -1367,12 +1397,13 @@ fun _mark_ast_exported(def: Definition) {
             while (this.stream.peek_type() is TokenType.Comma) {
                 this.stream.advance();
                 if (this.stream.peek_type() is TokenType.Greater) { break; }
+                let next_type: mut TypeSpecifier = new TypeSpecifier();
+                this.try_take_type_arg_mutability(next_type);
                 if (!(this.is_type_name_token(this.stream.peek_type()))) {
                     return false;
                 }
-                let next_type: TypeSpecifier = new TypeSpecifier();
                 let tn: Token = this.stream.advance();
-                next_type.location = this.tok_loc(tn);
+                next_type.location = this.tok_loc(tn).mutable_copy();
                 next_type.name = tn.text;
                 if (tn.token_type is TokenType.Fun || tn.token_type is TokenType.Async_fun) {
                     if (!this.try_parse_fun_type_tail(next_type, tn)) {
@@ -1432,8 +1463,8 @@ fun _mark_ast_exported(def: Definition) {
             return true;
         }
 
-        fun parse_typeSpecifierInGeneric(this) -> TypeSpecifier {
-            let ts: TypeSpecifier = new TypeSpecifier();
+        fun parse_typeSpecifierInGeneric(this) -> mut TypeSpecifier {
+            let ts: mut TypeSpecifier = new TypeSpecifier();
             if (this.stream.peek_type() is TokenType.Mut) {
                 this.stream.advance();
                 ts.is_mutable = true;
@@ -1452,7 +1483,7 @@ fun _mark_ast_exported(def: Definition) {
                 ts.is_value_arg = true;
                 ts.value_arg_text = normalize_int_literal(val_token.text);
                 ts.name = ts.value_arg_text;
-                ts.location = this.tok_loc(val_token);
+                ts.location = this.tok_loc(val_token).mutable_copy();
                 return ts;
             }
             // req2: a generic type argument may itself be a compile-time #fun()
@@ -1466,8 +1497,8 @@ fun _mark_ast_exported(def: Definition) {
                 let name_token: Token = this.stream.advance();
                 let mc: mut MetaCallExpression = new MetaCallExpression();
                 mc.func_name = name_token.text;
-                mc.location = this.tok_loc(name_token);
-                ts.location = this.tok_loc(name_token);
+                mc.location = this.tok_loc(name_token).mutable_copy();
+                ts.location = this.tok_loc(name_token).mutable_copy();
                 ts.name = name_token.text;
                 this.stream.expect(new TokenType.LParen());
                 this.parse_meta_call_arguments(mc);
@@ -1475,7 +1506,7 @@ fun _mark_ast_exported(def: Definition) {
                 if (this.stream.peek_type() is TokenType.LBrace) {
                     this.capture_meta_trailing_block(mc);
                 }
-                ts.meta_call = new Option<MetaCallExpression>.some(mc);
+                ts.meta_call = new Option<mut MetaCallExpression>.some(mc);
                 return ts;
             }
             // A function type as a (nested) generic argument in type context,
@@ -1485,7 +1516,7 @@ fun _mark_ast_exported(def: Definition) {
             let maybe_fun: Token = this.stream.peek();
             if (maybe_fun.token_type is TokenType.Fun || maybe_fun.token_type is TokenType.Async_fun) {
                 let ft: Token = this.stream.advance();
-                ts.location = this.tok_loc(ft);
+                ts.location = this.tok_loc(ft).mutable_copy();
                 ts.name = ft.text;
                 if (this.stream.peek_type() is TokenType.Less) {
                     if (ft.token_type is TokenType.Async_fun) {
@@ -1498,7 +1529,7 @@ fun _mark_ast_exported(def: Definition) {
                 return ts;
             }
             let t: Token = this.stream.advance();
-            ts.location = this.tok_loc(t);
+            ts.location = this.tok_loc(t).mutable_copy();
             ts.name = t.text;
             while (this.stream.peek_type() is TokenType.Dot) {
                 ts.qualified_parts.push(ts.name);
@@ -1516,10 +1547,10 @@ fun _mark_ast_exported(def: Definition) {
 
         // identifierWithDots: identifier ('.' identifier)*;
         // Classification: Binary
-        fun parse_identifierWithDots(this) -> Expression {
-            let first: Expression = this.parse_identifier();
+        fun parse_identifierWithDots(this) -> mut Expression {
+            let first: mut Expression = this.parse_identifier();
             let mut operators = new _utils.List<BinaryOperator>();
-            let mut operands = new _utils.List<Expression>();
+            let mut operands = new _utils.List<mut Expression>();
             operands.push(first);
             while (true) {
                 let token: Token = this.stream.peek();
@@ -1527,7 +1558,7 @@ fun _mark_ast_exported(def: Definition) {
                     let op_token: Token = this.stream.advance();
                     let op: BinaryOperator = this.token_to_binary_operator(op_token);
                     operators.push(op);
-                    let right = this.parse_identifier();
+                    let mut right = this.parse_identifier();
                     operands.push(right);
                 } else {
                     break;
@@ -1537,7 +1568,7 @@ fun _mark_ast_exported(def: Definition) {
             if (operators.size() == 0) {
                 return first;
             }
-            let bin_expr: BinaryExpression = new BinaryExpression();
+            let bin_expr: mut BinaryExpression = new BinaryExpression();
             bin_expr.operators = operators;
             bin_expr.operands = operands;
             return new Expression.binary(bin_expr);
@@ -1545,7 +1576,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // identifierWithDotsAndGenericArguments: identifierWithDots genericArguments?;
         // Classification: Sequence
-        fun parse_identifierWithDotsAndGenericArguments(this) -> Expression {
+        fun parse_identifierWithDotsAndGenericArguments(this) -> mut Expression {
             this.parse_identifierWithDots();
             if (this.stream.peek_type() is TokenType.Less) {
                 this.parse_genericArguments();
@@ -1556,7 +1587,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // genericArguments: '<' typeSpecifier (',' typeSpecifier)* (',' variadicGenericArguments)? '>';
         // Classification: Sequence
-        fun parse_genericArguments(this) -> Expression {
+        fun parse_genericArguments(this) -> mut Expression {
             this.stream.expect(new TokenType.Less());
             this.parse_typeSpecifier();
             while (this.stream.peek_type() is TokenType.Comma) {
@@ -1575,7 +1606,7 @@ fun _mark_ast_exported(def: Definition) {
         fun parse_templateParameter(this) -> TemplateParameter {
             let name_token: Token = this.stream.advance();
             this.stream.expect(new TokenType.Colon());
-            let node: TemplateParameter = new TemplateParameter();
+            let node: mut TemplateParameter = new TemplateParameter();
             node.name = name_token.text;
             let constraint_token: Token = this.stream.peek();
             if (constraint_token.text == "type") {
@@ -1586,7 +1617,7 @@ fun _mark_ast_exported(def: Definition) {
                 // req3+4: a non-type (value) template parameter, e.g. `N: i32`.
                 // Capture its value type so the desugar can turn the function into
                 // a #fun with this as a meta parameter.
-                let ts = this.parse_typeSpecifier();
+                let mut ts = this.parse_typeSpecifier();
                 node.type_constraint = ts.name;
                 node.is_value_param = true;
             }
@@ -1595,11 +1626,11 @@ fun _mark_ast_exported(def: Definition) {
 
         // templateDeclaration: '#' 'template' '(' templateParameter (',' templateParameter)* ')';
         // Classification: Sequence
-        fun parse_templateDeclaration(this) -> TemplateDeclaration {
+        fun parse_templateDeclaration(this) -> mut TemplateDeclaration {
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.TemplateKw());
             this.stream.expect(new TokenType.LParen());
-            let node: TemplateDeclaration = new TemplateDeclaration();
+            let node: mut TemplateDeclaration = new TemplateDeclaration();
             let tp = this.parse_templateParameter();
             node.parameters.push(tp);
             while (this.stream.peek_type() is TokenType.Comma) {
@@ -1612,12 +1643,12 @@ fun _mark_ast_exported(def: Definition) {
         }
 
         // Classification: Sequence
-        fun parse_interfaceDefinition(this) -> Definition {
+        fun parse_interfaceDefinition(this) -> mut Definition {
             let node: mut InterfaceDefinition = new InterfaceDefinition("");
             node.source_file = this.stream.peek().location.filename;
             if (this.stream.peek_type() is TokenType.Hash) {
-                let tpl = this.parse_templateDeclaration();
-                node.template_decl = new Option<TemplateDeclaration>.some(tpl);
+                let mut tpl = this.parse_templateDeclaration();
+                node.template_decl = new Option<mut TemplateDeclaration>.some(tpl);
             }
             if (this.stream.peek_type() is TokenType.Export) {
                 this.stream.advance();
@@ -1626,7 +1657,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.Interface());
             let name_token: Token = this.stream.advance();
             node.name = name_token.text;
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             this.stream.expect(new TokenType.LBrace());
             let _loop_guard_pos: mut i64 = -1;
             while (!(this.stream.peek_type() is TokenType.RBrace)) {
@@ -1664,22 +1695,22 @@ fun _mark_ast_exported(def: Definition) {
 
         // interfaceImplementation: 'impl' typeSpecifier (';' | ('{' (functionDefinition)* '}'));
         // Classification: Sequence
-        fun parse_interfaceImplementation(this) -> Definition {
+        fun parse_interfaceImplementation(this) -> mut Definition {
             this.stream.expect(new TokenType.Impl());
-            let type_spec: TypeSpecifier = this.parse_typeSpecifier();
+            let type_spec: mut TypeSpecifier = this.parse_typeSpecifier();
             if (this.stream.peek_type() is TokenType.For) {
                 // interfaceForImplementation: impl Type for Type { ... }
                 this.stream.expect(new TokenType.For());
-                let for_type_spec: TypeSpecifier = this.parse_typeSpecifier();
-                let node: InterfaceForImplementation = new InterfaceForImplementation(type_spec.name, for_type_spec.name);
-                node.location = type_spec.location;
+                let for_type_spec: mut TypeSpecifier = this.parse_typeSpecifier();
+                let node: mut InterfaceForImplementation = new InterfaceForImplementation(type_spec.name, for_type_spec.name);
+                node.location = type_spec.location.mutable_copy();
                 node.source_file = type_spec.location.filename;
-                node.type_spec = new Option<TypeSpecifier>.some(type_spec);
-                node.for_type_spec = new Option<TypeSpecifier>.some(for_type_spec);
+                node.type_spec = new Option<mut TypeSpecifier>.some(type_spec);
+                node.for_type_spec = new Option<mut TypeSpecifier>.some(for_type_spec);
                 if (this.stream.peek_type() is TokenType.LBrace) {
                     this.stream.expect(new TokenType.LBrace());
                     while (!(this.stream.peek_type() is TokenType.RBrace)) {
-                        let func_def: Definition = this.parse_functionDefinition();
+                        let func_def: mut Definition = this.parse_functionDefinition();
                         node.functions.push(func_def);
                     }
                     this.stream.expect(new TokenType.RBrace());
@@ -1689,14 +1720,14 @@ fun _mark_ast_exported(def: Definition) {
                 return new Definition.impl_for_def(node);
             }
             // interfaceImplementation: impl Type { ... } or impl Type ;
-            let node2: InterfaceImplementation = new InterfaceImplementation(type_spec.name);
-            node2.location = type_spec.location;
+            let node2: mut InterfaceImplementation = new InterfaceImplementation(type_spec.name);
+            node2.location = type_spec.location.mutable_copy();
             node2.source_file = type_spec.location.filename;
-            node2.type_spec = new Option<TypeSpecifier>.some(type_spec);
+            node2.type_spec = new Option<mut TypeSpecifier>.some(type_spec);
             if (this.stream.peek_type() is TokenType.LBrace) {
                 this.stream.expect(new TokenType.LBrace());
                 while (!(this.stream.peek_type() is TokenType.RBrace)) {
-                    let func_def2: Definition = this.parse_functionDefinition();
+                    let func_def2: mut Definition = this.parse_functionDefinition();
                     node2.functions.push(func_def2);
                 }
                 this.stream.expect(new TokenType.RBrace());
@@ -1708,22 +1739,22 @@ fun _mark_ast_exported(def: Definition) {
 
         // interfaceForImplementation: 'impl' typeSpecifier 'for' typeSpecifier (';' | ('{' (functionDefinition)* '}'));
         // Classification: Sequence
-        fun parse_interfaceForImplementation(this) -> Definition {
+        fun parse_interfaceForImplementation(this) -> mut Definition {
             this.stream.expect(new TokenType.Impl());
-            let type_spec: TypeSpecifier = this.parse_typeSpecifier();
+            let type_spec: mut TypeSpecifier = this.parse_typeSpecifier();
             if (this.stream.peek_type() is TokenType.For) {
                 // interfaceForImplementation: impl Type for Type { ... }
                 this.stream.expect(new TokenType.For());
-                let for_type_spec: TypeSpecifier = this.parse_typeSpecifier();
-                let node: InterfaceForImplementation = new InterfaceForImplementation(type_spec.name, for_type_spec.name);
-                node.location = type_spec.location;
+                let for_type_spec: mut TypeSpecifier = this.parse_typeSpecifier();
+                let node: mut InterfaceForImplementation = new InterfaceForImplementation(type_spec.name, for_type_spec.name);
+                node.location = type_spec.location.mutable_copy();
                 node.source_file = type_spec.location.filename;
-                node.type_spec = new Option<TypeSpecifier>.some(type_spec);
-                node.for_type_spec = new Option<TypeSpecifier>.some(for_type_spec);
+                node.type_spec = new Option<mut TypeSpecifier>.some(type_spec);
+                node.for_type_spec = new Option<mut TypeSpecifier>.some(for_type_spec);
                 if (this.stream.peek_type() is TokenType.LBrace) {
                     this.stream.expect(new TokenType.LBrace());
                     while (!(this.stream.peek_type() is TokenType.RBrace)) {
-                        let func_def: Definition = this.parse_functionDefinition();
+                        let func_def: mut Definition = this.parse_functionDefinition();
                         node.functions.push(func_def);
                     }
                     this.stream.expect(new TokenType.RBrace());
@@ -1733,14 +1764,14 @@ fun _mark_ast_exported(def: Definition) {
                 return new Definition.impl_for_def(node);
             }
             // interfaceImplementation: impl Type { ... } or impl Type ;
-            let node2: InterfaceImplementation = new InterfaceImplementation(type_spec.name);
-            node2.location = type_spec.location;
+            let node2: mut InterfaceImplementation = new InterfaceImplementation(type_spec.name);
+            node2.location = type_spec.location.mutable_copy();
             node2.source_file = type_spec.location.filename;
-            node2.type_spec = new Option<TypeSpecifier>.some(type_spec);
+            node2.type_spec = new Option<mut TypeSpecifier>.some(type_spec);
             if (this.stream.peek_type() is TokenType.LBrace) {
                 this.stream.expect(new TokenType.LBrace());
                 while (!(this.stream.peek_type() is TokenType.RBrace)) {
-                    let func_def2: Definition = this.parse_functionDefinition();
+                    let func_def2: mut Definition = this.parse_functionDefinition();
                     node2.functions.push(func_def2);
                 }
                 this.stream.expect(new TokenType.RBrace());
@@ -1752,12 +1783,12 @@ fun _mark_ast_exported(def: Definition) {
 
         // classDefinition: (templateDeclaration)? 'class' identifier '{' ((classDeclaration ';') | functionDefinition | interfaceImplementation | eventDefinition | onRoutine)* '}';
         // Classification: Sequence
-        fun parse_classDefinition(this) -> Definition {
+        fun parse_classDefinition(this) -> mut Definition {
             let node: mut ClassDefinition = new ClassDefinition("");
             node.source_file = this.stream.peek().location.filename;
             if (this.stream.peek_type() is TokenType.Hash) {
-                let tpl = this.parse_templateDeclaration();
-                node.template_decl = new Option<TemplateDeclaration>.some(tpl);
+                let mut tpl = this.parse_templateDeclaration();
+                node.template_decl = new Option<mut TemplateDeclaration>.some(tpl);
             }
             if (this.stream.peek_type() is TokenType.Export) {
                 this.stream.advance();
@@ -1766,7 +1797,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.Class());
             let name_token: Token = this.stream.advance();
             node.name = name_token.text;
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             this.stream.expect(new TokenType.LBrace());
             let _loop_guard_pos: mut i64 = -1;
             while (!(this.stream.peek_type() is TokenType.RBrace)) {
@@ -1813,12 +1844,12 @@ fun _mark_ast_exported(def: Definition) {
 
         // enumDefinition: (templateDeclaration)? 'enum' identifier '{' (enumDeclaration | functionDefinition | interfaceImplementation | eventDefinition | onRoutine)* '}';
         // Classification: Sequence
-        fun parse_enumDefinition(this) -> Definition {
+        fun parse_enumDefinition(this) -> mut Definition {
             let node: mut EnumDefinition = new EnumDefinition("");
             node.source_file = this.stream.peek().location.filename;
             if (this.stream.peek_type() is TokenType.Hash) {
-                let tpl = this.parse_templateDeclaration();
-                node.template_decl = new Option<TemplateDeclaration>.some(tpl);
+                let mut tpl = this.parse_templateDeclaration();
+                node.template_decl = new Option<mut TemplateDeclaration>.some(tpl);
             }
             if (this.stream.peek_type() is TokenType.Export) {
                 this.stream.advance();
@@ -1827,7 +1858,7 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.Enum());
             let name_token: Token = this.stream.advance();
             node.name = name_token.text;
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             this.stream.expect(new TokenType.LBrace());
             let _loop_guard_pos: mut i64 = -1;
             while (!(this.stream.peek_type() is TokenType.RBrace)) {
@@ -1857,13 +1888,13 @@ fun _mark_ast_exported(def: Definition) {
 
         // enumDeclaration: identifier (':' typeSpecifier)? ';';
         // Classification: Sequence
-        fun parse_enumDeclaration(this) -> Definition {
+        fun parse_enumDeclaration(this) -> mut Definition {
             let name_token: Token = this.stream.advance();
-            let node: EnumMemberDefinition = new EnumMemberDefinition(name_token.text);
-            node.location = this.tok_loc(name_token);
+            let node: mut EnumMemberDefinition = new EnumMemberDefinition(name_token.text);
+            node.location = this.tok_loc(name_token).mutable_copy();
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
-                node.type_spec = new Option<TypeSpecifier>.some(ts);
+                let mut ts = this.parse_typeSpecifier();
+                node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             this.stream.expect(new TokenType.Semicolon());
             return new Definition.enum_member(node);
@@ -1872,11 +1903,11 @@ fun _mark_ast_exported(def: Definition) {
 
         // codeBlockItem: statement | (letKeyword declaration ';') | (typeReferenceDeclaration ';');
         // Classification: Alternative
-        fun parse_codeBlockItem(this) -> Statement {
+        fun parse_codeBlockItem(this) -> mut Statement {
             let next: Token = this.stream.peek();
             if (next.token_type is TokenType.TypeKw) {
                 this.parse_typeReferenceDeclaration();
-                let empty_stmt: ExpressionStatement = new ExpressionStatement();
+                let empty_stmt: mut ExpressionStatement = new ExpressionStatement();
                 return new Statement.expression(empty_stmt);
             }
             if (next.token_type is TokenType.Let) {
@@ -1885,7 +1916,7 @@ fun _mark_ast_exported(def: Definition) {
                 if (this.stream.take(new TokenType.Mut())) { }
                 this.parse_declaration();
                 this.stream.expect(new TokenType.Semicolon());
-                let empty_let: ExpressionStatement = new ExpressionStatement();
+                let empty_let: mut ExpressionStatement = new ExpressionStatement();
                 return new Statement.expression(empty_let);
             }
             // Otherwise: statement
@@ -1894,7 +1925,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // statement: codeBlockExpression | expressionStatement | ifStatement | whileStatement | forStatement | assignmentStatement | jumpStatement | returnStatement | yieldStatement | signalStatement | emitEventStatement | ';';
         // Classification: Alternative
-        fun parse_statement(this) -> Statement {
+        fun parse_statement(this) -> mut Statement {
             let next: Token = this.stream.peek();
             let start_loc: SourceLocation = this.cur_loc();
             if (next.token_type is TokenType.Hash) {
@@ -1907,11 +1938,11 @@ fun _mark_ast_exported(def: Definition) {
                 if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
                 let var_name: Token = this.stream.advance();
                 let var_type: mut string = "";
-                let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
+                let type_spec_val: mut Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
                 if (this.stream.take(new TokenType.Colon())) {
-                    let ts = this.parse_typeSpecifier();
+                    let mut ts = this.parse_typeSpecifier();
                     var_type = ts.build_text();
-                    type_spec_val = new Option<TypeSpecifier>.some(ts);
+                    type_spec_val = new Option<mut TypeSpecifier>.some(ts);
                 }
                 // `let a := b` / `let a : T := b` is a try-bind EXPRESSION, not a
                 // declaration. Backtrack so the expression/assignment path below
@@ -1926,10 +1957,10 @@ fun _mark_ast_exported(def: Definition) {
                     if (is_mut && type_spec_val.is_some()) {
                         this.report_error("Cannot use 'let mut' with an explicit type specifier. Use 'let' instead.");
                     }
-                    let init_val: mut Option<Expression> = new Option<Expression>.none();
+                    let init_val: mut Option<mut Expression> = new Option<mut Expression>.none();
                     if (this.stream.take(new TokenType.Assign())) {
                         this.check_initializer_after_assign();
-                        init_val = new Option<Expression>.some(this.parse_expression());
+                        init_val = new Option<mut Expression>.some(this.parse_expression());
                     }
                     this.stream.expect(new TokenType.Semicolon());
                     let let_stmt: mut LetDeclarationStatement = new LetDeclarationStatement();
@@ -1938,7 +1969,7 @@ fun _mark_ast_exported(def: Definition) {
                     let_stmt.variable_type = var_type;
                     let_stmt.type_spec = type_spec_val;
                     let_stmt.initializer = init_val;
-                    let_stmt.location = start_loc;
+                    let_stmt.location = start_loc.mutable_copy();
                     return new Statement.let_decl(let_stmt);
                 }
             }
@@ -1949,10 +1980,10 @@ fun _mark_ast_exported(def: Definition) {
                 // Statement position: the match block ends at '}' and needs no
                 // trailing semicolon (like if/while blocks) — parse the match
                 // expression and wrap it as an expression statement.
-                let block: Expression = this.parse_matchExpression();
+                let block: mut Expression = this.parse_matchExpression();
                 let es: mut ExpressionStatement = new ExpressionStatement();
-                es.expression = new Option<Expression>.some(block);
-                es.location = start_loc;
+                es.expression = new Option<mut Expression>.some(block);
+                es.location = start_loc.mutable_copy();
                 return new Statement.expression(es);
             }
             if (next.token_type is TokenType.While) {
@@ -1968,10 +1999,10 @@ fun _mark_ast_exported(def: Definition) {
                 return this.parse_jumpStatement();
             }
             if (next.token_type is TokenType.LBrace) {
-                let block = this.parse_codeBlockExpression();
+                let mut block = this.parse_codeBlockExpression();
                 let es: mut ExpressionStatement = new ExpressionStatement();
-                es.expression = new Option<Expression>.some(block);
-                es.location = start_loc;
+                es.expression = new Option<mut Expression>.some(block);
+                es.location = start_loc.mutable_copy();
                 return new Statement.expression(es);
             }
             if (next.token_type is TokenType.TryKw) {
@@ -1989,102 +2020,102 @@ fun _mark_ast_exported(def: Definition) {
             if (next.token_type is TokenType.Semicolon) {
                 this.stream.advance();
                 let empty: mut ExpressionStatement = new ExpressionStatement();
-                let void_node: VoidLiteralExpression = new VoidLiteralExpression();
-                empty.expression = new Option<Expression>.some(new Expression.void_literal(void_node));
-                empty.location = start_loc;
+                let void_node: mut VoidLiteralExpression = new VoidLiteralExpression();
+                empty.expression = new Option<mut Expression>.some(new Expression.void_literal(void_node));
+                empty.location = start_loc.mutable_copy();
                 return new Statement.expression(empty);
             }
             // expression or assignment — parse expression, then check for assignment operator
-            let expr = this.parse_expression();
+            let mut expr = this.parse_expression();
             if (this.stream.peek_type() is TokenType.Semicolon) {
                 this.stream.advance();
                 let es: mut ExpressionStatement = new ExpressionStatement();
-                es.expression = new Option<Expression>.some(expr);
-                es.location = start_loc;
+                es.expression = new Option<mut Expression>.some(expr);
+                es.location = start_loc.mutable_copy();
                 return new Statement.expression(es);
             }
             // Must be an assignment: check for assignment operator
             let op_token: Token = this.stream.advance();
-            let value = this.parse_expression();
+            let mut value = this.parse_expression();
             this.stream.expect(new TokenType.Semicolon());
             let assign: mut AssignmentStatement = new AssignmentStatement();
-            assign.target = new Option<Expression>.some(expr);
+            assign.target = new Option<mut Expression>.some(expr);
             let op: mut AssignmentOperator = this.token_to_assignment_operator(op_token);
             assign.operator_value = op;
-            assign.value = new Option<Expression>.some(value);
-            assign.location = start_loc;
+            assign.value = new Option<mut Expression>.some(value);
+            assign.location = start_loc.mutable_copy();
             return new Statement.assignment(assign);
         }
 
         // assignmentStatement: postfixExpression assignmentOperator expression ';';
         // Classification: Sequence
-        fun parse_assignmentStatement(this) -> Statement {
+        fun parse_assignmentStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
-            let target = this.parse_postfixExpression();
+            let mut target = this.parse_postfixExpression();
             let op_token: Token = this.stream.advance();
-            let value = this.parse_expression();
+            let mut value = this.parse_expression();
             this.stream.expect(new TokenType.Semicolon());
             let node: mut AssignmentStatement = new AssignmentStatement();
-            node.target = new Option<Expression>.some(target);
+            node.target = new Option<mut Expression>.some(target);
             let op2: mut AssignmentOperator = this.token_to_assignment_operator(op_token);
             node.operator_value = op2;
-            node.value = new Option<Expression>.some(value);
-            node.location = start_loc;
+            node.value = new Option<mut Expression>.some(value);
+            node.location = start_loc.mutable_copy();
             return new Statement.assignment(node);
         }
 
         // expressionStatement: expression ';';
         // Classification: Sequence
-        fun parse_expressionStatement(this) -> Statement {
+        fun parse_expressionStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
-            let expr = this.parse_expression();
+            let mut expr = this.parse_expression();
             this.stream.expect(new TokenType.Semicolon());
             let node: mut ExpressionStatement = new ExpressionStatement();
-            node.expression = new Option<Expression>.some(expr);
-            node.location = start_loc;
+            node.expression = new Option<mut Expression>.some(expr);
+            node.location = start_loc.mutable_copy();
             return new Statement.expression(node);
         }
 
         // ifStatement: 'if' '(' expression ')' statement ('else' statement)?;
         // Classification: Sequence
-        fun parse_ifStatement(this) -> Statement {
+        fun parse_ifStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.If());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let then_stmt = this.parse_statement();
-            let else_stmt: mut Option<Statement> = new Option<Statement>.none();
+            let mut then_stmt = this.parse_statement();
+            let else_stmt: mut Option<mut Statement> = new Option<mut Statement>.none();
             if (this.stream.take(new TokenType.Else())) {
-                else_stmt = new Option<Statement>.some(this.parse_statement());
+                else_stmt = new Option<mut Statement>.some(this.parse_statement());
             }
             let node: mut IfStatement = new IfStatement();
-            node.condition = new Option<Expression>.some(condition);
-            node.then_statement = new Option<Statement>.some(then_stmt);
+            node.condition = new Option<mut Expression>.some(condition);
+            node.then_statement = new Option<mut Statement>.some(then_stmt);
             node.else_statement = else_stmt;
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.if_stmt(node);
         }
 
         // whileStatement: 'while' '(' expression ')' statement;
         // Classification: Sequence
-        fun parse_whileStatement(this) -> Statement {
+        fun parse_whileStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.While());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let body = this.parse_statement();
+            let mut body = this.parse_statement();
             let node: mut WhileStatement = new WhileStatement();
-            node.condition = new Option<Expression>.some(condition);
-            node.body = new Option<Statement>.some(body);
-            node.location = start_loc;
+            node.condition = new Option<mut Expression>.some(condition);
+            node.body = new Option<mut Statement>.some(body);
+            node.location = start_loc.mutable_copy();
             return new Statement.while_stmt(node);
         }
 
         // forStatement: 'for' '(' letKeyword declaration 'in' expression ')' statement;
         // Classification: Sequence
-        fun parse_forStatement(this) -> Statement {
+        fun parse_forStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.For());
             this.stream.expect(new TokenType.LParen());
@@ -2093,11 +2124,11 @@ fun _mark_ast_exported(def: Definition) {
             if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             let name_token: Token = this.stream.advance();
             let var_type: mut string = "";
-            let type_spec_val: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
+            let type_spec_val: mut Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
+                let mut ts = this.parse_typeSpecifier();
                 var_type = ts.build_text();
-                type_spec_val = new Option<TypeSpecifier>.some(ts);
+                type_spec_val = new Option<mut TypeSpecifier>.some(ts);
                 // Same rule as ordinary declarations: `let mut x : T` is not allowed
                 // (use `let x : mut T` or the untyped `let mut x`).
                 if (is_mut) {
@@ -2105,141 +2136,141 @@ fun _mark_ast_exported(def: Definition) {
                 }
             }
             this.stream.expect(new TokenType.In());
-            let iterable = this.parse_expression();
+            let mut iterable = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let body = this.parse_statement();
+            let mut body = this.parse_statement();
             let node: mut ForStatement = new ForStatement();
             node.is_mutable = is_mut;
             node.variable_name = name_token.text;
             node.variable_type = var_type;
             node.type_spec = type_spec_val;
-            node.iterable = new Option<Expression>.some(iterable);
-            node.body = new Option<Statement>.some(body);
-            node.location = start_loc;
+            node.iterable = new Option<mut Expression>.some(iterable);
+            node.body = new Option<mut Statement>.some(body);
+            node.location = start_loc.mutable_copy();
             return new Statement.for_stmt(node);
         }
 
         // jumpStatement: 'continue' ';' | 'break' expression? ';';
         // Classification: Alternative
-        fun parse_jumpStatement(this) -> Statement {
+        fun parse_jumpStatement(this) -> mut Statement {
             let next: Token = this.stream.peek();
             let start_loc: SourceLocation = this.cur_loc();
             if (next.token_type is TokenType.Continue) {
                 this.stream.advance();
                 this.stream.expect(new TokenType.Semicolon());
                 let node: mut ContinueStatement = new ContinueStatement();
-                node.location = start_loc;
+                node.location = start_loc.mutable_copy();
                 return new Statement.continue_stmt(node);
             }
             // break expression? ';'
             this.stream.expect(new TokenType.Break());
             let node: mut BreakStatement = new BreakStatement();
             if (!(this.stream.peek_type() is TokenType.Semicolon)) {
-                let val: Expression = this.parse_expression();
-                node.value = new Option<Expression>.some(val);
+                let val: mut Expression = this.parse_expression();
+                node.value = new Option<mut Expression>.some(val);
             }
             this.stream.expect(new TokenType.Semicolon());
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.break_stmt(node);
         }
 
         // returnStatement: returnKeyword expression? ';';
         // Classification: Sequence
-        fun parse_returnStatement(this) -> Statement {
+        fun parse_returnStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Return());
-            let val: mut Option<Expression> = new Option<Expression>.none();
+            let val: mut Option<mut Expression> = new Option<mut Expression>.none();
             if (!(this.stream.peek_type() is TokenType.Semicolon)) {
-                val = new Option<Expression>.some(this.parse_expression());
+                val = new Option<mut Expression>.some(this.parse_expression());
             }
             this.stream.expect(new TokenType.Semicolon());
             let node: mut ReturnStatement = new ReturnStatement();
             node.value = val;
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.return_stmt(node);
         }
 
 
         // yieldStatement: 'yield' expression? ';';
         // Classification: Sequence
-        fun parse_yieldStatement(this) -> Statement {
+        fun parse_yieldStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Yield());
             let node: mut YieldStatement = new YieldStatement();
             if (!(this.stream.peek_type() is TokenType.Semicolon)) {
-                let val: Expression = this.parse_expression();
-                node.value = new Option<Expression>.some(val);
+                let val: mut Expression = this.parse_expression();
+                node.value = new Option<mut Expression>.some(val);
             }
             this.stream.expect(new TokenType.Semicolon());
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.yield_stmt(node);
         }
 
         // signalStatement: '__signal' expression;
         // Classification: Sequence
-        fun parse_signalStatement(this) -> Statement {
+        fun parse_signalStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.InternalSignal());
             let node: mut SignalStatement = new SignalStatement();
-            let expr: Expression = this.parse_expression();
-            node.expression = new Option<Expression>.some(expr);
-            node.location = start_loc;
+            let expr: mut Expression = this.parse_expression();
+            node.expression = new Option<mut Expression>.some(expr);
+            node.location = start_loc.mutable_copy();
             return new Statement.signal_stmt(node);
         }
 
         // connectStatement: 'connect' '(' expression ',' expression ')' ';';
         // Classification: Sequence
-        fun parse_connectStatement(this) -> Statement {
+        fun parse_connectStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Connect());
             this.stream.expect(new TokenType.LParen());
             let node: mut ConnectStatement = new ConnectStatement();
-            node.source = new Option<Expression>.some(this.parse_expression());
+            node.source = new Option<mut Expression>.some(this.parse_expression());
             this.stream.expect(new TokenType.Comma());
-            node.sink = new Option<Expression>.some(this.parse_expression());
+            node.sink = new Option<mut Expression>.some(this.parse_expression());
             this.stream.expect(new TokenType.RParen());
             this.stream.expect(new TokenType.Semicolon());
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.connect_stmt(node);
         }
 
         // tryStatement: 'try' statement 'catch' '(' identifier (':' typeSpecifier)? ')' statement;
         // Classification: Sequence
-        fun parse_tryStatement(this) -> Statement {
+        fun parse_tryStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.TryKw());
             let node: mut TryStatement = new TryStatement();
-            node.try_block = new Option<Statement>.some(this.parse_statement());
+            node.try_block = new Option<mut Statement>.some(this.parse_statement());
             this.stream.expect(new TokenType.CatchKw());
             this.stream.expect(new TokenType.LParen());
             let name_token: Token = this.stream.advance();
             node.catch_var_name = name_token.text;
             if (this.stream.take(new TokenType.Colon())) {
-                let ts: TypeSpecifier = this.parse_typeSpecifier();
-                node.catch_type_spec = new Option<TypeSpecifier>.some(ts);
+                let ts: mut TypeSpecifier = this.parse_typeSpecifier();
+                node.catch_type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             this.stream.expect(new TokenType.RParen());
-            node.catch_block = new Option<Statement>.some(this.parse_statement());
-            node.location = start_loc;
+            node.catch_block = new Option<mut Statement>.some(this.parse_statement());
+            node.location = start_loc.mutable_copy();
             return new Statement.try_stmt(node);
         }
 
         // portDeclaration: ('input' | 'output') identifier ':' typeSpecifier ('=' expression)? ';';
         // Classification: Sequence
-        fun parse_portDeclaration(this) -> Definition {
+        fun parse_portDeclaration(this) -> mut Definition {
             let is_input: bool = this.stream.peek_type() is TokenType.Input;
             this.stream.advance();
             let name_token: Token = this.stream.advance();
             let node: mut PortDefinition = new PortDefinition(name_token.text);
             node.is_input = is_input;
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             node.source_file = name_token.location.filename;
             this.stream.expect(new TokenType.Colon());
-            let ts: TypeSpecifier = this.parse_typeSpecifier();
-            node.type_spec = new Option<TypeSpecifier>.some(ts);
+            let ts: mut TypeSpecifier = this.parse_typeSpecifier();
+            node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             if (this.stream.take(new TokenType.Assign())) {
-                let default_expr: Expression = this.parse_expression();
-                node.default_expr = new Option<Expression>.some(default_expr);
+                let default_expr: mut Expression = this.parse_expression();
+                node.default_expr = new Option<mut Expression>.some(default_expr);
             }
             this.stream.expect(new TokenType.Semicolon());
             return new Definition.port_def(node);
@@ -2247,13 +2278,13 @@ fun _mark_ast_exported(def: Definition) {
 
         // constructBlock: 'construct' codeBlockExpression;
         // Classification: Sequence
-        fun parse_constructBlock(this) -> Definition {
+        fun parse_constructBlock(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.ConstructKw());
-            let body: Expression = this.parse_codeBlockExpression();
+            let body: mut Expression = this.parse_codeBlockExpression();
             let node: mut ConstructDefinition = new ConstructDefinition();
-            node.body = new Option<Expression>.some(body);
-            node.location = start_loc;
+            node.body = new Option<mut Expression>.some(body);
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             return new Definition.construct_def(node);
         }
@@ -2261,7 +2292,7 @@ fun _mark_ast_exported(def: Definition) {
         // compilationUnit: namespaceDeclaration* EOF;
         // Classification: Sequence
         fun parse_compilationUnit(this) -> CompilationUnit {
-            let unit: CompilationUnit = new CompilationUnit();
+            let unit: mut CompilationUnit = new CompilationUnit();
             let prev_pos: mut i64 = -1;
             while (!(this.stream.is_at_end())) {
                 if (this.stream.peek_type() is TokenType.Semicolon) {
@@ -2273,7 +2304,7 @@ fun _mark_ast_exported(def: Definition) {
                     break;
                 }
                 prev_pos = this.stream.pos;
-                let def = this.parse_namespaceDeclaration();
+                let mut def = this.parse_namespaceDeclaration();
                 unit.definitions.push(def);
             }
             // Parse errors (if any) flow to the user via the folded E_PARSE
@@ -2287,21 +2318,21 @@ fun _mark_ast_exported(def: Definition) {
         // .penguin-lib build. When dynamic linking is disabled (--enable-dl off)
         // the flag is parsed but ignored (no semantic effect). Applies to fun /
         // class / enum / interface / namespace / type declarations.
-        fun parse_namespaceDeclaration(this) -> Definition {
+        fun parse_namespaceDeclaration(this) -> mut Definition {
             let is_exported: mut bool = false;
             let first: Token = this.stream.peek();
             if (first.token_type is TokenType.Export) {
                 this.stream.advance();
                 is_exported = true;
             }
-            let def: Definition = this.parse_namespaceDeclaration_inner();
+            let def: mut Definition = this.parse_namespaceDeclaration_inner();
             if (is_exported) {
                 _mark_ast_exported(def);
             }
             return def;
         }
 
-        fun parse_namespaceDeclaration_inner(this) -> Definition {
+        fun parse_namespaceDeclaration_inner(this) -> mut Definition {
             let next: Token = this.stream.peek();
             if (next.token_type is TokenType.Namespace) {
                 return this.parse_namespaceDefinition();
@@ -2332,15 +2363,15 @@ fun _mark_ast_exported(def: Definition) {
                 let name_tok: Token = this.stream.advance();
                 let gvar: mut GlobalVariableDefinition = new GlobalVariableDefinition(name_tok.text);
                 gvar.is_mutable = is_mut;
-                gvar.location = let_loc;
+                gvar.location = let_loc.mutable_copy();
                 gvar.source_file = this.stream.peek().location.filename;
                 if (this.stream.take(new TokenType.Colon())) {
-                    let ts: TypeSpecifier = this.parse_typeSpecifier();
-                    gvar.type_spec = new Option<TypeSpecifier>.some(ts);
+                    let ts: mut TypeSpecifier = this.parse_typeSpecifier();
+                    gvar.type_spec = new Option<mut TypeSpecifier>.some(ts);
                 }
                 if (this.stream.take(new TokenType.Assign())) {
-                    let expr: Expression = this.parse_expression();
-                    gvar.initializer = new Option<Expression>.some(expr);
+                    let expr: mut Expression = this.parse_expression();
+                    gvar.initializer = new Option<mut Expression>.some(expr);
                 }
                 this.stream.expect(new TokenType.Semicolon());
                 return new Definition.global_var(gvar);
@@ -2369,7 +2400,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaDeclaration: '#' ('template' | 'fun' | 'if' | 'for' | 'while' | identifier) ...
         // Classification: Dispatcher
-        fun parse_metaDeclaration(this, body_is_definition: bool) -> Definition {
+        fun parse_metaDeclaration(this, body_is_definition: bool) -> mut Definition {
             let saved_pos: i64 = this.stream.pos;
             this.stream.advance(); // skip #
             let next: Token = this.stream.peek();
@@ -2428,13 +2459,13 @@ fun _mark_ast_exported(def: Definition) {
         // the callback's meta params. Body statements are if/else expressions,
         // `impl <Interface> { ... }` blocks (each a conditional interface impl), and
         // #error/#warn diagnostics. Classification: Dispatcher
-        fun parse_specializingDefinition(this) -> Definition {
+        fun parse_specializingDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.Identifier()); // "specializing"
             let node: mut SpecializingDefinition = new SpecializingDefinition();
-            node.target_type_spec = new Option<TypeSpecifier>.some(this.parse_typeSpecifier());
-            node.location = start_loc;
+            node.target_type_spec = new Option<mut TypeSpecifier>.some(this.parse_typeSpecifier());
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             // Enter #specializing mode so the code-block parser handles `impl`
             // statements (top-level or inside if/else branches) as conditional
@@ -2445,12 +2476,12 @@ fun _mark_ast_exported(def: Definition) {
             this.current_specializing = node;
             this.in_specializing = true;
             this.specializing_slot_counter = 0;
-            let block: Expression = this.parse_codeBlockExpression();
+            let block: mut Expression = this.parse_codeBlockExpression();
             if (block is Expression.code_block) {
-                let cb: CodeBlockExpression = block.code_block;
+                let cb: mut CodeBlockExpression = block.code_block;
                 let si: mut i64 = 0;
                 while (si < cast<i64>(cb.statements.size())) {
-                    let st: Statement = cb.statements.at(cast<u64>(si)).some;
+                    let st: mut Statement = cb.statements.at(cast<u64>(si)).some;
                     if (st is Statement.expression) {
                         if (st.expression.expression.is_some()) { node.body.push(st.expression.expression.some); }
                     } else if (st is Statement.block_expr) {
@@ -2470,7 +2501,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaStatement: '#' ('if' | 'for' | 'while' | 'break' | 'continue' | identifier) ...
         // Classification: Dispatcher
-        fun parse_metaStatement(this) -> Statement {
+        fun parse_metaStatement(this) -> mut Statement {
             let saved_pos: i64 = this.stream.pos;
             this.stream.advance(); // skip #
             let next: Token = this.stream.peek();
@@ -2481,10 +2512,10 @@ fun _mark_ast_exported(def: Definition) {
             if (next.token_type is TokenType.Break) { return this.parse_metaBreakStatement(); }
             if (next.token_type is TokenType.Continue) { return this.parse_metaContinueStatement(); }
             if (next.token_type is TokenType.Identifier) {
-                let expr: Expression = this.parse_expression();
+                let expr: mut Expression = this.parse_expression();
                 if (this.stream.peek_type() is TokenType.Semicolon) { this.stream.advance(); }
                 let es: mut ExpressionStatement = new ExpressionStatement();
-                es.expression = new Option<Expression>.some(expr);
+                es.expression = new Option<mut Expression>.some(expr);
                 return new Statement.expression(es);
             }
             print("error: unexpected token after # in meta statement: " + next.to_string() + "\n");
@@ -2493,13 +2524,13 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaFunctionDefinition: '#' 'fun' identifier '(' metaParameterList? ')' ('->' typeSpecifier)? (codeBlockExpression | ';');
         // Classification: Sequence
-        fun parse_metaFunctionDefinition(this) -> Definition {
+        fun parse_metaFunctionDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.Fun());
             let name_token: Token = this.stream.advance();
             let node: mut MetaFunctionDefinition = new MetaFunctionDefinition(name_token.text);
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             if (this.stream.take(new TokenType.LParen())) {
                 while (!(this.stream.peek_type() is TokenType.RParen)) {
@@ -2510,12 +2541,12 @@ fun _mark_ast_exported(def: Definition) {
                 this.stream.expect(new TokenType.RParen());
             }
             if (this.stream.take(new TokenType.Arrow())) {
-                let ret_type = this.parse_typeSpecifier();
-                node.return_type = new Option<TypeSpecifier>.some(ret_type);
+                let mut ret_type = this.parse_typeSpecifier();
+                node.return_type = new Option<mut TypeSpecifier>.some(ret_type);
             }
             if (this.stream.peek_type() is TokenType.LBrace) {
-                let body_expr = this.parse_codeBlockExpression();
-                node.body = new Option<Expression>.some(body_expr);
+                let mut body_expr = this.parse_codeBlockExpression();
+                node.body = new Option<mut Expression>.some(body_expr);
             } else {
                 this.stream.expect(new TokenType.Semicolon());
             }
@@ -2526,9 +2557,9 @@ fun _mark_ast_exported(def: Definition) {
         // marks it meta (collected into unit B, not emitted to runtime); the body is
         // an ordinary class — reuses parse_classDefinition. Returns a meta_class_def
         // wrapping the parsed ClassDefinition.
-        fun parse_metaClassDefinition(this) -> Definition {
+        fun parse_metaClassDefinition(this) -> mut Definition {
             this.stream.advance(); // skip '#'
-            let d: Definition = this.parse_classDefinition();
+            let d: mut Definition = this.parse_classDefinition();
             if (d is Definition.class_def) {
                 return new Definition.meta_class_def(d.class_def);
             }
@@ -2553,9 +2584,9 @@ fun _mark_ast_exported(def: Definition) {
                     this.stream.advance();
                     node.kind = kt.text;
                 } else {
-                    let ts = this.parse_typeSpecifier();
+                    let mut ts = this.parse_typeSpecifier();
                     node.kind = this.value_type_to_meta_kind(ts.name);
-                    node.param_type = new Option<TypeSpecifier>.some(ts);
+                    node.param_type = new Option<mut TypeSpecifier>.some(ts);
                 }
             }
             return node;
@@ -2563,16 +2594,16 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaIfDefinition: '#' 'if' '(' expression ')' '{' definition* '}' ('#' 'elif' '(' expression ')' '{' definition* '}')* ('#' 'else' '{' definition* '}')?;
         // Classification: Sequence
-        fun parse_metaIfDefinition(this) -> Definition {
+        fun parse_metaIfDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.If());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
             let node: mut MetaIfDefinition = new MetaIfDefinition();
-            node.condition = new Option<Expression>.some(condition);
-            node.location = start_loc;
+            node.condition = new Option<mut Expression>.some(condition);
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             this.stream.expect(new TokenType.LBrace());
             {
@@ -2598,7 +2629,7 @@ fun _mark_ast_exported(def: Definition) {
                     this.stream.advance(); // skip elif
                     let elif_branch: mut MetaElifBranch = new MetaElifBranch();
                     this.stream.expect(new TokenType.LParen());
-                    elif_branch.condition = new Option<Expression>.some(this.parse_expression());
+                    elif_branch.condition = new Option<mut Expression>.some(this.parse_expression());
                     this.stream.expect(new TokenType.RParen());
                     this.stream.expect(new TokenType.LBrace());
                     {
@@ -2642,17 +2673,17 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaIfStatement: '#' 'if' '(' expression ')' statement ('#' 'elif' '(' expression ')' statement)* ('#' 'else' statement)?;
         // Classification: Sequence
-        fun parse_metaIfStatement(this) -> Statement {
+        fun parse_metaIfStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.If());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
             let node: mut MetaIfStatement = new MetaIfStatement();
-            node.condition = new Option<Expression>.some(condition);
-            node.location = start_loc;
-            node.then_statement = new Option<Statement>.some(this.parse_statement());
+            node.condition = new Option<mut Expression>.some(condition);
+            node.location = start_loc.mutable_copy();
+            node.then_statement = new Option<mut Statement>.some(this.parse_statement());
             // parse #elif and #else branches
             while (true) {
                 let branch_saved_pos: i64 = this.stream.pos;
@@ -2663,13 +2694,13 @@ fun _mark_ast_exported(def: Definition) {
                     this.stream.advance(); // skip elif
                     let elif_branch: mut MetaElifBranch = new MetaElifBranch();
                     this.stream.expect(new TokenType.LParen());
-                    elif_branch.condition = new Option<Expression>.some(this.parse_expression());
+                    elif_branch.condition = new Option<mut Expression>.some(this.parse_expression());
                     this.stream.expect(new TokenType.RParen());
-                    elif_branch.body_statement = new Option<Statement>.some(this.parse_statement());
+                    elif_branch.body_statement = new Option<mut Statement>.some(this.parse_statement());
                     node.elif_branches.push(elif_branch);
                 } else if (branch_next.token_type is TokenType.Else) {
                     this.stream.advance(); // skip else
-                    node.else_statement = new Option<Statement>.some(this.parse_statement());
+                    node.else_statement = new Option<mut Statement>.some(this.parse_statement());
                     break;
                 } else {
                     this.stream.pos = branch_saved_pos;
@@ -2681,7 +2712,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaForDefinition: '#' 'for' '(' 'let' ('mut')? identifier (':' identifier)? 'in' expression ')' '{' definition* '}';
         // Classification: Sequence
-        fun parse_metaForDefinition(this) -> Definition {
+        fun parse_metaForDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.For());
@@ -2696,14 +2727,14 @@ fun _mark_ast_exported(def: Definition) {
                 var_type = type_token.text;
             }
             this.stream.expect(new TokenType.In());
-            let iterable = this.parse_expression();
+            let mut iterable = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
             let node: mut MetaForDefinition = new MetaForDefinition();
             node.is_mutable = is_mut;
             node.variable_name = name_token.text;
             node.variable_type = var_type;
-            node.iterable = new Option<Expression>.some(iterable);
-            node.location = start_loc;
+            node.iterable = new Option<mut Expression>.some(iterable);
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             this.stream.expect(new TokenType.LBrace());
             {
@@ -2724,7 +2755,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaForStatement: '#' 'for' '(' 'let' ('mut')? identifier (':' identifier)? 'in' expression ')' statement;
         // Classification: Sequence
-        fun parse_metaForStatement(this) -> Statement {
+        fun parse_metaForStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.For());
@@ -2739,31 +2770,31 @@ fun _mark_ast_exported(def: Definition) {
                 var_type = type_token.text;
             }
             this.stream.expect(new TokenType.In());
-            let iterable = this.parse_expression();
+            let mut iterable = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let body = this.parse_statement();
+            let mut body = this.parse_statement();
             let node: mut MetaForStatement = new MetaForStatement();
             node.is_mutable = is_mut;
             node.variable_name = name_token.text;
             node.variable_type = var_type;
-            node.iterable = new Option<Expression>.some(iterable);
-            node.body = new Option<Statement>.some(body);
-            node.location = start_loc;
+            node.iterable = new Option<mut Expression>.some(iterable);
+            node.body = new Option<mut Statement>.some(body);
+            node.location = start_loc.mutable_copy();
             return new Statement.meta_for_stmt(node);
         }
 
         // metaWhileDefinition: '#' 'while' '(' expression ')' '{' definition* '}';
         // Classification: Sequence
-        fun parse_metaWhileDefinition(this) -> Definition {
+        fun parse_metaWhileDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.While());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
             let node: mut MetaWhileDefinition = new MetaWhileDefinition();
-            node.condition = new Option<Expression>.some(condition);
-            node.location = start_loc;
+            node.condition = new Option<mut Expression>.some(condition);
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             this.stream.expect(new TokenType.LBrace());
             {
@@ -2784,61 +2815,61 @@ fun _mark_ast_exported(def: Definition) {
 
         // metaWhileStatement: '#' 'while' '(' expression ')' statement;
         // Classification: Sequence
-        fun parse_metaWhileStatement(this) -> Statement {
+        fun parse_metaWhileStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.While());
             this.stream.expect(new TokenType.LParen());
-            let condition = this.parse_expression();
+            let mut condition = this.parse_expression();
             this.stream.expect(new TokenType.RParen());
-            let body = this.parse_statement();
+            let mut body = this.parse_statement();
             let node: mut MetaWhileStatement = new MetaWhileStatement();
-            node.condition = new Option<Expression>.some(condition);
-            node.body = new Option<Statement>.some(body);
-            node.location = start_loc;
+            node.condition = new Option<mut Expression>.some(condition);
+            node.body = new Option<mut Statement>.some(body);
+            node.location = start_loc.mutable_copy();
             return new Statement.meta_while_stmt(node);
         }
 
         // metaBreakStatement: '#' 'break' expression? ';';
         // Classification: Sequence
-        fun parse_metaBreakStatement(this) -> Statement {
+        fun parse_metaBreakStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.Break());
             let node: mut MetaBreakStatement = new MetaBreakStatement();
             if (!(this.stream.peek_type() is TokenType.Semicolon)) {
-                let val: Expression = this.parse_expression();
-                node.value = new Option<Expression>.some(val);
+                let val: mut Expression = this.parse_expression();
+                node.value = new Option<mut Expression>.some(val);
             }
             this.stream.expect(new TokenType.Semicolon());
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.meta_break_stmt(node);
         }
 
         // metaContinueStatement: '#' 'continue' ';';
         // Classification: Sequence
-        fun parse_metaContinueStatement(this) -> Statement {
+        fun parse_metaContinueStatement(this) -> mut Statement {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             this.stream.expect(new TokenType.Continue());
             this.stream.expect(new TokenType.Semicolon());
             let node: mut MetaContinueStatement = new MetaContinueStatement();
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             return new Statement.meta_continue_stmt(node);
         }
 
         // metaCallDefinition: '#' identifier '(' expression? (',' expression)* ')' (classDeclaration)? ';';
         // Classification: Sequence
-        fun parse_metaCallDefinition(this) -> Definition {
+        fun parse_metaCallDefinition(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Hash());
             let name_token: Token = this.stream.advance();
             let node: mut MetaCallDefinition = new MetaCallDefinition();
-            node.location = start_loc;
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             let mc: mut MetaCallExpression = new MetaCallExpression();
             mc.func_name = name_token.text;
-            mc.location = start_loc;
+            mc.location = start_loc.mutable_copy();
             this.stream.expect(new TokenType.LParen());
             this.parse_meta_call_arguments(mc);
             this.stream.expect(new TokenType.RParen());
@@ -2861,12 +2892,12 @@ fun _mark_ast_exported(def: Definition) {
             let captured_annotation: mut bool = false;
             if (this.stream.peek_type() is TokenType.Identifier && mc.trailing_block_raw.is_none()) {
                 let span_start: i64 = this.stream.pos;
-                let field_def: Definition = this.parse_classDeclaration();
+                let field_def: mut Definition = this.parse_classDeclaration();
                 if (this.stream.peek_type() is TokenType.Semicolon) { this.stream.advance(); }
                 if (field_def is Definition.class_field) {
                     captured_annotation = true;
-                    mc.trailing_definition = new Option<Definition>.some(field_def);
-                    let name_lit: StringLiteralExpression = new StringLiteralExpression("\"" + field_def.class_field.name + "\"");
+                    mc.trailing_definition = new Option<mut Definition>.some(field_def);
+                    let name_lit: mut StringLiteralExpression = new StringLiteralExpression("\"" + field_def.class_field.name + "\"");
                     mc.arguments.push(new Expression.string_literal(name_lit));
                     let raw_sb: mut StringBuilder = new StringBuilder();
                     let ti: mut i64 = span_start;
@@ -2884,7 +2915,7 @@ fun _mark_ast_exported(def: Definition) {
             if (!captured_annotation) {
                 this.stream.expect(new TokenType.Semicolon());
             }
-            node.call = new Option<Expression>.some(new Expression.meta_call(mc));
+            node.call = new Option<mut Expression>.some(new Expression.meta_call(mc));
             return new Definition.meta_call_def(node);
         }
 
@@ -2896,7 +2927,7 @@ fun _mark_ast_exported(def: Definition) {
         // globals are `let`-led), so #create_definition can round-trip fields
         // and mixed lists like "fun marker() ... field ;".
         fun parse_definitions_unit(this) -> CompilationUnit {
-            let unit: CompilationUnit = new CompilationUnit();
+            let unit: mut CompilationUnit = new CompilationUnit();
             let prev_pos: mut i64 = -1;
             while (!(this.stream.is_at_end())) {
                 if (this.stream.peek_type() is TokenType.Semicolon) {
@@ -2910,7 +2941,7 @@ fun _mark_ast_exported(def: Definition) {
                 prev_pos = this.stream.pos;
                 let next: Token = this.stream.peek();
                 if (next.token_type is TokenType.Identifier) {
-                    let d: Definition = this.parse_classDeclaration();
+                    let d: mut Definition = this.parse_classDeclaration();
                     if (this.stream.peek_type() is TokenType.Semicolon) { this.stream.advance(); }
                     unit.definitions.push(d);
                 } else {
@@ -2926,12 +2957,12 @@ fun _mark_ast_exported(def: Definition) {
             let is_mut: mut bool = false;
             if (this.stream.take(new TokenType.Mut())) { is_mut = true; }
             this.stream.expect(new TokenType.ThisKw());
-            let node: Parameter = new Parameter("this");
+            let node: mut Parameter = new Parameter("this");
             node.is_this = true;
             node.is_mutable = is_mut;
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
-                node.type_spec = new Option<TypeSpecifier>.some(ts);
+                let mut ts = this.parse_typeSpecifier();
+                node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             return node;
         }
@@ -2952,7 +2983,6 @@ fun _mark_ast_exported(def: Definition) {
             if (tok.token_type is TokenType.NotAsync) { return true; }
             if (tok.token_type is TokenType.Initial) { return true; }
             if (tok.token_type is TokenType.Wait) { return true; }
-            if (tok.token_type is TokenType.Tick) { return true; }
             return false;
         }
 
@@ -2965,14 +2995,14 @@ fun _mark_ast_exported(def: Definition) {
         fun parse_singleParameter(this) -> Parameter {
             let name_token: Token = this.stream.advance();
             this.check_name_token(name_token, "a parameter");
-            let node: Parameter = new Parameter(name_token.text);
+            let node: mut Parameter = new Parameter(name_token.text);
             if (this.stream.take(new TokenType.Colon())) {
-                let ts = this.parse_typeSpecifier();
-                node.type_spec = new Option<TypeSpecifier>.some(ts);
+                let mut ts = this.parse_typeSpecifier();
+                node.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             if (this.stream.take(new TokenType.Assign())) {
-                let default_val: Expression = this.parse_expression();
-                node.default_value = new Option<Expression>.some(default_val);
+                let default_val: mut Expression = this.parse_expression();
+                node.default_value = new Option<mut Expression>.some(default_val);
             }
             return node;
         }
@@ -2997,8 +3027,8 @@ fun _mark_ast_exported(def: Definition) {
 
         // lambdaFunctionExpression: ('fun' | 'async_fun') ('(' parameterList ')')? ('->' typeSpecifier)? codeBlockExpression;
         // Classification: Sequence
-        fun parse_lambdaFunctionExpression(this) -> Expression {
-            let node: LambdaFunctionExpression = new LambdaFunctionExpression();
+        fun parse_lambdaFunctionExpression(this) -> mut Expression {
+            let node: mut LambdaFunctionExpression = new LambdaFunctionExpression();
             if (this.stream.peek_type() is TokenType.Async_fun) {
                 this.stream.advance();
                 node.is_async = true;
@@ -3011,21 +3041,21 @@ fun _mark_ast_exported(def: Definition) {
                 this.stream.expect(new TokenType.RParen());
             }
             if (this.stream.take(new TokenType.Arrow())) {
-                let ret_type = this.parse_typeSpecifier();
-                node.return_type = new Option<TypeSpecifier>.some(ret_type);
+                let mut ret_type = this.parse_typeSpecifier();
+                node.return_type = new Option<mut TypeSpecifier>.some(ret_type);
             }
-            let body: Expression = this.parse_codeBlockExpression();
-            node.body = new Option<Expression>.some(body);
+            let body: mut Expression = this.parse_codeBlockExpression();
+            node.body = new Option<mut Expression>.some(body);
             return new Expression.lambda_expr(node);
         }
 
         // functionDefinition: functionSpecifier* 'fun' (identifier | 'new') ('(' parameterList ')')? ('->' typeSpecifier)? (codeBlockExpression | ';');
         // Classification: Sequence
-        fun parse_functionDefinition(this) -> Definition {
+        fun parse_functionDefinition(this) -> mut Definition {
             let node: mut FunctionDefinition = new FunctionDefinition("");
             if (this.stream.peek_type() is TokenType.Hash) {
-                let tpl = this.parse_templateDeclaration();
-                node.template_decl = new Option<TemplateDeclaration>.some(tpl);
+                let mut tpl = this.parse_templateDeclaration();
+                node.template_decl = new Option<mut TemplateDeclaration>.some(tpl);
             }
             while (true) {
                 let spec: Token = this.stream.peek();
@@ -3073,7 +3103,7 @@ fun _mark_ast_exported(def: Definition) {
                 this.report_error("E_PARSE: expected a function name after 'fun', got keyword '" + name_token.text + "'");
             }
             node.name = name_token.text;
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             node.source_file = name_token.location.filename;
             if (name_token.text == "new") { node.is_new = true; }
             if (this.stream.take(new TokenType.LParen())) {
@@ -3081,12 +3111,12 @@ fun _mark_ast_exported(def: Definition) {
                 this.stream.expect(new TokenType.RParen());
             }
             if (this.stream.take(new TokenType.Arrow())) {
-                let ret_type = this.parse_typeSpecifier();
-                node.return_type = new Option<TypeSpecifier>.some(ret_type);
+                let mut ret_type = this.parse_typeSpecifier();
+                node.return_type = new Option<mut TypeSpecifier>.some(ret_type);
             }
             if (this.stream.peek_type() is TokenType.LBrace) {
-                let body_expr = this.parse_codeBlockExpression();
-                node.body = new Option<Expression>.some(body_expr);
+                let mut body_expr = this.parse_codeBlockExpression();
+                node.body = new Option<mut Expression>.some(body_expr);
             } else {
                 this.stream.expect(new TokenType.Semicolon());
             }
@@ -3105,9 +3135,9 @@ fun _mark_ast_exported(def: Definition) {
         // template param is a value (non-type) param, and there are no regular
         // parameters (so it is a pure compile-time function — excludes methods/ctors
         // which carry a `this`/`new` parameter).
-        fun is_value_template_function(this, node: FunctionDefinition) -> bool {
+        fun is_value_template_function(this, node: mut FunctionDefinition) -> bool {
             if (node.template_decl.is_none()) { return false; }
-            let tpl: TemplateDeclaration = node.template_decl.some;
+            let tpl: mut TemplateDeclaration = node.template_decl.some;
             if (cast<i64>(tpl.parameters.size()) == 0) { return false; }
             let i: mut i64 = 0;
             while (i < cast<i64>(tpl.parameters.size())) {
@@ -3121,10 +3151,10 @@ fun _mark_ast_exported(def: Definition) {
         // req3+4: build the #fun MetaFunctionDefinition desugared from a value-template
         // FunctionDefinition. Value params become meta parameters; the body is kept
         // as-is (its value_generic_args calls are resolved at bind time).
-        fun value_template_function_to_meta(this, node: FunctionDefinition) -> MetaFunctionDefinition {
+        fun value_template_function_to_meta(this, node: mut FunctionDefinition) -> mut MetaFunctionDefinition {
             let mfd: mut MetaFunctionDefinition = new MetaFunctionDefinition(node.name);
-            mfd.location = node.location;
-            let tpl: TemplateDeclaration = node.template_decl.some;
+            mfd.location = node.location.mutable_copy();
+            let tpl: mut TemplateDeclaration = node.template_decl.some;
             let i: mut i64 = 0;
             while (i < cast<i64>(tpl.parameters.size())) {
                 let tp: TemplateParameter = tpl.parameters.at(cast<u64>(i)).some;
@@ -3155,29 +3185,29 @@ fun _mark_ast_exported(def: Definition) {
 
         // initialRoutine: 'initial' identifier? codeBlockExpression;
         // Classification: Sequence
-        fun parse_initialRoutine(this) -> Definition {
+        fun parse_initialRoutine(this) -> mut Definition {
             let start_loc: SourceLocation = this.cur_loc();
             this.stream.expect(new TokenType.Initial());
             // Optional identifier before codeBlockExpression
             if (!(this.stream.peek_type() is TokenType.LBrace)) {
                 this.stream.advance(); // consume optional identifier
             }
-            let body = this.parse_codeBlockExpression();
+            let mut body = this.parse_codeBlockExpression();
             let node: mut InitialRoutineDefinition = new InitialRoutineDefinition();
-            node.body = new Option<Expression>.some(body);
-            node.location = start_loc;
+            node.body = new Option<mut Expression>.some(body);
+            node.location = start_loc.mutable_copy();
             node.source_file = this.stream.peek().location.filename;
             return new Definition.initial_routine(node);
         }
 
         // namespaceDefinition: 'namespace' identifier '{' namespaceDeclaration* '}';
         // Classification: Sequence
-        fun parse_namespaceDefinition(this) -> Definition {
+        fun parse_namespaceDefinition(this) -> mut Definition {
             this.stream.expect(new TokenType.Namespace());
             let name_token: Token = this.stream.advance();
             this.stream.expect(new TokenType.LBrace());
             let node: mut NamespaceDefinition = new NamespaceDefinition(name_token.text);
-            node.location = this.tok_loc(name_token);
+            node.location = this.tok_loc(name_token).mutable_copy();
             node.source_file = name_token.location.filename;
             let _loop_guard_pos: mut i64 = -1;
             while (!(this.stream.peek_type() is TokenType.RBrace)) {
@@ -3190,7 +3220,7 @@ fun _mark_ast_exported(def: Definition) {
                     break;
                 }
                 _loop_guard_pos = this.stream.pos;
-                let child = this.parse_namespaceDeclaration();
+                let mut child = this.parse_namespaceDeclaration();
                 node.children.push(child);
             }
             this.stream.expect(new TokenType.RBrace());
@@ -3199,7 +3229,7 @@ fun _mark_ast_exported(def: Definition) {
 
         // usingDirective: 'using' identifier ';';
         // Classification: Sequence
-        fun parse_usingDirective(this) -> Definition {
+        fun parse_usingDirective(this) -> mut Definition {
             let using_tok: Token = this.stream.peek();
             this.stream.expect(new TokenType.Using());
             let name_token: Token = this.stream.advance();
@@ -3209,14 +3239,14 @@ fun _mark_ast_exported(def: Definition) {
             this.stream.expect(new TokenType.Semicolon());
             let node: mut UsingDefinition = new UsingDefinition();
             node.name = name_token.text;
-            node.location = this.tok_loc(using_tok);
+            node.location = this.tok_loc(using_tok).mutable_copy();
             node.source_file = name_token.location.filename;
             return new Definition.using_def(node);
         }
 
         // identifier: Identifier | 'this';
         // Classification: Alternative
-        fun parse_identifier(this) -> Expression {
+        fun parse_identifier(this) -> mut Expression {
             let token: Token = this.stream.peek();
             if (token.token_type is TokenType.Identifier) {
                 let token: Token = this.stream.advance();
@@ -3231,29 +3261,29 @@ fun _mark_ast_exported(def: Definition) {
 
         // boolLiteral: 'true' | 'false';
         // Classification: Alternative
-        fun parse_boolLiteral(this) -> Expression {
+        fun parse_boolLiteral(this) -> mut Expression {
             let token: Token = this.stream.peek();
             if (token.token_type is TokenType.True) {
                 let token: Token = this.stream.advance();
-                let node: BoolLiteralExpression = new BoolLiteralExpression();
+                let node: mut BoolLiteralExpression = new BoolLiteralExpression();
                 node.value = token.text;
                 return new Expression.bool_literal(node);
             } else if (token.token_type is TokenType.False) {
                 let token: Token = this.stream.advance();
-                let node: BoolLiteralExpression = new BoolLiteralExpression();
+                let node: mut BoolLiteralExpression = new BoolLiteralExpression();
                 node.value = token.text;
                 return new Expression.bool_literal(node);
             } else {
-                let node: BoolLiteralExpression = new BoolLiteralExpression();
+                let node: mut BoolLiteralExpression = new BoolLiteralExpression();
                 return new Expression.bool_literal(node);
             }
         }
 
         // voidLiteral: 'void';
         // Classification: Sequence
-        fun parse_voidLiteral(this) -> Expression {
+        fun parse_voidLiteral(this) -> mut Expression {
             this.stream.expect(new TokenType.Void());
-            let node: VoidLiteralExpression = new VoidLiteralExpression();
+            let node: mut VoidLiteralExpression = new VoidLiteralExpression();
             node.value = "void";
             return new Expression.void_literal(node);
         }

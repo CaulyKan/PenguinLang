@@ -166,28 +166,31 @@ fun _gi_sorted(list: _utils.List<string>) -> _utils.List<string> {
     return src;
 }
 
+// Fields follow the receiver (Auto): the name-registry StrMap/List tables fill
+// via this.<field>.set/push(...) inside the mut-this rebuild/fold helpers (the
+// bucket helpers thread the tables as `mut` parameters).
 class GlobalIndex {
     // ── The five tables ──────────────────────────────────────────────────
-    symbols: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    types: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    instances: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    ifaces: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    users: mut _utils.StrMap<string> = new _utils.StrMap<string>();
+    symbols: _utils.StrMap<string> = new _utils.StrMap<string>();
+    types: _utils.StrMap<string> = new _utils.StrMap<string>();
+    instances: _utils.StrMap<string> = new _utils.StrMap<string>();
+    ifaces: _utils.StrMap<string> = new _utils.StrMap<string>();
+    users: _utils.StrMap<string> = new _utils.StrMap<string>();
 
     // ── impl-edge flat rows (ordered view; map above is the lookup view) ──
-    ifaces_iface: mut _utils.List<string> = new _utils.List<string>();
-    ifaces_for: mut _utils.List<string> = new _utils.List<string>();
-    ifaces_file: mut _utils.List<string> = new _utils.List<string>();
-    ifaces_origin: mut _utils.List<string> = new _utils.List<string>();
-    ifaces_hash: mut _utils.List<i64> = new _utils.List<i64>();
+    ifaces_iface: _utils.List<string> = new _utils.List<string>();
+    ifaces_for: _utils.List<string> = new _utils.List<string>();
+    ifaces_file: _utils.List<string> = new _utils.List<string>();
+    ifaces_origin: _utils.List<string> = new _utils.List<string>();
+    ifaces_hash: _utils.List<i64> = new _utils.List<i64>();
 
     // ── files + fingerprints ─────────────────────────────────────────────
-    files: mut _utils.List<string> = new _utils.List<string>();
-    file_prints: mut _utils.List<i64> = new _utils.List<i64>();
-    primitive_impl_fp: mut i64 = 0;
-    global_fp: mut i64 = 0;
+    files: _utils.List<string> = new _utils.List<string>();
+    file_prints: _utils.List<i64> = new _utils.List<i64>();
+    primitive_impl_fp: i64 = 0;
+    global_fp: i64 = 0;
     // defines fingerprint reserved slot (batch 4 FileSnapshot cache key).
-    defines_fp: mut i64 = 0;
+    defines_fp: i64 = 0;
 
     // ── Batch 4.2: the users replay ledger copy ──────────────────────────
     // The pre-fold pending list, copied aside right before the rebuild
@@ -195,8 +198,8 @@ class GlobalIndex {
     // the incremental session's users replay needs verbatim). Pure copy —
     // written once per rebuild, read only by the session layer; the full
     // compile path never touches it.
-    last_pending_target: mut _utils.List<string> = new _utils.List<string>();
-    last_pending_file: mut _utils.List<string> = new _utils.List<string>();
+    last_pending_target: _utils.List<string> = new _utils.List<string>();
+    last_pending_file: _utils.List<string> = new _utils.List<string>();
 
     // ── Batch 3.4: the TypeInterner canonical view ───────────────────────
     // Fed during rebuild (step 11): every type-shaped surface of every def
@@ -207,17 +210,17 @@ class GlobalIndex {
     // nothing consults it (slot reuse is a later batch); the bad_folds counter
     // is the self-check that the key constructor never merges types
     // is_same_type distinguishes.
-    interner: mut TypeInterner = new TypeInterner();
+    interner: TypeInterner = new TypeInterner();
 
     // ── rebuild scratch (reset per rebuild; private shape) ───────────────
-    def_file_map: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    bare_def_file: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    ns_file_map: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    ast_if_iface: mut _utils.List<string> = new _utils.List<string>();
-    ast_if_for: mut _utils.List<string> = new _utils.List<string>();
-    ast_if_file: mut _utils.List<string> = new _utils.List<string>();
-    exp_files: mut _utils.List<string> = new _utils.List<string>();
-    exp_names: mut _utils.List<string> = new _utils.List<string>();
+    def_file_map: _utils.StrMap<string> = new _utils.StrMap<string>();
+    bare_def_file: _utils.StrMap<string> = new _utils.StrMap<string>();
+    ns_file_map: _utils.StrMap<string> = new _utils.StrMap<string>();
+    ast_if_iface: _utils.List<string> = new _utils.List<string>();
+    ast_if_for: _utils.List<string> = new _utils.List<string>();
+    ast_if_file: _utils.List<string> = new _utils.List<string>();
+    exp_files: _utils.List<string> = new _utils.List<string>();
+    exp_names: _utils.List<string> = new _utils.List<string>();
 
     // ── O3-lite: the fast-lane incremental rebuild state ─────────────────
     // Kept in step with the tables by rebuild_incremental (the fast lane's
@@ -225,18 +228,18 @@ class GlobalIndex {
     // the next incremental round derives fresh state from the tables. See
     // the rebuild_incremental header for the equivalence argument.
     // false after every full rebuild; set true by derive_incremental_state.
-    inc_valid: mut bool = false;
+    inc_valid: bool = false;
     // the definitions index the tables already cover ([inc_known_tail,
     // size()) is un-walked append territory — monotonic on eviction-free
     // rounds, the only kind that reaches the incremental path).
-    inc_known_tail: mut i64 = 0;
+    inc_known_tail: i64 = 0;
     // per-file fingerprint buckets: file -> "\n"-joined export names
     // (def-walk order) / "\n"-joined "iface |> for#hash" impl rows (row
     // order). A file's fingerprint folds ONLY its own rows in relative
     // order, so the bucket reproduces rebuild step 9's value exactly while
     // touching one file instead of files x rows.
-    inc_exp_bucket: mut _utils.StrMap<string> = new _utils.StrMap<string>();
-    inc_if_bucket: mut _utils.StrMap<string> = new _utils.StrMap<string>();
+    inc_exp_bucket: _utils.StrMap<string> = new _utils.StrMap<string>();
+    inc_if_bucket: _utils.StrMap<string> = new _utils.StrMap<string>();
     // O3-lite interner def-level cache: the def's POSITION in
     // result.definitions (string-encoded) -> the "\n"-joined canonical
     // keys of its whole contribution (subtree included), in fold order.
@@ -248,20 +251,20 @@ class GlobalIndex {
     // stable across eviction-free rounds (definitions is append-only
     // there — the eviction path invalidates wholesale via inc_valid).
     // Invalidated per-position for dirty segments by the session.
-    interner_cache: mut _utils.StrMap<string> = new _utils.StrMap<string>();
+    interner_cache: _utils.StrMap<string> = new _utils.StrMap<string>();
     // recording state for the fresh-fold path (gi_intern taps intern_def_types)
-    intern_recording: mut bool = false;
-    intern_recorded: mut _utils.List<string> = new _utils.List<string>();
+    intern_recording: bool = false;
+    intern_recorded: _utils.List<string> = new _utils.List<string>();
     // this incremental round's new instances as (full_name, template_file)
     // pairs — the session appends them to the owner snapshot's
     // instances_owned (a clean file's owned set can still grow: its
     // templates' specializations are driven by DIRTY bodies).
-    inc_new_instances: mut _utils.List<string> = new _utils.List<string>();
-    inc_new_instance_files: mut _utils.List<string> = new _utils.List<string>();
+    inc_new_instances: _utils.List<string> = new _utils.List<string>();
+    inc_new_instance_files: _utils.List<string> = new _utils.List<string>();
 
     // The def's OWN file: ast_source carries the template AST for
     // specializations (same file as the template — the B1 target).
-    fun def_own_file(this, ast_source: Option<Definition>, fallback: string) -> string {
+    fun def_own_file(this, ast_source: Option<mut Definition>, fallback: string) -> string {
         if (ast_source.is_some()) {
             let f: string = ast_def_filename(ast_source.some);
             if (string_length(f) > 0) { return f; }
@@ -302,7 +305,7 @@ class GlobalIndex {
     // the map; rows always append — the fingerprint consumes rows). The
     // edge hash covers iface + for_type + method names (NOT the origin:
     // the same edge spelled as a body impl or an impl-for is one surface).
-    fun add_iface_edge(mut this, iface: string, for_type: string, owner_file: string, origin: string, methods: _utils.List<BoundDefinition>) {
+    fun add_iface_edge(mut this, iface: string, for_type: string, owner_file: string, origin: string, methods: _utils.List<mut BoundDefinition>) {
         let h: mut i64 = _gi_step(_gi_step(5381, iface), for_type);
         let mi: mut i64 = 0;
         while (mi < cast<i64>(methods.size())) {
@@ -338,9 +341,9 @@ class GlobalIndex {
     // (recursive through namespace children and class/enum/interface
     // member lists). file = the def's own source file (ast_source),
     // inherited by nested defs.
-    fun walk_def(mut this, def: BoundDefinition, file: string, model: SemanticModel) {
+    fun walk_def(mut this, def: mut BoundDefinition, file: string, model: SemanticModel) {
         if (def is BoundDefinition.function_def) {
-            let fd: BoundFunctionDefinition = def.function_def;
+            let fd: mut BoundFunctionDefinition = def.function_def;
             let ffile: string = this.def_own_file(fd.ast_source, file);
             if (string_length(fd.full_name) > 0) {
                 this.def_file_map.set(fd.full_name, ffile);
@@ -360,7 +363,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.class_def) {
-            let cd: BoundClassDefinition = def.class_def;
+            let cd: mut BoundClassDefinition = def.class_def;
             let cfile: string = this.def_own_file(cd.ast_source, file);
             if (string_length(cd.full_name) > 0) {
                 this.def_file_map.set(cd.full_name, cfile);
@@ -384,9 +387,9 @@ class GlobalIndex {
                 // box forwarding) belong to the TEMPLATE file's surface
                 let si: mut i64 = 0;
                 while (si < cast<i64>(cd.interface_impls.size())) {
-                    let sd: BoundDefinition = cd.interface_impls.at(cast<u64>(si)).some;
+                    let sd: mut BoundDefinition = cd.interface_impls.at(cast<u64>(si)).some;
                     if (sd is BoundDefinition.impl_def) {
-                        let simp: BoundInterfaceImplementation = sd.impl_def;
+                        let simp: mut BoundInterfaceImplementation = sd.impl_def;
                         // body impls carry no implementing_type (it stays
                         // the void default) — the target IS the owner
                         this.add_iface_edge(simp.interface_type.display_name(), cd.name, tf, "body", simp.methods);
@@ -403,9 +406,9 @@ class GlobalIndex {
             // body impl edges: impl I { ... } inside the class
             let ii: mut i64 = 0;
             while (ii < cast<i64>(cd.interface_impls.size())) {
-                let id: BoundDefinition = cd.interface_impls.at(cast<u64>(ii)).some;
+                let id: mut BoundDefinition = cd.interface_impls.at(cast<u64>(ii)).some;
                 if (id is BoundDefinition.impl_def) {
-                    let implb: BoundInterfaceImplementation = id.impl_def;
+                    let implb: mut BoundInterfaceImplementation = id.impl_def;
                     // body impls: the target is the owning class itself
                     this.add_iface_edge(implb.interface_type.display_name(), cd.full_name, cfile, "body", implb.methods);
                 }
@@ -424,7 +427,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.enum_def) {
-            let ed: BoundEnumDefinition = def.enum_def;
+            let ed: mut BoundEnumDefinition = def.enum_def;
             let efile: string = this.def_own_file(ed.ast_source, file);
             if (string_length(ed.full_name) > 0) {
                 this.def_file_map.set(ed.full_name, efile);
@@ -443,9 +446,9 @@ class GlobalIndex {
                 this.types.set(ed.full_name, "enum|" + tf2 + "|1|" + ed.name);
                 let se: mut i64 = 0;
                 while (se < cast<i64>(ed.interface_impls.size())) {
-                    let sde: BoundDefinition = ed.interface_impls.at(cast<u64>(se)).some;
+                    let sde: mut BoundDefinition = ed.interface_impls.at(cast<u64>(se)).some;
                     if (sde is BoundDefinition.impl_def) {
-                        let simpe: BoundInterfaceImplementation = sde.impl_def;
+                        let simpe: mut BoundInterfaceImplementation = sde.impl_def;
                         this.add_iface_edge(simpe.interface_type.display_name(), ed.name, tf2, "body", simpe.methods);
                     }
                     se = se + 1;
@@ -457,9 +460,9 @@ class GlobalIndex {
             this.types.set(ed.full_name, "enum|" + efile + "|0|" + ed.name);
             let ei: mut i64 = 0;
             while (ei < cast<i64>(ed.interface_impls.size())) {
-                let id2: BoundDefinition = ed.interface_impls.at(cast<u64>(ei)).some;
+                let id2: mut BoundDefinition = ed.interface_impls.at(cast<u64>(ei)).some;
                 if (id2 is BoundDefinition.impl_def) {
-                    let impl2: BoundInterfaceImplementation = id2.impl_def;
+                    let impl2: mut BoundInterfaceImplementation = id2.impl_def;
                     // body impls: the target is the owning enum itself
                     this.add_iface_edge(impl2.interface_type.display_name(), ed.full_name, efile, "body", impl2.methods);
                 }
@@ -473,7 +476,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.interface_def) {
-            let idf: BoundInterfaceDefinition = def.interface_def;
+            let idf: mut BoundInterfaceDefinition = def.interface_def;
             let ifile: string = this.def_own_file(idf.ast_source, file);
             if (string_length(idf.full_name) > 0) {
                 this.def_file_map.set(idf.full_name, ifile);
@@ -498,9 +501,9 @@ class GlobalIndex {
             // nested impls = interface-inheritance edges (iface -> iface)
             let ii2: mut i64 = 0;
             while (ii2 < cast<i64>(idf.interface_impls.size())) {
-                let id3: BoundDefinition = idf.interface_impls.at(cast<u64>(ii2)).some;
+                let id3: mut BoundDefinition = idf.interface_impls.at(cast<u64>(ii2)).some;
                 if (id3 is BoundDefinition.impl_def) {
-                    let impl3: BoundInterfaceImplementation = id3.impl_def;
+                    let impl3: mut BoundInterfaceImplementation = id3.impl_def;
                     this.add_iface_edge(impl3.interface_type.display_name(), idf.full_name, ifile, "iface", impl3.methods);
                 }
                 ii2 = ii2 + 1;
@@ -513,7 +516,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.namespace_def) {
-            let nd: BoundNamespaceDefinition = def.namespace_def;
+            let nd: mut BoundNamespaceDefinition = def.namespace_def;
             // namespaces carry no ast_source (they merge across files by
             // name); children attribute through their OWN ast_source, the
             // inherited file is only the fallback
@@ -531,7 +534,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.impl_for_def) {
-            let ifd: BoundInterfaceForImplementation = def.impl_for_def;
+            let ifd: mut BoundInterfaceForImplementation = def.impl_for_def;
             // no ast_source on bound impl-for defs: match against the
             // AST's impl-for defs by the simple (iface, for) name pair
             let efile2: string = this.match_ast_impl_for_file(ifd.interface_type.display_name(), ifd.for_type.display_name());
@@ -544,7 +547,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.global_var_def) {
-            let gd: BoundGlobalVariableDefinition = def.global_var_def;
+            let gd: mut BoundGlobalVariableDefinition = def.global_var_def;
             let gfile: string = this.def_own_file(gd.ast_source, file);
             if (string_length(gd.full_name) > 0) {
                 this.def_file_map.set(gd.full_name, gfile);
@@ -554,7 +557,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.type_ref_def) {
-            let tr: BoundTypeReferenceDefinition = def.type_ref_def;
+            let tr: mut BoundTypeReferenceDefinition = def.type_ref_def;
             this.exp_files.push(file);
             this.exp_names.push("<type>" + tr.name);
             return;
@@ -566,7 +569,7 @@ class GlobalIndex {
 
     // ── symbols: scope-tree walk (global + namespaces; class scopes hang
     // off type symbols, not off the scope tree) ──────────────────────────
-    fun walk_scope(mut this, scope: BoundScope) {
+    fun walk_scope(mut this, scope: mut BoundScope) {
         // file attribution hint: this scope's own file namespace
         let hint: string = this.ns_file_map.get(scope.name, "");
         let si: mut i64 = 0;
@@ -581,7 +584,7 @@ class GlobalIndex {
         }
     }
 
-    fun register_symbol(mut this, sym: BoundSymbol, hint: string) {
+    fun register_symbol(mut this, sym: mut BoundSymbol, hint: string) {
         let kind: mut string = "";
         if (sym is BoundSymbol.variable) {
             if (sym.variable.variable_kind is VariableSymbolKind.Local) { return; }
@@ -595,11 +598,11 @@ class GlobalIndex {
         if (sym is BoundSymbol.type_sym) {
             // skip generic-param dummy type syms (T placeholders): their
             // "defs" are empty shells, not durable global symbols
-            let tsym: BoundTypeSymbol = sym.type_sym;
+            let tsym: mut BoundTypeSymbol = sym.type_sym;
             if (tsym.type_definition.is_some()) {
-                let td: BoundDefinition = tsym.type_definition.some;
+                let td: mut BoundDefinition = tsym.type_definition.some;
                 if (td is BoundDefinition.class_def) {
-                    let cd: BoundClassDefinition = td.class_def;
+                    let cd: mut BoundClassDefinition = td.class_def;
                     if (cd.type_symbol.is_none() && cd.scope.is_none()
                         && cast<i64>(cd.methods.size()) == 0 && cast<i64>(cd.fields.size()) == 0
                         && cast<i64>(cd.constructors.size()) == 0 && cast<i64>(cd.interface_impls.size()) == 0
@@ -674,7 +677,7 @@ class GlobalIndex {
         // 2. AST impl-for rows (file attribution source for bound impl-for)
         let ai: mut i64 = 0;
         while (ai < cast<i64>(model.ast_definitions.size())) {
-            let adef: Definition = model.ast_definitions.at(cast<u64>(ai)).some;
+            let adef: mut Definition = model.ast_definitions.at(cast<u64>(ai)).some;
             if (adef is Definition.impl_for_def) {
                 this.ast_if_iface.push(adef.impl_for_def.type_name);
                 this.ast_if_for.push(adef.impl_for_def.for_type_name);
@@ -848,7 +851,7 @@ class GlobalIndex {
     // fresh-folded def's contribution keys can be captured for the def-level
     // cache. Recording is OFF by default (the full-rebuild path pays one
     // extra bool check per intern, nothing else).
-    fun gi_intern(mut this, bt: BoundType) {
+    fun gi_intern(mut this, bt: mut BoundType) {
         if (this.intern_recording) {
             this.intern_recorded.push(type_canonical_key(bt));
         }
@@ -928,7 +931,7 @@ class GlobalIndex {
         let exp_before: i64 = cast<i64>(this.exp_names.size());
         let di: mut i64 = append_from;
         while (di < cast<i64>(result.definitions.size())) {
-            let def: BoundDefinition = result.definitions.at(cast<u64>(di)).some;
+            let def: mut BoundDefinition = result.definitions.at(cast<u64>(di)).some;
             this.walk_def(def, "", model);
             di = di + 1;
         }
@@ -962,7 +965,7 @@ class GlobalIndex {
         // the row values the tables now carry for the walked defs)
         let wi: mut i64 = append_from;
         while (wi < cast<i64>(result.definitions.size())) {
-            let def2: BoundDefinition = result.definitions.at(cast<u64>(wi)).some;
+            let def2: mut BoundDefinition = result.definitions.at(cast<u64>(wi)).some;
             let iname: string = bound_def_full_name(def2);
             if (string_length(iname) > 0) {
                 let rec: string = this.instances.get(iname, "");
@@ -1049,7 +1052,7 @@ class GlobalIndex {
     // lane swaps whole file segments, so a clean top-level def's subtree
     // is untouched). `pos` = the def's result.definitions index (the
     // cache key — see interner_cache; stable on eviction-free rounds).
-    fun intern_def_types_cached(mut this, def: BoundDefinition, pos: i64) {
+    fun intern_def_types_cached(mut this, def: mut BoundDefinition, pos: i64) {
         let ck: string = cast<string>(pos);
         let cached: string = this.interner_cache.get(ck, "");
         if (string_length(cached) > 0) {
@@ -1079,9 +1082,9 @@ class GlobalIndex {
     // The type surfaces of one def, interned (see the interner field comment;
     // mirrors the A4 collection surface so the fold statistics describe the
     // same type population the fixpoint adjudicates).
-    fun intern_def_types(mut this, def: BoundDefinition) {
+    fun intern_def_types(mut this, def: mut BoundDefinition) {
         if (def is BoundDefinition.function_def) {
-            let fd: BoundFunctionDefinition = def.function_def;
+            let fd: mut BoundFunctionDefinition = def.function_def;
             this.gi_intern(fd.return_type);
             let pi: mut i64 = 0;
             while (pi < cast<i64>(fd.parameters.size())) {
@@ -1091,10 +1094,10 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.class_def) {
-            let cd: BoundClassDefinition = def.class_def;
+            let cd: mut BoundClassDefinition = def.class_def;
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cd.fields.size())) {
-                let fld: BoundDefinition = cd.fields.at(cast<u64>(fi)).some;
+                let fld: mut BoundDefinition = cd.fields.at(cast<u64>(fi)).some;
                 if (fld is BoundDefinition.class_field) {
                     this.gi_intern(fld.class_field.bound_type);
                 }
@@ -1114,7 +1117,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.enum_def) {
-            let ed: BoundEnumDefinition = def.enum_def;
+            let ed: mut BoundEnumDefinition = def.enum_def;
             let mi2: mut i64 = 0;
             while (mi2 < cast<i64>(ed.members.size())) {
                 this.gi_intern(ed.members.at(cast<u64>(mi2)).some.member_type);
@@ -1129,7 +1132,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.interface_def) {
-            let idf: BoundInterfaceDefinition = def.interface_def;
+            let idf: mut BoundInterfaceDefinition = def.interface_def;
             this.intern_impl_types(idf.interface_impls);
             let im: mut i64 = 0;
             while (im < cast<i64>(idf.methods.size())) {
@@ -1139,7 +1142,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.namespace_def) {
-            let nd: BoundNamespaceDefinition = def.namespace_def;
+            let nd: mut BoundNamespaceDefinition = def.namespace_def;
             let ni: mut i64 = 0;
             while (ni < cast<i64>(nd.children.size())) {
                 this.intern_def_types(nd.children.at(cast<u64>(ni)).some);
@@ -1148,7 +1151,7 @@ class GlobalIndex {
             return;
         }
         if (def is BoundDefinition.impl_for_def) {
-            let ifd: BoundInterfaceForImplementation = def.impl_for_def;
+            let ifd: mut BoundInterfaceForImplementation = def.impl_for_def;
             this.gi_intern(ifd.interface_type);
             this.gi_intern(ifd.for_type);
             let fm: mut i64 = 0;
@@ -1165,7 +1168,7 @@ class GlobalIndex {
         if (def is BoundDefinition.initial_routine) {
             // The routine's bound block scope: let-declared locals carry the
             // body's type annotations (same surface the A4 scope walk covers).
-            let ini: BoundInitialRoutineDefinition = def.initial_routine;
+            let ini: mut BoundInitialRoutineDefinition = def.initial_routine;
             if (ini.scope.is_some()) {
                 this.intern_scope_types(ini.scope.some);
             }
@@ -1173,10 +1176,10 @@ class GlobalIndex {
         }
     }
 
-    fun intern_impl_types(mut this, impls: _utils.List<BoundDefinition>) {
+    fun intern_impl_types(mut this, impls: _utils.List<mut BoundDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(impls.size())) {
-            let d: BoundDefinition = impls.at(cast<u64>(i)).some;
+            let d: mut BoundDefinition = impls.at(cast<u64>(i)).some;
             if (d is BoundDefinition.impl_def) {
                 this.gi_intern(d.impl_def.interface_type);
             }
@@ -1184,10 +1187,10 @@ class GlobalIndex {
         }
     }
 
-    fun intern_scope_types(mut this, scope: BoundScope) {
+    fun intern_scope_types(mut this, scope: mut BoundScope) {
         let si: mut i64 = 0;
         while (si < cast<i64>(scope.symbols.size())) {
-            let sym: BoundSymbol = scope.symbols.at(cast<u64>(si)).some;
+            let sym: mut BoundSymbol = scope.symbols.at(cast<u64>(si)).some;
             if (sym is BoundSymbol.variable) {
                 this.gi_intern(sym.variable.bound_type);
             }

@@ -17,7 +17,7 @@ public class BoundEnumTest
 	initial {
 	    let source = ""enum Test { A; B; }"";
 	    let mut compiler = new emperor.EmperorPenguinCompiler();
-	    let result = compiler.compile(source);
+	    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 	    println(""defs="" + cast<string>(cast<i64>(result.definitions.size())));
 	}
 	", @"defs=1")]
@@ -28,7 +28,7 @@ public class BoundEnumTest
 	initial {
 	    let source = ""enum Option { some: i64; none; }"";
 	    let mut compiler = new emperor.EmperorPenguinCompiler();
-	    let result = compiler.compile(source);
+	    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 	    let def = result.definitions.at(cast<u64>(0)).some;
 	    if (def is emperor.BoundDefinition.enum_def) {
 	        let e = def.enum_def;
@@ -49,7 +49,7 @@ name=Option")]
 	initial {
 	    let source = ""enum Test { A; B; } fun test() -> Test { return Test.A; }"";
 	    let mut compiler = new emperor.EmperorPenguinCompiler();
-	    let result = compiler.compile(source);
+	    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 	    println(""defs="" + cast<string>(cast<i64>(result.definitions.size())));
 	}
 	", @"defs=2")]
@@ -64,7 +64,7 @@ name=Option")]
 	initial {
 	    let source = ""enum Option { some: i64; none; } fun test(o: Option) -> i64 { if (o is Option.some) { return 0; } else { return 1; } }"";
 	    let mut compiler = new emperor.EmperorPenguinCompiler();
-	    let result = compiler.compile(source);
+	    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 	    println(""defs="" + cast<string>(cast<i64>(result.definitions.size())));
 	}
 	", @"defs=2")]

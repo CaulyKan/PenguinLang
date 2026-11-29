@@ -21,7 +21,7 @@ ICopy.copy() on a custom class implementing ICopy<Self>.
         let a : mut Foo = new Foo();
         a.x = 1;
         a.y = 2;
-        let b : mut Foo = a.copy();
+        let b : mut Foo = cast<mut Foo>(a.copy());
         b.x = 3;
         b.y = 4;
         print(cast<string>(a.x));

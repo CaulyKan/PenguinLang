@@ -120,8 +120,8 @@ fun meta_engine_cache_store(fp: string, eng: mut MetaEngine) {
 // real BoundType pointer before invoking the #fun; and (b) #typeof(T) inside a
 // #fun body (so `t == #typeof(i32)` compares two interned BoundType pointers).
 // Returns an empty BoundType() on any failure (caller treats as "unknown").
-fun penguin_meta_get_type(token: i64) -> BoundType {
-    let bt_opt: Option<BoundType> = active_meta.resolve_type_token(cast<u64>(token));
+fun penguin_meta_get_type(token: i64) -> mut BoundType {
+    let bt_opt: Option<mut BoundType> = active_meta.resolve_type_token(cast<u64>(token));
     if (bt_opt.is_some()) {
         return bt_opt.some;
     }
@@ -154,7 +154,7 @@ fun penguin_meta_create_expression(code: string) -> i64 {
     let lex: Lexer = new Lexer(code, "<meta_create_expression>");
     let toks: _utils.List<Token> = lex.tokenize();
     let p: Parser = new Parser(toks);
-    let node: Expression = p.parse_expression();
+    let node: mut Expression = p.parse_expression();
     if (!p.has_errors()) {
         return cast<i64>(active_meta.register_ast_expression(node));
     }
@@ -174,7 +174,7 @@ fun penguin_meta_create_definition(code: string) -> i64 {
     if (!p.has_errors()) {
         let n: i64 = cast<i64>(unit.definitions.size());
         if (n == 1) {
-            let def: Definition = unit.definitions.at(cast<u64>(0)).some;
+            let def: mut Definition = unit.definitions.at(cast<u64>(0)).some;
             return cast<i64>(active_meta.register_ast_definition(def));
         }
         if (n > 1) {
@@ -190,9 +190,9 @@ fun penguin_meta_create_definition(code: string) -> i64 {
 // field). A definition_group reports its FIRST element; "" for an unknown
 // token or an expression-kind token.
 fun penguin_meta_get_definition_kind(token: i64) -> string {
-    let opt: Option<Definition> = active_meta.get_ast_definition(cast<u64>(token));
+    let opt: Option<mut Definition> = active_meta.get_ast_definition(cast<u64>(token));
     if (opt.is_none()) { return ""; }
-    let d: Definition = opt.some;
+    let d: mut Definition = opt.some;
     if (d is Definition.function_def) { return "function_def"; }
     if (d is Definition.class_def) { return "class_def"; }
     if (d is Definition.enum_def) { return "enum_def"; }
@@ -229,7 +229,7 @@ fun penguin_meta_parse_arguments(code: string) -> i64 {
     let fca: mut FunctionCallArguments = new FunctionCallArguments();
     while (!(p.stream.is_at_end())) {
         let before: i64 = p.stream.pos;
-        let expr = p.parse_expression();
+        let mut expr = p.parse_expression();
         fca.items.push(expr);
         if (p.stream.peek_type() is TokenType.Comma) { p.stream.advance(); }
         if (p.stream.pos == before) { break; }
@@ -249,7 +249,7 @@ let active_type_result: mut BoundType = new BoundType();
 let active_string_result: mut string = "";
 let active_double_result: mut f64 = 0.0;
 
-fun penguin_meta_get_type_result() -> BoundType { return active_type_result; }
+fun penguin_meta_get_type_result() -> mut BoundType { return active_type_result; }
 fun penguin_meta_get_string_result() -> string { return active_string_result; }
 fun penguin_meta_get_double_result() -> f64 { return active_double_result; }
 
@@ -259,11 +259,11 @@ fun penguin_meta_get_double_result() -> f64 { return active_double_result; }
 // because the responder has a fixed nullary-ish signature (name only) — value/object
 // args can't all fit the heterogeneous-extern shape. Single-threaded ⇒ one slot.
 let pending_specialize_name: mut string = "";
-let pending_specialize_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+let pending_specialize_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
 
-fun penguin_meta_set_specialize_args(name: string, args: _utils.List<BoundTypeArg>) {
+fun penguin_meta_set_specialize_args(name: string, args: _utils.List<mut BoundTypeArg>) {
     pending_specialize_name = name;
-    let dst: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+    let dst: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
     let i: mut i64 = 0;
     while (i < cast<i64>(args.size())) {
         dst.push(args.at(cast<u64>(i)).some);
@@ -275,7 +275,7 @@ fun penguin_meta_set_specialize_args(name: string, args: _utils.List<BoundTypeAr
 // M3: the `_template_X` body calls this. It asks the owning SemanticModel to
 // specialize (creating the def + catch_up if needed) and returns the specialized
 // type via the active_type_result channel (same pattern as #fun -> type).
-fun penguin_meta_specialize(name: string) -> BoundType {
+fun penguin_meta_specialize(name: string) -> mut BoundType {
     let mut bt = active_model.ensure_specialized_type(pending_specialize_name, pending_specialize_args);
     active_type_result = bt;
     return bt;
@@ -338,8 +338,8 @@ fun penguin_meta_get_double_value(token: i64) -> f64 {
 // (so the #fun receives a real Expression it can introspect) and for the
 // ast-return conversion (stub: call @foo → token → get_ast_expression → store
 // to active_ast_result).
-fun penguin_meta_get_ast_expression(token: i64) -> Expression {
-    let opt: Option<Expression> = active_meta.get_ast_expression(cast<u64>(token));
+fun penguin_meta_get_ast_expression(token: i64) -> mut Expression {
+    let opt: Option<mut Expression> = active_meta.get_ast_expression(cast<u64>(token));
     if (opt.is_some()) {
         return opt.some;
     }
@@ -351,7 +351,7 @@ fun penguin_meta_get_ast_expression(token: i64) -> Expression {
 // for splice (try_splice_meta_fun_call ast-return).
 let active_ast_result: mut Expression = new Expression.constant(new ConstantExpression("0"));
 
-fun penguin_meta_get_ast_result() -> Expression { return active_ast_result; }
+fun penguin_meta_get_ast_result() -> mut Expression { return active_ast_result; }
 
 // #compiler() facade responders — the real-proxy host callbacks behind
 // compiler().<member>(). Each is a thin wrapper over the active MetaEngine /
@@ -372,9 +372,9 @@ fun penguin_meta_get_option(key: string) -> string {
 fun penguin_meta_has_option(key: string) -> bool { return active_meta.has_option(key); }
 
 // Type / symbol resolution by qualified name. resolve_type_by_name returns
-// Option<BoundType> directly (the AST-fallback path included), so no sentinel
+// Option<mut BoundType> directly (the AST-fallback path included), so no sentinel
 // conversion needed.
-fun penguin_meta_resolve_type(name: string) -> Option<BoundType> {
+fun penguin_meta_resolve_type(name: string) -> mut Option<mut BoundType> {
     return active_meta.resolve_type_by_name(name);
 }
 
@@ -382,8 +382,8 @@ fun penguin_meta_has_type(name: string) -> bool {
     return active_meta.resolve_type_by_name(name).is_some();
 }
 
-fun penguin_meta_resolve_symbol(name: string) -> Option<BoundSymbol> {
-    if (active_meta.global_scope.is_none()) { return new Option<BoundSymbol>.none(); }
+fun penguin_meta_resolve_symbol(name: string) -> mut Option<mut BoundSymbol> {
+    if (active_meta.global_scope.is_none()) { return new Option<mut BoundSymbol>.none(); }
     let parts: mut _utils.List<string> = new _utils.List<string>();
     let pos: mut i64 = 0;
     let len: i64 = string_length(name);
@@ -397,7 +397,7 @@ fun penguin_meta_resolve_symbol(name: string) -> Option<BoundSymbol> {
             pos = next_dot + 1;
         }
     }
-    let resolved: Option<BoundSymbol> = active_meta.global_scope.some.resolve_qualified(parts);
+    let resolved: mut Option<mut BoundSymbol> = active_meta.global_scope.some.resolve_qualified(parts);
     if (resolved.is_some()) { return resolved; }
     // Fallback for a bare (unqualified) symbol: it may live in a per-file
     // anonymous namespace (e.g. a top-level global in the user's file). Meta
@@ -406,7 +406,7 @@ fun penguin_meta_resolve_symbol(name: string) -> Option<BoundSymbol> {
     if (cast<i64>(parts.size()) == 1) {
         return active_meta.global_scope.some.lookup_symbol_anywhere(parts.at(cast<u64>(0)).some);
     }
-    return new Option<BoundSymbol>.none();
+    return new Option<mut BoundSymbol>.none();
 }
 
 // AST construction: create_ast parses a single-definition compilation unit
@@ -427,7 +427,7 @@ fun penguin_meta_create_ast(code: string) -> i64 {
     let lex2: Lexer = new Lexer(code, "<meta_create_ast_expr>");
     let toks2: _utils.List<Token> = lex2.tokenize();
     let p2: Parser = new Parser(toks2);
-    let node: Expression = p2.parse_expression();
+    let node: mut Expression = p2.parse_expression();
     if (!p2.has_errors()) {
         return cast<i64>(active_meta.register_ast_expression(node));
     }
@@ -439,7 +439,7 @@ fun penguin_meta_create_empty_ast() -> i64 {
     return cast<i64>(active_meta.register_ast_expression(new Expression.code_block(cb)));
 }
 
-fun penguin_meta_create_function_ast(name: string, return_type: BoundType, body: string) -> i64 {
+fun penguin_meta_create_function_ast(name: string, return_type: mut BoundType, body: string) -> i64 {
     let src: string = "fun " + name + "() -> " + return_type.display_name() + " { " + body + " }";
     let lex: Lexer = new Lexer(src, "<meta_create_function_ast>");
     let toks: _utils.List<Token> = lex.tokenize();
@@ -455,9 +455,9 @@ fun penguin_meta_create_function_ast(name: string, return_type: BoundType, body:
 
 // Context: the enclosing class while the 5a class-member meta rewrite runs.
 // Empty BoundType (display_name() == "void") when not inside a class.
-fun penguin_meta_get_current_scope() -> BoundType {
+fun penguin_meta_get_current_scope() -> mut BoundType {
     if (string_length(active_meta.current_scope_class_name) > 0) {
-        let bt_opt: Option<BoundType> = active_meta.resolve_type_by_name(active_meta.current_scope_class_name);
+        let bt_opt: Option<mut BoundType> = active_meta.resolve_type_by_name(active_meta.current_scope_class_name);
         if (bt_opt.is_some()) {
             return bt_opt.some;
         }

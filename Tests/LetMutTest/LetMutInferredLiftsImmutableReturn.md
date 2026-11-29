@@ -1,6 +1,6 @@
 # LetMutInferredLiftsImmutableReturn
 ## Description
-`let mut a = get_list()` where `get_list()` returns a non-mut `_utils.List<i64>` — the inferred `let mut` binding UNCONDITIONALLY lifts the type to mutable (the initializer's own mutability is not inherited), so `push` works. This locks in the semantic used by macro-generated code (e.g. `let mut _map = _f.as_object()`). Green on all compilers.
+`let mut a = ...` still INFERS a mutable binding (the initializer's mutability is not inherited as the binding's), so `push` works. Under the F7 store rule the INITIALIZER must also present a mutable view when it is a reference type, so the call result is explicitly re-viewed with `cast<mut _utils.List<i64>>(...)` — the list is fresh, the cast is the sanctioned escape hatch. Macro-generated code that relied on the old unconditional lift uses the same cast.
 
 ## Apply To
 * BabyPenguin
@@ -14,7 +14,7 @@
         return new _utils.List<i64>();
     }
     initial {
-        let mut a = get_list();
+        let mut a = cast<mut _utils.List<i64>>(get_list());
         a.push(7);
         println(cast<string>(a.size()));
     }

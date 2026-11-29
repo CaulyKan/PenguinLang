@@ -14,7 +14,7 @@ Nested generic: Box<Box<i32>>.
     class Box {
         value: T;
         fun new(mut this, v: T) {
-            this.value = v;
+            this.value = cast<mut T>(v);
         }
         fun get(this) -> T {
             return this.value;

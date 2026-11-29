@@ -7,10 +7,14 @@ class LLVMDebug {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -356,7 +360,7 @@ class LLVMDebug {
     }
 
     // Map a BoundType to an IR-type string for debug purposes (reuses layout name resolution for generics).
-    fun bound_type_to_debug_ir(this, bt: BoundType) -> string {
+    fun bound_type_to_debug_ir(this, bt: mut BoundType) -> string {
         let em: mut LLVMEmitter = this.emitter.some;
         _utils.trace_enter("Enter bound_type_to_debug_ir");
         if (bt.kind is TypeKind.PrimitiveKind) {

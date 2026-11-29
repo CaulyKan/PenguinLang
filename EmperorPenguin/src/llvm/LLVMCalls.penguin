@@ -7,10 +7,14 @@ class LLVMCalls {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -199,7 +203,7 @@ class LLVMCalls {
                 }
             } else {
                 let val_llvm: string = em.types.ir_type_to_llvm(val_ir);
-                let val_coerced: string = em.values.coerce_operand(val_resolved, val_llvm);
+                let val_coerced: string = em.values.coerce_numeric(val_resolved, val_ir, val_llvm);
                 val_slot = em.values.materialize_value_slot(inst.args.at(cast<u64>(1)).some, val_coerced, val_llvm);
             }
             em.instructions.emit_line("  call void @_emperor_array_fill(ptr " + arr + ", ptr " + val_slot + ")");
@@ -209,7 +213,7 @@ class LLVMCalls {
             let dst: string = em.values.resolve_value(inst.args.at(cast<u64>(0)).some);
             let src: string = em.values.resolve_value(inst.args.at(cast<u64>(1)).some);
             let n: string = em.values.resolve_value(inst.args.at(cast<u64>(2)).some);
-            let n_i64: string = em.values.coerce_operand(n, "i64");
+            let n_i64: string = em.values.coerce_numeric(n, inst.args.at(cast<u64>(2)).some.get_ir_type(), "i64");
             em.instructions.emit_line("  call void @_emperor_array_copy_range(ptr " + dst + ", ptr " + src + ", i64 " + n_i64 + ")");
             return;
         }
@@ -735,7 +739,7 @@ class LLVMCalls {
         return new Option<FuncParamTypes>.none();
     }
 
-    fun coerce_arg(mut this, resolved: string, arg_llvm_type: string, param_llvm_type: string) -> string {
+    fun coerce_arg(mut this, resolved: string, arg_llvm_type: string, param_llvm_type: string, arg_ir_type: string) -> string {
         let em: mut LLVMEmitter = this.emitter.some;
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter coerce_arg(resolved=" + cast<string>(resolved) + ", arg_llvm_type=" + cast<string>(arg_llvm_type) + ", param_llvm_type=" + cast<string>(param_llvm_type) + ")");
  }
@@ -752,37 +756,15 @@ class LLVMCalls {
             em.instructions.emit_line("  " + tmp + " = zext i1 " + resolved + " to i8");
             return tmp;
         }
-        // Integer truncation: i64 -> i32, i64 -> i16, etc.
-        if (arg_llvm_type == "i64" && param_llvm_type == "i32") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = trunc i64 " + resolved + " to i32");
-            return tmp;
-        }
-        if (arg_llvm_type == "i64" && param_llvm_type == "i16") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = trunc i64 " + resolved + " to i16");
-            return tmp;
-        }
-        if (arg_llvm_type == "i64" && param_llvm_type == "i8") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = trunc i64 " + resolved + " to i8");
-            return tmp;
-        }
-        // Integer extension: i32 -> i64, etc.
-        if (arg_llvm_type == "i32" && param_llvm_type == "i64") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = sext i32 " + resolved + " to i64");
-            return tmp;
-        }
-        if (arg_llvm_type == "i16" && param_llvm_type == "i64") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = sext i16 " + resolved + " to i64");
-            return tmp;
-        }
-        if (arg_llvm_type == "i8" && param_llvm_type == "i64") {
-            let tmp: string = em.values.next_tmp();
-            em.instructions.emit_line("  " + tmp + " = sext i8 " + resolved + " to i64");
-            return tmp;
+        // Any remaining NUMERIC pair: int<->int (sign-aware sext/zext/trunc),
+        // int<->float (sitofp/uitofp) and float<->float (fpext/fptrunc). The
+        // unannotated integer-literal default is i32 (F2i), so `dbl(i)` with
+        // `i: i32`, `dbl(f)` with `f: f32` and `f(i + 1)` against an i16/u64
+        // parameter are all ordinary spellings: the argument must cross the ABI
+        // at the PARAMETER's type, converted from the argument's own IR type
+        // (the only place signedness survives).
+        if (em.values.is_numeric_llvm_type(arg_llvm_type) && em.values.is_numeric_llvm_type(param_llvm_type)) {
+            return em.values.coerce_numeric(resolved, arg_ir_type, param_llvm_type);
         }
         // Pointer → struct: when an enum or value-type class operand is registered
         // as "ptr" (e.g. from emit_new_enum) but the callee expects the struct value
@@ -864,7 +846,7 @@ class LLVMCalls {
                     param_llvm_type = fpt.some.param_types.at(cast<u64>(pidx)).some;
                 }
             }
-            let final_resolved: string = this.coerce_arg(resolved, arg_llvm_type, param_llvm_type);
+            let final_resolved: string = this.coerce_arg(resolved, arg_llvm_type, param_llvm_type, arg_ir_type);
             // Bare libc extern (char* ABI): a string argument crosses as its
             // DATA pointer — +16 skips the metaptr/length header
             // (emperor_string.h). Heap strings and literals alike.

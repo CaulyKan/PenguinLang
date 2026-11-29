@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Reflection;
 using BabyPenguin.SemanticNode;
+using BabyPenguin.VirtualMachine;
 
 namespace BabyPenguin.SemanticInterface
 {
@@ -28,6 +30,10 @@ namespace BabyPenguin.SemanticInterface
                 if (codeBlockExpression.TrailingExpression != null)
                 {
                     var resultSymbol = AddExpression(codeBlockExpression.TrailingExpression, false);
+                    // An implicit return stores into the declared return type's slot
+                    // (F7) exactly like a `return` statement.
+                    CheckReturnMutability(resultSymbol, codeBlockExpression.TrailingExpression,
+                        codeBlockExpression.TrailingExpression.SourceLocation);
                     if (resultSymbol.TypeInfo != ReturnTypeInfo)
                     {
                         if (resultSymbol.TypeInfo.IsVoidType && (this as IFunction)?.IsGenerator == true)
@@ -163,7 +169,7 @@ namespace BabyPenguin.SemanticInterface
 
         public ISymbol AddLocalDeclaration(Declaration item, bool generateCode = true)
         {
-            var symbol = Model.ResolveShortSymbol(item.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: item.ScopeId) ??
+            var symbol = Model.ResolveShortSymbol(item.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: item.ScopeId, referenceLocation: item.SourceLocation) ??
                 throw new BabyPenguinException($"Cant resolve symbol '{item.Name}'", item.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
 
             // Open the declaration's initializer resolution window: the declared
@@ -209,6 +215,35 @@ namespace BabyPenguin.SemanticInterface
             }
 
             return symbol;
+        }
+
+        /// <summary>
+        /// Finds the VariableSymbol that pass 03 elaborated for a `for` loop's own
+        /// declaration, by declaration identity (never by name — several loops in
+        /// one block may reuse a name). Walks the enclosing scope chain because the
+        /// body may be compiled by a nested container (lambda/construct). Returns
+        /// null when no symbol carries this declaration (caller falls back to name
+        /// resolution).
+        /// </summary>
+        private ISymbol? FindForLoopVariableSymbol(Declaration declaration)
+        {
+            ISemanticScope? scope = this;
+            while (scope != null)
+            {
+                if (scope is ISymbolContainer container)
+                {
+                    foreach (var candidate in container.Symbols)
+                    {
+                        if (candidate.WithoutMutability() is VariableSymbol variable
+                            && ReferenceEquals(variable.Declaration, declaration))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+                scope = scope.Parent;
+            }
+            return null;
         }
 
         public string CreateLabel() => $"{Name}_{counter++}";
@@ -298,7 +333,7 @@ namespace BabyPenguin.SemanticInterface
                             {
                                 target = Model.ResolveShortSymbol(primaryExp.Identifier!.Name,
                                     s => !s.IsClassMember,
-                                    scope: this, expressionScopeId: item.ScopeId);
+                                    scope: this, expressionScopeId: item.ScopeId, referenceLocation: primaryExp.SourceLocation);
                             }
                             else
                             {
@@ -323,7 +358,7 @@ namespace BabyPenguin.SemanticInterface
                             if (baseEffective is PrimaryExpression basePrimary && basePrimary.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
                             {
                                 target = Model.ResolveShortSymbol(basePrimary.Identifier!.Name,
-                                    s => !s.IsClassMember, scope: this, expressionScopeId: item.ScopeId);
+                                    s => !s.IsClassMember, scope: this, expressionScopeId: item.ScopeId, referenceLocation: basePrimary.SourceLocation);
                                 if (target == null)
                                     throw new BabyPenguinException($"Cant resolve symbol '{basePrimary.Identifier.Name}'", basePrimary.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
                             }
@@ -393,7 +428,8 @@ namespace BabyPenguin.SemanticInterface
                             {
                                 if (!isMemberAccess)
                                 {
-                                    AddAssignmentExpression(new(rightVar), target, false, null, item.SourceLocation);
+                                    AddAssignmentExpression(new(rightVar), target, false, null, item.SourceLocation,
+                                        item.AssignmentStatement!.RightHandSide!);
                                     EmitNetWriteHook(target, null, rightVar, item.SourceLocation);
                                 }
                                 else
@@ -424,7 +460,8 @@ namespace BabyPenguin.SemanticInterface
                                     }
 
                                     var isInitial = this.Name == "new" && target.Name == "this";
-                                    AddAssignmentExpression(new(rightVar), member!, isInitial, target, item.SourceLocation);
+                                    AddAssignmentExpression(new(rightVar), member!, isInitial, target, item.SourceLocation,
+                                        item.AssignmentStatement!.RightHandSide!);
                                     EmitNetWriteHook(target, member!, rightVar, item.SourceLocation);
                                 }
                             }
@@ -445,7 +482,9 @@ namespace BabyPenguin.SemanticInterface
                                 if (!isMemberAccess)
                                 {
                                     var temp = AllocTempSymbol(target.TypeInfo, item.SourceLocation);
-                                    AddInstruction(new BinaryOperationInstruction(item.SourceLocation, op, target, rightVar, temp));
+                                    var rhsOperand = CompoundAssignOperand(item.AssignmentStatement!.RightHandSide!,
+                                        rightVar, target.TypeInfo, item.SourceLocation);
+                                    AddInstruction(new BinaryOperationInstruction(item.SourceLocation, op, target, rhsOperand, temp));
                                     AddAssignmentExpression(new(temp), target, false, null, item.SourceLocation);
                                     EmitNetWriteHook(target, null, temp, item.SourceLocation);
                                 }
@@ -458,8 +497,18 @@ namespace BabyPenguin.SemanticInterface
                                     if (member != null && PortRegistry.Find(target.TypeInfo.WithMutability(Mutability.Auto).FullName(), member.Name) != null)
                                         throw new BabyPenguinException($"Compound assignment is not supported on port '{member.Name}' — use write()/assignment on the output, connect on the input", item.SourceLocation, code: ErrorCode.E_MUTABILITY);
                                     var tempBeforeCalc = AddExpression((MemberAccessExpression)lhsEffective, false);
-                                    var tempAfterCalc = AllocTempSymbol(ResolveBinaryOperationType(op, [tempBeforeCalc.TypeInfo, rightVar.TypeInfo], item.SourceLocation), item.SourceLocation);
-                                    AddInstruction(new BinaryOperationInstruction(item.SourceLocation, op, tempBeforeCalc, rightVar, tempAfterCalc));
+                                    var rhsOperand = CompoundAssignOperand(item.AssignmentStatement!.RightHandSide!,
+                                        rightVar, tempBeforeCalc.TypeInfo, item.SourceLocation);
+                                    var tempAfterCalc = AllocTempSymbol(ResolveBinaryOperationType(op, [tempBeforeCalc.TypeInfo, rhsOperand.TypeInfo], item.SourceLocation), item.SourceLocation);
+                                    AddInstruction(new BinaryOperationInstruction(item.SourceLocation, op, tempBeforeCalc, rhsOperand, tempAfterCalc));
+                                    // A compound assignment is still an assignment: it
+                                    // goes through the same mutability check as a plain
+                                    // one (`h.leaf.v += 1` writes an Auto field read
+                                    // through an immutable base and must be rejected).
+                                    // `to` is the last member of the chain — its
+                                    // IsMutable was computed against the base view above.
+                                    var isInitial = this.Name == "new" && target.Name == "this";
+                                    tempAfterCalc = CheckAssignmentMutability(member!, tempAfterCalc, isInitial, item.SourceLocation);
                                     if (target.TypeInfo.IsEnumType)
                                         AddInstruction(new WriteEnumInstruction(item.SourceLocation, tempAfterCalc, target));
                                     else
@@ -545,15 +594,34 @@ namespace BabyPenguin.SemanticInterface
                     {
                         var forStatement = item.ForStatement!;
                         var decl = forStatement.Declaration!;
-                        var iterableSymbol = AddExpression(forStatement.Expression!, false);
+                        // The loop variable enters scope only AFTER its iterator
+                        // expression is evaluated: `for (let m in m)` iterates the
+                        // OUTER `m` (EmperorPenguin binds it that way). The symbol
+                        // itself was registered in pass 03 at the declaration's own
+                        // (earlier) position, so hide it while compiling the `in`
+                        // expression through the same exclusion window used for a
+                        // `let` initializer. The expression is bound twice (once
+                        // directly, once inside the synthesized `<expr>.iter()`
+                        // call below), so every binding of it runs in the window.
+                        var ownLoopVar = FindForLoopVariableSymbol(forStatement.Declaration!);
+                        ISymbol CompileIterableExpression(ISyntaxExpression iterableExpression)
+                        {
+                            if (ownLoopVar == null) return AddExpression(iterableExpression, false);
+                            CodeContainerData.InitializingVariables.Push(ownLoopVar.WithoutMutability());
+                            try { return AddExpression(iterableExpression, false); }
+                            finally { CodeContainerData.InitializingVariables.Pop(); }
+                        }
+                        var iterableSymbol = CompileIterableExpression(forStatement.Expression!);
                         var iterableSymbolType = iterableSymbol.TypeInfo;
 
                         // The `in` expression must be either an IIterator<T> (used as-is) or an
-                        // iterable implementing IIterable<T> (desugared to iter()/iter_mut()). The
-                        // iteration method is chosen from the loop variable's mutability:
-                        //   let x           -> iter()      (read-only path)
-                        //   let x : mut T   -> iter_mut()  (mutable path)
-                        //   let mut x       -> iter_mut()
+                        // iterable implementing IIterable<T> (desugared to iter()). A for loop
+                        // ALWAYS desugars to iter() — the read-only iterator path; a mutable
+                        // iterator must be requested explicitly by the user
+                        // (`for (let x : mut T in c.iter_mut())`). The loop variable's
+                        // mutability no longer selects the iteration method (F3-B / R2); it
+                        // only makes the binding reassignable and, over reference-type
+                        // elements, requires a mutable element view (R3).
                         bool loopVarMutable = decl.SuggestMutableTypeInfer
                             || (decl.TypeSpecifier?.IsMutable ?? Mutability.Unspecified) == Mutability.Mutable;
 
@@ -585,10 +653,10 @@ namespace BabyPenguin.SemanticInterface
                         }
                         else
                         {
-                            // Not an iterator: must be iterable. Synthesize `<expr>.iter()` /
-                            // `<expr>.iter_mut()` and evaluate it through the normal member-call
-                            // path so the concrete method (incl. interface dispatch) is resolved.
-                            var methodName = loopVarMutable ? "iter_mut" : "iter";
+                            // Not an iterator: must be iterable. Synthesize `<expr>.iter()` and
+                            // evaluate it through the normal member-call path so the concrete
+                            // method (incl. interface dispatch) is resolved.
+                            var methodName = "iter";
                             var memberAccess = new ReadMemberAccessExpression
                             {
                                 BaseExpression = forStatement.Expression!,
@@ -596,7 +664,7 @@ namespace BabyPenguin.SemanticInterface
                                 SourceLocation = forStatement.SourceLocation,
                             };
                             var iterCall = new FunctionCallExpression { Callee = memberAccess };
-                            var iterSym = AddExpression(iterCall, false);
+                            var iterSym = CompileIterableExpression(iterCall);
                             var iterType = iterSym.TypeInfo;
                             if (!iterType.WithMutability(Mutability.Auto).FullName().StartsWith("__builtin.IIterator<") ||
                                 iterType.GenericArguments.FirstOrDefault() is not IType yieldedElem)
@@ -606,12 +674,31 @@ namespace BabyPenguin.SemanticInterface
                             elementType = yieldedElem;
                         }
 
+                        // R3: a mutable loop variable needs either a MUTABLE element view
+                        // (`List<mut T>`, an iterator yielding `mut T`) or a VALUE-type
+                        // element (the loop variable is then a mutable COPY). Over an
+                        // immutable REFERENCE-type element it is a compile error: the body
+                        // would hold a writable view of an object the container exposes
+                        // read-only, so writing through the loop variable would mutate the
+                        // container's element. The explicit `!mut` view never counts.
+                        if (loopVarMutable && elementType.IsMutable != Mutability.Mutable
+                            && !IsValueTypeElement(elementType))
+                            throw new BabyPenguinException(
+                                $"Mutable loop variable '{decl.Name}' over an immutable reference-type element {elementType.FullName()}: a mutable loop variable requires a mutable element type (use a container of `mut T`) or an explicit `.iter_mut()`",
+                                decl.SourceLocation, code: ErrorCode.E_TYPE_MISMATCH);
+
                         // Loop variable symbol.
                         ISymbol iterItemSymbol;
                         if (decl.TypeSpecifier == null)
                         {
                             // Untyped loop var: infer the type from the iterator's element type.
-                            iterItemSymbol = Model.ResolveShortSymbol(decl.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: decl.ScopeId)
+                            // Resolve the DECLARATION's own symbol by identity: a name lookup
+                            // cannot tell two same-named loop variables apart (the second is
+                            // stored under a `_N` Name and the first one wins the scope tie),
+                            // so the first loop's symbol would stay uninferred
+                            // (Tests/LetMutTest/TwoSameNamedUntypedLoopVars.md).
+                            iterItemSymbol = FindForLoopVariableSymbol(forStatement.Declaration!)
+                                ?? Model.ResolveShortSymbol(decl.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: decl.ScopeId, referenceLocation: decl.SourceLocation)
                                 ?? throw new BabyPenguinException($"Cant resolve symbol '{decl.Name}'", decl.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
                             if (iterItemSymbol.WithoutMutability() is VariableSymbol loopVar)
                             {
@@ -688,6 +775,11 @@ namespace BabyPenguin.SemanticInterface
                         if (returnStatement.ReturnExpression != null)
                         {
                             var returnVar = AddExpression(returnStatement.ReturnExpression, false);
+                            // The return value is stored into the declared return
+                            // type's slot (F7): an immutable reference value may not
+                            // be returned from a `-> mut T` function.
+                            CheckReturnMutability(returnVar, returnStatement.ReturnExpression,
+                                returnStatement.ReturnExpression.SourceLocation);
                             if (returnVar.TypeInfo != ReturnTypeInfo)
                             {
                                 if (returnVar.TypeInfo.IsVoidType && (this as IFunction)?.IsGenerator == true)
@@ -697,7 +789,8 @@ namespace BabyPenguin.SemanticInterface
                                 else
                                 {
                                     var temp = AllocTempSymbol(ReturnTypeInfo, returnStatement.SourceLocation);
-                                    AddAssignmentExpression(new(returnVar), temp, false, null, returnStatement.SourceLocation);
+                                    AddAssignmentExpression(new(returnVar), temp, false, null, returnStatement.SourceLocation,
+                                        returnStatement.ReturnExpression);
                                     returnVar = temp;
                                     AddInstruction(new ReturnInstruction(item.SourceLocation, returnVar, returnStatus ?? ReturnStatus.YieldFinished));
                                 }
@@ -795,7 +888,7 @@ namespace BabyPenguin.SemanticInterface
 
                         // Registered by pass 03; the fallback covers containers that
                         // skipped elaboration (defensive — same registration as there).
-                        var catchVar = Model.ResolveShortSymbol(catchDecl.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tryStatement.CatchScopeId)
+                        var catchVar = Model.ResolveShortSymbol(catchDecl.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tryStatement.CatchScopeId, referenceLocation: catchDecl.SourceLocation)
                             ?? AddVariableSymbol(catchDecl.Name, true, new Or<string, IType>("__builtin.RuntimeError"), catchDecl.SourceLocation, null, false, catchDecl, declaringScopeId: tryStatement.CatchScopeId);
 
                         var startIndex = Instructions.Count;
@@ -877,7 +970,7 @@ namespace BabyPenguin.SemanticInterface
                             if (conn.Sink is MemberAccessExpression recMa
                                 && recMa.BaseExpression!.GetEffectiveExpression() is PrimaryExpression { PrimaryExpressionType: PrimaryExpression.Type.Identifier } recBase)
                             {
-                                keyOwner = Model.ResolveShortSymbol(recBase.Identifier!.Name, s => !s.IsFunction, scope: this) ?? ownerSym;
+                                keyOwner = Model.ResolveShortSymbol(recBase.Identifier!.Name, s => !s.IsFunction, scope: this, referenceLocation: recBase.SourceLocation) ?? ownerSym;
                             }
                             else
                             {
@@ -1050,7 +1143,7 @@ namespace BabyPenguin.SemanticInterface
             miSym = null!;
             if (sink.GetEffectiveExpression() is not PrimaryExpression { PrimaryExpressionType: PrimaryExpression.Type.Identifier } pe)
                 return false;
-            var sym = Model.ResolveShortSymbol(pe.Identifier!.Name, s => !s.IsClassMember, scope: this, expressionScopeId: pe.ScopeId);
+            var sym = Model.ResolveShortSymbol(pe.Identifier!.Name, s => !s.IsClassMember, scope: this, expressionScopeId: pe.ScopeId, referenceLocation: pe.SourceLocation);
             if (sym == null) return false;
             if (sym.TypeInfo.TypeNode?.GenericType?.FullName() != "__builtin.MultiInput<?>")
                 return false;
@@ -1198,7 +1291,7 @@ namespace BabyPenguin.SemanticInterface
             var eff = source.GetEffectiveExpression();
             if (eff is PrimaryExpression { PrimaryExpressionType: PrimaryExpression.Type.Identifier } pe)
             {
-                varSym = Model.ResolveShortSymbol(pe.Identifier!.Name, s => !s.IsClassMember, scope: this);
+                varSym = Model.ResolveShortSymbol(pe.Identifier!.Name, s => !s.IsClassMember, scope: this, referenceLocation: pe.SourceLocation);
             }
             else if (eff is MemberAccessExpression ma
                 && ma.BaseExpression is PrimaryExpression { PrimaryExpressionType: PrimaryExpression.Type.Identifier } bpe
@@ -1619,7 +1712,7 @@ namespace BabyPenguin.SemanticInterface
             // The variable was registered during ResolveExpressionType (or pass 03
             // for the cast form) so the enclosing `&&` chain's later operands can
             // resolve it; reuse it here.
-            var aVar = Model.ResolveShortSymbol(tb.VariableName!.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tb.ScopeId)
+            var aVar = Model.ResolveShortSymbol(tb.VariableName!.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tb.ScopeId, referenceLocation: tb.SourceLocation)
                 ?? AddVariableSymbol(tb.VariableName!.Name, true, new Or<string, IType>(TryBindBindType(tb)), loc, null, false, null, Mutability.Unspecified, tb.ScopeId);
             EmitTryBind(tb, aVar, out var chkVar);
             if (to != null)
@@ -1814,7 +1907,7 @@ namespace BabyPenguin.SemanticInterface
                     // later operands in the same `&&` chain (e.g. `x > 10`) can
                     // resolve it — ResolveExpressionType runs before codegen of
                     // the operands. AddGeneralTryBind reuses this registration.
-                    if (Model.ResolveShortSymbol(tb.VariableName!.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tb.ScopeId) == null)
+                    if (Model.ResolveShortSymbol(tb.VariableName!.Name, scope: this, requireSymbolTypeInferred: false, expressionScopeId: tb.ScopeId, referenceLocation: tb.SourceLocation) == null)
                         AddVariableSymbol(tb.VariableName!.Name, true, new Or<string, IType>(TryBindBindType(tb)), tb.SourceLocation, null, false, null, Mutability.Unspecified, tb.ScopeId);
                     return Model.BasicTypeNodes.Bool.ToType(Mutability.Immutable);
                 case MatchExpression m:
@@ -1918,6 +2011,15 @@ namespace BabyPenguin.SemanticInterface
                         if (TryGetArrayCallReturnType(exp) is IType arrayRet)
                             return arrayRet;
                         var funcType = ResolveExpressionType(exp.Callee!);
+                        // A non-function callee is a user type error, not a
+                        // compiler crash: `fun` types carry the return type as
+                        // their first generic argument, so anything else has no
+                        // `.First()` to read (see
+                        // Tests/BasicTest/CallNonFunctionLocalCrash.md).
+                        if (!funcType.IsFunctionType || funcType.GenericArguments.Count == 0)
+                            throw new BabyPenguinException(
+                                $"Called something not a function: '{exp.Callee!.BuildText()}' has type '{funcType}'",
+                                exp.Callee.SourceLocation, code: ErrorCode.E_CALL_NOT_FUNCTION);
                         return funcType.GenericArguments.First();
                     }
                 case MemberAccessExpression exp:
@@ -1929,9 +2031,9 @@ namespace BabyPenguin.SemanticInterface
                         if (exp.Member?.Name is "at" or "set" or "size" or "iter" or "iter_mut")
                         {
                             var arrayBaseType = TryResolveExpressionTypeQuiet(exp.BaseExpression!);
-                            if (ArrayElementOf(arrayBaseType) is { } arrayElemInfo)
+                            if (ArrayElementOf(arrayBaseType) is ArrayTypeNode arrayElem)
                             {
-                                var arrayMethodSym = ResolveArrayBuiltinMethod(arrayElemInfo.elemNode, exp.Member.Name, exp.SourceLocation, exp);
+                                var arrayMethodSym = ResolveArrayBuiltinMethod(arrayElem.ElementText, exp.Member.Name, exp.SourceLocation, exp);
                                 return arrayMethodSym.TypeInfo;
                             }
                         }
@@ -2012,6 +2114,22 @@ namespace BabyPenguin.SemanticInterface
                             if (ownerType != null && !symbol.IsFunction
                                 && PortRegistry.Find(ownerType.WithMutability(Mutability.Auto).FullName(), symbol.Name) is PortMeta portMeta)
                                 return portMeta.PayloadType.WithMutability(Mutability.Auto);
+
+                            // A member read follows its base view: MutableSymbolProxy already
+                            // computed the member's mutability from the base's view, but its
+                            // TypeInfo is still the member's declared type. An Auto member read
+                            // through a MUTABLE base (a class field, an enum payload with no
+                            // mutability marker) is lifted to a mutable view here, so the next
+                            // link of a derived chain (h.mid.leaf.inc(), e.some.inc()) sees the
+                            // right receiver.
+                            // Lifting only: the immutable side keeps returning the declared type
+                            // as is (Auto is not folded to !mut — several places compare types by
+                            // FullName()). A field sitting in a generic-argument position
+                            // (Box<!mut X>.value) has its view type written out and does not follow.
+                            if (symbol is MutableSymbolProxy { IsMutable: Mutability.Mutable } view
+                                && view.Symbol.IsMutable == Mutability.Auto
+                                && view.TypeInfo.IsMutable == Mutability.Auto)
+                                return view.TypeInfo.WithMutability(Mutability.Mutable);
                             return symbol.TypeInfo;
                         }
                     }
@@ -2020,7 +2138,7 @@ namespace BabyPenguin.SemanticInterface
                     {
                         case PrimaryExpression.Type.Identifier:
                             var symbol = Model.ResolveShortSymbol(exp.Identifier!.Name,
-                                s => !s.IsClassMember, scope: this, requireSymbolTypeInferred: false, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes);
+                                s => !s.IsClassMember, scope: this, requireSymbolTypeInferred: false, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes, referenceLocation: exp.SourceLocation);
                             if (symbol != null)
                             {
                                 if (symbol.TypeInferStatus != TypeInferStatus.ExplicitTyped)
@@ -2273,7 +2391,12 @@ namespace BabyPenguin.SemanticInterface
             if (funcReturnType.TypeNode?.GenericType?.FullName() == "__builtin.IGenerator<?>" && funcReturnType.GenericArguments.FirstOrDefault() is IType argType)
                 futureType = argType;
 
-            return Model.ResolveType($"__builtin.IFuture<{futureType!.FullName()}>")!;
+            // A spawn expression CREATES a fresh future owned by the caller, so
+            // the expression's view is mutable (EmperorPenguin types `async f()`
+            // the same way). Without this, `let f : mut IFuture<T> = async f();`
+            // — the natural spelling — would be an immutable value in a mutable
+            // slot and the store rule would reject it.
+            return Model.ResolveType($"__builtin.IFuture<{futureType!.FullName()}>")!.WithMutability(Mutability.Mutable);
         }
 
 
@@ -2288,7 +2411,7 @@ namespace BabyPenguin.SemanticInterface
             if (exp.BaseExpression is PrimaryExpression primaryExp && primaryExp.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
             {
                 var symbol = Model.ResolveShortSymbol(primaryExp.Identifier!.Name,
-                    s => !s.IsClassMember, scope: this, expressionScopeId: exp.ScopeId);
+                    s => !s.IsClassMember, scope: this, expressionScopeId: exp.ScopeId, referenceLocation: primaryExp.SourceLocation);
                 if (symbol != null)
                     return false;
             }
@@ -2518,62 +2641,339 @@ namespace BabyPenguin.SemanticInterface
             }
         }
 
-        public void AddAssignmentExpression(Or<ISyntaxExpression, ISymbol> from, ISymbol to, bool isInitial, ISymbol? memberOwner = null, SourceLocation? sourceLocation = null)
+        public void AddAssignmentExpression(Or<ISyntaxExpression, ISymbol> from, ISymbol to, bool isInitial, ISymbol? memberOwner = null, SourceLocation? sourceLocation = null, ISyntaxExpression? fromSyntax = null)
         {
+            var loc = sourceLocation ?? SourceLocation.Empty();
+            // The syntax of the stored value when the value was already bound to
+            // a symbol by the caller (the assignment-statement path binds its
+            // RHS up front): needed to recognise a literal or a computed integer
+            // expression, which the symbol alone cannot tell.
+            var sourceSyntax = from.IsLeft ? from.Left : fromSyntax;
+
+            void WriteValue(ISymbol value)
+            {
+                if (memberOwner != null)
+                {
+                    if (memberOwner.TypeInfo.IsEnumType)
+                        AddInstruction(new WriteEnumInstruction(loc, value, memberOwner));
+                    else
+                        AddInstruction(new WriteMemberInstruction(loc, to, value, memberOwner));
+                }
+                else
+                {
+                    AddInstruction(new AssignmentInstruction(loc, value, to));
+                }
+            }
+
+            // An integer literal stored into an integer slot takes the slot's
+            // type by VALUE (F2i: the unannotated literal default is i32). The
+            // literal is emitted straight into the destination in the
+            // destination's type — no temp + cast — which is what keeps
+            // `return 5;` in an `i8` function and `x = 5;` where x is a
+            // narrow/unsigned variable legal. A FIELD write still needs the value
+            // in a register (WRMBR), so it goes through a temp of the slot type.
+            if (sourceSyntax != null && LiteralFitsTarget(sourceSyntax, to.TypeInfo))
+            {
+                if (memberOwner == null && from.IsLeft)
+                {
+                    AddExpression(sourceSyntax, false, to);
+                    CheckAssignmentMutability(to, to, isInitial, sourceLocation);
+                    return;
+                }
+                var litTemp = AllocTempSymbol(to.TypeInfo, loc);
+                AddExpression(sourceSyntax, false, litTemp);
+                WriteValue(CheckAssignmentMutability(to, litTemp, isInitial, sourceLocation));
+                return;
+            }
+
             var fromSymbol = from.IsLeft ? AddExpression(from.Left!, false) : from.Right!;
             if (fromSymbol.TypeNode?.FullName() != to.TypeNode?.FullName())
             {
                 if (fromSymbol.TypeInfo.CanImplicitlyCastTo(to.TypeInfo))
                 {
-                    var temp = AllocTempSymbol(to.TypeInfo, sourceLocation ?? SourceLocation.Empty());
-                    AddInstruction(new CastInstruction(sourceLocation ?? SourceLocation.Empty(), fromSymbol, to.TypeInfo, temp));
+                    var temp = AllocTempSymbol(to.TypeInfo, loc);
+                    AddInstruction(new CastInstruction(loc, fromSymbol, to.TypeInfo, temp));
+                    fromSymbol = temp;
+                }
+                else if (IntegerTypeRange(to.TypeNode) is not null && fromSymbol.TypeInfo.IsIntType
+                    && sourceSyntax != null && IsComputedExpr(sourceSyntax))
+                {
+                    // A COMPUTED integer expression narrows by truncation (the
+                    // pre-F2i semantics — see AddExpression); a leaf value or a
+                    // literal stays strictly checked.
+                    var temp = AllocTempSymbol(to.TypeInfo, loc);
+                    AddInstruction(new CastInstruction(loc, fromSymbol, to.TypeInfo, temp));
                     fromSymbol = temp;
                 }
                 else
                     throw new BabyPenguinException($"Cant assign type '{fromSymbol.TypeInfo.FullName()}' to type '{to.TypeInfo.FullName()}'", sourceLocation, code: ErrorCode.E_TYPE_MISMATCH);
             }
 
-            if (!to.IsTemp)
+            WriteValue(CheckAssignmentMutability(to, fromSymbol, isInitial, sourceLocation, sourceSyntax));
+        }
+
+        /// <summary>
+        /// The mutability check performed before a value is written into its target —
+        /// shared by the plain assignment (AddAssignmentExpression) and by a compound
+        /// assignment on a member (`a.b += v`):
+        ///  <list type="bullet">
+        /// <item>target immutable and not an initialization => E_MUTABILITY (a temp
+        /// target is never checked);</item>
+        /// <item>target mutable, source immutable => DEEP value types pass (a copy
+        /// cannot reach a shared object; a deep value CLASS is still copied through
+        /// its ICopy implementation); anything else => E_MUTABILITY.</item>
+        /// </list>
+        /// The source's mutability is judged on its TYPE VIEW (an explicitly immutable
+        /// type is rejected, an Auto one is not) — see <see cref="SourceViewMutability"/>
+        /// for the one place the syntax refines it (a member read follows its base).
+        /// Returns the symbol that is actually written into the target (the copied temp
+        /// when the ICopy path was taken).
+        /// </summary>
+        private ISymbol CheckAssignmentMutability(ISymbol to, ISymbol fromSymbol, bool isInitial, SourceLocation? sourceLocation,
+            ISyntaxExpression? fromSyntax = null)
+        {
+            if (to.IsTemp)
+                return fromSymbol;
+
+            if (to.IsMutable == Mutability.Immutable)
             {
-                if (to.IsMutable == Mutability.Immutable)
+                if (!isInitial)
+                    throw new BabyPenguinException($"Cant assign to immutable symbol '{to.FullName()}'", sourceLocation, code: ErrorCode.E_MUTABILITY);
+            }
+            else if (SourceViewMutability(fromSyntax, fromSymbol.TypeInfo) == Mutability.Immutable)
+            {
+                // to is mutable, from is an explicitly immutable view
+                if (TypeStructure.IsDeepValueType(fromSymbol.TypeInfo))
                 {
-                    if (!isInitial)
-                        throw new BabyPenguinException($"Cant assign to immutable symbol '{to.FullName()}'", sourceLocation, code: ErrorCode.E_MUTABILITY);
+                    // A deep value type is a COPY: primitives are stored directly, a
+                    // deep value class is copied through its ICopy implementation (the
+                    // only path that ever carries a mutable view of a copy). An enum /
+                    // value class whose contents are all value types has nothing to
+                    // share, so a plain assignment is already the copy.
+                    if (!fromSymbol.TypeInfo.IsSimpleValueType
+                        && fromSymbol.TypeInfo.TypeNode is IVTableContainer deepVc
+                        && deepVc.ImplementedInterfaces.FirstOrDefault(i => i.FullName() == $"__builtin.ICopy<{to.TypeInfo.WithMutability(Mutability.Immutable).FullName()}>") is IInterfaceNode deepICopy)
+                    {
+                        fromSymbol = EmitCopyThroughICopy(deepICopy, fromSymbol, to, sourceLocation);
+                    }
                 }
-                else if (fromSymbol.IsMutable == Mutability.Immutable)
+                else
                 {
-                    // to is mutable, from is immutable
-                    if (fromSymbol.TypeInfo.IsSimpleValueType)
-                    {
-                        // OK
-                    }
-                    else if (fromSymbol.TypeInfo.TypeNode is IVTableContainer vc &&
-                            vc.ImplementedInterfaces.FirstOrDefault(i => i.FullName() == $"__builtin.ICopy<{to.TypeInfo.WithMutability(Mutability.Immutable).FullName()}>") is IInterfaceNode ICopy)
-                    {
-                        var temp = AllocTempSymbol(to.TypeInfo, sourceLocation ?? SourceLocation.Empty());
-                        var copyFunc = Model.ResolveSymbol(ICopy.FullName() + ".copy", s => s.IsFunction) ??
-                            throw new BabyPenguinException($"Cant resolve function '{ICopy.FullName()}.copy'", sourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
-                        AddInstruction(new FunctionCallInstruction(sourceLocation ?? SourceLocation.Empty(), copyFunc, [fromSymbol], temp));
-                        fromSymbol = temp;
-                    }
-                    else
-                    {
-                        throw new BabyPenguinException($"Cant assign immutable symbol '{fromSymbol.FullName()}' to mutable symbol '{to.FullName()}'", sourceLocation, code: ErrorCode.E_MUTABILITY);
-                    }
+                    throw new BabyPenguinException(
+                        $"Cannot store an immutable value '{fromSymbol.FullName()}' of type '{fromSymbol.TypeInfo}' into the mutable slot '{to.FullName()}' of type '{to.TypeInfo}': the slot would hold a writable view of a shared object the source exposes read-only; declare the source as a 'mut' binding, let the producer return a 'mut' view, or declare the shared object's field/payload `mut`",
+                        sourceLocation, code: ErrorCode.E_MUTABILITY);
                 }
             }
 
-            if (memberOwner != null)
+            return fromSymbol;
+        }
+
+        /// <summary>
+        /// Emit the ICopy.copy call that turns a DEEP value-class source into an
+        /// independent value for a mutable slot (the pre-existing copy path).
+        /// </summary>
+        private ISymbol EmitCopyThroughICopy(IInterfaceNode copyInterface, ISymbol fromSymbol, ISymbol to, SourceLocation? sourceLocation)
+        {
+            var temp = AllocTempSymbol(to.TypeInfo, sourceLocation ?? SourceLocation.Empty());
+            var copyFunc = Model.ResolveSymbol(copyInterface.FullName() + ".copy", s => s.IsFunction) ??
+                throw new BabyPenguinException($"Cant resolve function '{copyInterface.FullName()}.copy'", sourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
+            AddInstruction(new FunctionCallInstruction(sourceLocation ?? SourceLocation.Empty(), copyFunc, [fromSymbol], temp));
+            return temp;
+        }
+
+        /// <summary>
+        /// The mutability of the VALUE a store reads (the F7 store rule's "source
+        /// view"). The TYPE is authoritative when it carries an explicit flavor: an
+        /// immutable call result / declared return type is rejected, a `new` /
+        /// `cast&lt;mut T&gt;` producer is accepted. An Auto (unannotated) type carries no
+        /// declared view and is never rejected — with ONE refinement: a MEMBER read
+        /// whose own type is Auto follows its BASE's view, so an Auto field read
+        /// through an immutable base is an immutable view (EmperorPenguin computes
+        /// the same view on the bound member-access type in bind_member_access).
+        /// Without this the declared Auto type would hide the read-only view.
+        /// </summary>
+        private Mutability SourceViewMutability(ISyntaxExpression? valueSyntax, IType valueType)
+        {
+            if (valueType.IsMutable != Mutability.Auto)
+                return valueType.IsMutable;
+            var effective = valueSyntax is Expression e ? e.GetEffectiveExpression() : valueSyntax;
+            if (effective is not MemberAccessExpression ma)
+                return Mutability.Auto;
+            try
             {
-                if (memberOwner.TypeInfo.IsEnumType)
-                    AddInstruction(new WriteEnumInstruction(sourceLocation ?? SourceLocation.Empty(), fromSymbol, memberOwner));
-                else
-                    AddInstruction(new WriteMemberInstruction(sourceLocation ?? SourceLocation.Empty(), to, fromSymbol, memberOwner));
+                ResolveMemberAccessExpressionSymbol(ma, out var ownerType, out var member);
+                if (ownerType == null)
+                    return Mutability.Auto; // static access: the declared view stands
+                // ResolveSymbol derives the member's proxy view from the base's
+                // mutability prefix (a MutableSymbolProxy wraps every Auto member
+                // read); a declared mut/!mut member keeps its own view.
+                if (member is MutableSymbolProxy proxy)
+                    return proxy.IsMutable;
+                return member.IsMutable;
             }
-            else
+            catch (BabyPenguinException)
             {
-                AddInstruction(new AssignmentInstruction(sourceLocation ?? SourceLocation.Empty(), fromSymbol, to));
+                // Resolution already succeeded when the expression was bound; keep
+                // the type view rather than turning a diagnostic into a crash.
+                return Mutability.Auto;
             }
+        }
+
+        /// <summary>
+        /// The store-site mutability rule (F7), used by every place that binds a
+        /// value into a TYPED slot (let init, field init, match bindings, break
+        /// values): storing an explicitly immutable reference view into a `mut T`
+        /// slot would hand out a writable view of an object the source exposes
+        /// read-only. Deep value types are copies and stay legal; a non-`mut` slot
+        /// imposes nothing; an Auto value view is never rejected.
+        /// </summary>
+        private void CheckStoreMutability(IType slotType, ISyntaxExpression? valueSyntax, IType valueType,
+            SourceLocation? sourceLocation, string slotDescription)
+        {
+            if (slotType.IsMutable != Mutability.Mutable)
+                return;
+            if (SourceViewMutability(valueSyntax, valueType) != Mutability.Immutable)
+                return;
+            if (TypeStructure.IsDeepValueType(valueType))
+                return;
+            throw new BabyPenguinException(
+                $"Cannot store an immutable value of type '{valueType}' into the mutable {slotDescription} of type '{slotType}': the slot would hold a writable view of a shared object the source exposes read-only; declare the source as a 'mut' binding, let the producer return a 'mut' view, or declare the shared object's field/payload `mut`",
+                sourceLocation, code: ErrorCode.E_MUTABILITY);
+        }
+
+        /// <summary>
+        /// The RETURN-value store (F7): the declared return type is the slot. An
+        /// immutable reference value returned from a `-> mut T` function would let
+        /// the caller mutate an object the callee handed out read-only.
+        /// </summary>
+        private void CheckReturnMutability(ISymbol value, ISyntaxExpression? valueSyntax, SourceLocation? sourceLocation)
+        {
+            if (ReturnTypeInfo.IsMutable != Mutability.Mutable)
+                return;
+            if (SourceViewMutability(valueSyntax, value.TypeInfo) != Mutability.Immutable)
+                return;
+            if (TypeStructure.IsDeepValueType(value.TypeInfo))
+                return;
+            throw new BabyPenguinException(
+                $"Cannot return an immutable value of type '{value.TypeInfo}' from '{FullName()}' (declared return type '{ReturnTypeInfo}'): the caller would get a writable view of an object exposed read-only here; return a 'mut' binding or declare the producer's return type 'mut'",
+                sourceLocation, code: ErrorCode.E_MUTABILITY);
+        }
+
+        /// <summary>The inclusive value range of an integer type, or null for a non-integer type.</summary>
+        private static (decimal min, decimal max)? IntegerTypeRange(ITypeNode? node)
+        {
+            return node?.Type switch
+            {
+                TypeEnum.I8 => ((decimal)sbyte.MinValue, (decimal)sbyte.MaxValue),
+                TypeEnum.I16 => ((decimal)short.MinValue, (decimal)short.MaxValue),
+                TypeEnum.I32 => ((decimal)int.MinValue, (decimal)int.MaxValue),
+                TypeEnum.I64 => ((decimal)long.MinValue, (decimal)long.MaxValue),
+                TypeEnum.U8 => (0m, (decimal)byte.MaxValue),
+                TypeEnum.U16 => (0m, (decimal)ushort.MaxValue),
+                TypeEnum.U32 => (0m, (decimal)uint.MaxValue),
+                TypeEnum.U64 => (0m, (decimal)ulong.MaxValue),
+                _ => null
+            };
+        }
+
+        /// <summary>
+        /// The value of a plain decimal integer literal, or null when the text is
+        /// not an integer (a char literal, a float, a string, a 21+-digit value).
+        /// A negated literal is a unary expression over a positive literal, so
+        /// the sign is only ever carried by the text of an already-signed value.
+        /// </summary>
+        private static decimal? IntegerLiteralValue(string literalText)
+        {
+            var text = literalText.StartsWith('-') ? literalText[1..] : literalText;
+            if (text.Length == 0 || !text.All(char.IsAsciiDigit)) return null;
+            if (!ulong.TryParse(text, out var magnitude)) return null;
+            return literalText.StartsWith('-') ? -(decimal)magnitude : (decimal)magnitude;
+        }
+
+        /// <summary>
+        /// The integer VALUE of a literal expression, including one negated by a
+        /// unary minus (`-1` binds as a unary minus over the literal `1`, and the
+        /// rule judges a negated literal by its signed value). Null for anything
+        /// that is not an integer literal (a char / float / string literal, a
+        /// variable, a computed expression).
+        /// </summary>
+        private static decimal? LiteralIntegerValue(ISyntaxExpression expression)
+        {
+            if (expression is PrimaryExpression pe && pe.PrimaryExpressionType == PrimaryExpression.Type.Constant)
+                return IntegerLiteralValue(pe.Literal!);
+            if (expression is UnaryExpression ue && ue.HasUnaryOperator
+                && ue.UnaryOperator == UnaryOperatorEnum.Minus
+                && ue.SubExpression is PrimaryExpression inner
+                && inner.PrimaryExpressionType == PrimaryExpression.Type.Constant
+                && IntegerLiteralValue(inner.Literal!) is { } magnitude)
+                return -magnitude;
+            return null;
+        }
+
+        /// <summary>True when `expression` is an integer literal (optionally negated)
+        /// whose signed value fits the integer type of `target`.</summary>
+        private static bool LiteralFitsTarget(ISyntaxExpression expression, IType target)
+        {
+            if (IntegerTypeRange(target.TypeNode) is not { } range) return false;
+            if (LiteralIntegerValue(expression) is not { } value) return false;
+            return value >= range.min && value <= range.max;
+        }
+
+        /// <summary>
+        /// True when `e` is a COMPUTED expression (arithmetic / bitwise /
+        /// comparison / logical / unary / cast / if / code block / while /
+        /// match), as opposed to a leaf value (a variable, a field read, a call
+        /// result) or a literal. A computed integer expression handed to a
+        /// narrower integer slot narrows by truncation — the semantics before
+        /// integer literals defaulted to i32, which the type-check rules keep
+        /// (EmperorPenguin's `is_computed_expr` escape hatch does the same).
+        /// </summary>
+        private static bool IsComputedExpr(ISyntaxExpression e) => e switch
+        {
+            AdditiveExpression or MultiplicativeExpression or BitWiseOrExpression
+                or BitwiseXorExpression or BitwiseAndExpression or RelationalExpression
+                or EqualityExpression or LogicalAndExpression or LogicalOrExpression
+                or UnaryExpression or CastExpression or IfExpression or CodeBlockExpression
+                or WhileExpression or MatchExpression => true,
+            Expression exp => IsComputedExpr(exp.SubExpression!),
+            PostfixExpression pe => pe.PostfixExpressionType switch
+            {
+                PostfixExpression.Type.PrimaryExpression => IsComputedExpr(pe.SubPrimaryExpression!),
+                _ => false,
+            },
+            PrimaryExpression pe => pe.PrimaryExpressionType switch
+            {
+                PrimaryExpression.Type.ParenthesizedExpression => IsComputedExpr(pe.ParenthesizedExpression!),
+                PrimaryExpression.Type.CodeBlockExpression => true,
+                PrimaryExpression.Type.IfExpression => true,
+                PrimaryExpression.Type.WhileExpression => true,
+                PrimaryExpression.Type.Cast => true,
+                PrimaryExpression.Type.MatchExpression => true,
+                _ => false,
+            },
+            _ => false,
+        };
+
+        /// <summary>
+        /// An integer literal stored into a typed slot is judged by its VALUE, not
+        /// by the (narrow) type the literal itself was given: `let x : i8 = 200;`
+        /// compiled and stored a truncated value, and so did
+        /// `let x : i64 = 18446744073709551615;`.
+        /// Runs before the literal instruction is emitted, for every storing
+        /// site that binds a literal into a typed slot: let / assignment /
+        /// field write / argument / return all funnel through AddExpression.
+        /// </summary>
+        private void CheckIntegerLiteralFits(string literalText, ISymbol? to, SourceLocation location)
+        {
+            if (to == null) return;
+            var targetNode = to.TypeInfo.TypeNode;
+            if (IntegerTypeRange(targetNode) is not { } range) return;
+            if (IntegerLiteralValue(literalText) is not { } value) return;
+
+            if (value < range.min || value > range.max)
+                throw new BabyPenguinException(
+                    $"Literal '{literalText}' does not fit type '{targetNode!.Name}' (range {range.min}..{range.max})",
+                    location, code: ErrorCode.E_TYPE_MISMATCH);
         }
 
         // ===================== Native array binding layer =====================
@@ -2609,10 +3009,10 @@ namespace BabyPenguin.SemanticInterface
         /// Parse an array-constructor callee, optionally carrying an EXPLICIT
         /// element type in angle brackets: `create_array&lt;S&gt;(len, fill)` →
         /// ("create_array", "S"). Nested element generics keep their brackets
-        /// (`create_array&lt;array&lt;u8&gt;&gt;` → elemText "array&lt;u8&gt;"); a leading `mut `
-        /// on the element is dropped (element mutability is not part of the
-        /// array reference type). Null when the text is not an array
-        /// constructor — the historical bare spellings return a null
+        /// (`create_array&lt;array&lt;u8&gt;&gt;` → elemText "array&lt;u8&gt;"); a leading
+        /// `mut ` on the element is KEPT — it is the element's mutable read
+        /// view (F3-A), resolved by the caller. Null when the text is not an
+        /// array constructor — the historical bare spellings return a null
         /// elemText and keep the target/fill inference path.
         /// </summary>
         private static (string ctorName, string? elemText)? ParseArrayCtorCallee(string text)
@@ -2624,8 +3024,6 @@ namespace BabyPenguin.SemanticInterface
             if (lt >= 0 && bare.EndsWith('>'))
             {
                 elemText = bare[(lt + 1)..^1].Trim();
-                if (elemText.StartsWith("mut "))
-                    elemText = elemText["mut ".Length..].Trim();
                 name = bare[..lt];
             }
             return name is "create_array" or "create_array_with"
@@ -2648,25 +3046,93 @@ namespace BabyPenguin.SemanticInterface
             return text is "__gc_promote" or "__builtin.__gc_promote";
         }
 
-        private static (ITypeNode elemNode, IType elemImmutable)? ArrayElementOf(IType? type)
+        /// <summary>The array type's node when <paramref name="type"/> is an
+        /// array (null otherwise). The node carries the element's own
+        /// mutability: <see cref="ArrayTypeNode.ElementNode"/> is the element
+        /// type node, <see cref="ArrayTypeNode.ElementType"/> its read view
+        /// and <see cref="ArrayTypeNode.ElementText"/> the angle-bracket text.</summary>
+        private static ArrayTypeNode? ArrayElementOf(IType? type)
         {
             if (type != null && type.Type == TypeEnum.Array && type.TypeNode is ArrayTypeNode an)
-                return (an.ElementNode, an.ElementNode.ToType(Mutability.Immutable));
+                return an;
             return null;
         }
 
-        /// <summary>Resolve the specialized `__builtin.__ArrayBuiltin&lt;Elem&gt;` class node.</summary>
-        private IClassNode? ResolveArrayBuiltinClass(ITypeNode elemNode)
+        /// <summary>
+        /// The VALUE/REFERENCE test the for-loop mutability rule (R3) uses:
+        /// may a mutable loop variable be a mutable COPY of this element type?
+        /// Value types: primitives (including string and char; function types
+        /// excluded), enums, and classes classified as value classes
+        /// (IValueType, explicit or auto-classified). Reference types:
+        /// reference classes, interfaces, arrays and function types.
+        /// Mirrors EmperorPenguin's <c>BoundType.is_value_type()</c>.
+        /// </summary>
+        private static bool IsValueTypeElement(IType type)
         {
-            return Model.ResolveTypeNode($"__builtin.__ArrayBuiltin<{elemNode.FullName()}>") as IClassNode;
+            var node = type.TypeNode;
+            if (node == null) return false;
+            if (type.IsFunctionType) return false;
+            if (node is BasicTypeNode) return true;
+            if (node is IEnumNode) return true;
+            if (node is IClassNode cls) return IRTypeClassifier.IsValueClassIncludingAuto(cls);
+            return false;
         }
 
-        private ISymbol ResolveArrayBuiltinMethod(ITypeNode elemNode, string methodName, SourceLocation location, ISyntaxExpression callSite)
+        /// <summary>
+        /// Extract the element type of an iterator TYPE for the `iter_mut()`
+        /// call-site rule (R1): the LAST type argument of the returned iterator
+        /// type (`IIterator&lt;mut T&gt;`). A type that is not an iterator or
+        /// carries no element type is undecidable and returns null (the caller
+        /// skips the check rather than guessing).
+        /// </summary>
+        private static IType? IteratorElementType(IType? type)
         {
-            var opsClass = ResolveArrayBuiltinClass(elemNode)
-                ?? throw new BabyPenguinException($"Cant resolve builtin array operations class '__builtin.__ArrayBuiltin<{elemNode.FullName()}>'", location, code: ErrorCode.E_BUILTIN_MISSING);
+            if (type == null) return null;
+            if (!type.WithMutability(Mutability.Auto).FullName().StartsWith("__builtin.IIterator<"))
+                return null;
+            return type.GenericArguments.LastOrDefault();
+        }
+
+        /// <summary>
+        /// R1 check for a USER-WRITTEN `iter_mut()` member call: callable only
+        /// when the returned iterator's ELEMENT type is mutable
+        /// (`IIterator&lt;mut T&gt;`). The receiver's own mutability plays no
+        /// part (`List&lt;mut T&gt;` allows `iter_mut()` on an immutable list
+        /// binding; `List&lt;T&gt;` never does). A return type that cannot be
+        /// resolved to an iterator element is left unjudged — the check must
+        /// never reject a legitimate container for lack of info.
+        /// </summary>
+        private static void CheckIterMutCall(MemberAccessExpression memberAccess, ISymbol funcVar, SourceLocation location)
+        {
+            if (memberAccess.Member?.Name != "iter_mut")
+                return;
+            var funcType = funcVar.TypeInfo;
+            if (funcType == null || !funcType.IsFunctionType || funcType.GenericArguments.Count == 0)
+                return;
+            var elem = IteratorElementType(funcType.GenericArguments[0]);
+            if (elem == null || elem.IsMutable == Mutability.Mutable)
+                return;
+            throw new BabyPenguinException(
+                $"Cannot call 'iter_mut': the iterator's element type {elem.FullName()} is immutable — iter_mut requires a mutable element type (use a container of `mut T`, e.g. List<mut T>) or iter()",
+                location, code: ErrorCode.E_TYPE_MISMATCH);
+        }
+
+        /// <summary>Resolve the specialized `__builtin.__ArrayBuiltin&lt;Elem&gt;` class node.
+        /// <paramref name="elemText"/> is the element's type text in angle
+        /// brackets — `mut T` for a mutable element view, so read paths
+        /// (`at`/`iter`/`iter_mut`) yield `Option&lt;mut T&gt;` /
+        /// `IIterator&lt;mut T&gt;`.</summary>
+        private IClassNode? ResolveArrayBuiltinClass(string elemText)
+        {
+            return Model.ResolveTypeNode($"__builtin.__ArrayBuiltin<{elemText}>") as IClassNode;
+        }
+
+        private ISymbol ResolveArrayBuiltinMethod(string elemText, string methodName, SourceLocation location, ISyntaxExpression callSite)
+        {
+            var opsClass = ResolveArrayBuiltinClass(elemText)
+                ?? throw new BabyPenguinException($"Cant resolve builtin array operations class '__builtin.__ArrayBuiltin<{elemText}>'", location, code: ErrorCode.E_BUILTIN_MISSING);
             var method = Model.ResolveShortSymbol(methodName, s => s.IsFunction, scope: opsClass)
-                ?? throw new BabyPenguinException($"Cant resolve array method '{methodName}' on __builtin.__ArrayBuiltin<{elemNode.FullName()}>", location, code: ErrorCode.E_RESOLVE_SYMBOL);
+                ?? throw new BabyPenguinException($"Cant resolve array method '{methodName}' on __builtin.__ArrayBuiltin<{elemText}>", location, code: ErrorCode.E_RESOLVE_SYMBOL);
             return method;
         }
 
@@ -2730,21 +3196,31 @@ namespace BabyPenguin.SemanticInterface
             {
                 // --- 2. member call on array receiver ---
                 var baseType = TryResolveExpressionTypeQuiet(ma.BaseExpression!);
-                if (baseType?.Type == TypeEnum.Array && ArrayElementOf(baseType) is { } elemInfo)
+                if (baseType?.Type == TypeEnum.Array && ArrayElementOf(baseType) is ArrayTypeNode elemInfo)
                 {
                     var methodName = ma.Member!.Name;
-                    // set/iter_mut are the WRITE paths of the array magic
-                    // surface: an immutable receiver is a mutability
-                    // violation (the mut-this method rule). at/size/iter
-                    // are read-only and fine on any binding.
-                    if (methodName is "set" or "iter_mut" && baseType.IsMutable == Mutability.Immutable)
+                    // `set` is the STRUCTURAL write path: replacing an element
+                    // needs a mutable ARRAY view (R4/M1 — the container rule).
+                    // `iter_mut` is judged by the ELEMENT view instead (R1):
+                    // it is callable exactly when the elements are mutable
+                    // (`array<mut T>`), independent of the array binding's own
+                    // mutability. at/size/iter are read-only on any binding.
+                    if (methodName is "set" && baseType.IsMutable == Mutability.Immutable)
                         throw new BabyPenguinException(
                             $"Cannot call '{methodName}' on an immutable array binding: writing to a native array requires a mut reference (at/size/iter work on any binding)",
                             loc, code: ErrorCode.E_TYPE_MISMATCH);
-                    var methodSym = ResolveArrayBuiltinMethod(elemInfo.elemNode, methodName, loc, exp);
+                    if (methodName is "iter_mut" && elemInfo.ElementMutability != Mutability.Mutable)
+                        throw new BabyPenguinException(
+                            $"Cannot call 'iter_mut' on 'array<{elemInfo.ElementText}>': iter_mut requires a mutable element type (use a container of `mut T`, e.g. array<mut T>) or iter()",
+                            loc, code: ErrorCode.E_TYPE_MISMATCH);
+                    var methodSym = ResolveArrayBuiltinMethod(elemInfo.ElementText, methodName, loc, exp);
                     var argSyms = new List<ISymbol> { AddExpression(ma.BaseExpression!, false) };
-                    argSyms.AddRange(exp.ArgumentsExpression.Select(a => AddExpression(a, false)));
-                    var converted = convertParamsForSymbol(methodSym, argSyms, loc);
+                    argSyms.AddRange(AddCallArguments(methodSym.TypeInfo, exp.ArgumentsExpression, loc, firstParamOffset: 2));
+                    // Slot 0 is the receiver, not a written argument; every other
+                    // slot is an ordinary argument and obeys the call-boundary
+                    // mutability rule (F7 removed the F3-A value-slot exemption:
+                    // an immutable T may not be stored into an `array<mut T>`).
+                    var converted = convertParamsForSymbol(methodSym, argSyms, loc, receiverCount: 1);
                     var to = targetSymbol ?? AllocTempSymbol(ResolveExpressionType(exp), loc);
                     AddInstruction(new FunctionCallInstruction(loc, methodSym, converted, to));
                     return to;
@@ -2766,17 +3242,153 @@ namespace BabyPenguin.SemanticInterface
             return null;
         }
 
-        private List<ISymbol> convertParamsForSymbol(ISymbol funcSym, List<ISymbol> paramVars, SourceLocation sourceLocation)
+        private List<ISymbol> convertParamsForSymbol(ISymbol funcSym, List<ISymbol> paramVars, SourceLocation sourceLocation, int receiverCount = 0,
+            bool checkArgumentMutability = true)
         {
-            return convertParams(funcSym.TypeInfo, paramVars, sourceLocation);
+            return convertParams(funcSym.TypeInfo, paramVars, sourceLocation, receiverCount, checkArgumentMutability);
+        }
+
+        /// <summary>
+        /// True when `e` is an integer literal, possibly negated by a unary minus
+        /// (char / float / string literals are not: the unannotated i32 default
+        /// only applies to integers).
+        /// </summary>
+        private static bool IsIntegerLiteralExpr(ISyntaxExpression e) =>
+            LiteralIntegerValue(e) != null;
+
+        /// <summary>The declared type of argument `argIndex` in a function type
+        /// (`[return, param0, param1, ...]`), or null when out of range.</summary>
+        private static IType? ParameterTypeAt(IType funcType, int argIndex, int firstParamOffset)
+        {
+            var pi = argIndex + firstParamOffset;
+            return pi >= 0 && pi < funcType.GenericArguments.Count ? funcType.GenericArguments[pi] : null;
+        }
+
+        /// <summary>
+        /// Bind one call argument. An integer literal takes the parameter's
+        /// integer type by VALUE when it fits (F2i): the unannotated literal
+        /// default is i32, which a narrower or unsigned parameter would
+        /// otherwise reject (`create_array(3, 7)`, `f(5)` for `v: u8`). One
+        /// that does not fit keeps its own type, so convertParams reports the
+        /// usual error.
+        /// </summary>
+        private ISymbol BindArgument(ISyntaxExpression e, IType? expectedParamType, SourceLocation location)
+        {
+            if (expectedParamType != null && LiteralFitsTarget(e, expectedParamType))
+            {
+                var slot = AllocTempSymbol(expectedParamType, location);
+                AddExpression(e, false, slot);
+                return slot;
+            }
+            return AddExpression(e, false);
+        }
+
+        /// <summary>
+        /// Bind `value` for storage into a slot of type `slotType`: an integer
+        /// literal that fits the slot takes the slot's integer type (F2i — the
+        /// unannotated default is i32), and a COMPUTED integer expression is
+        /// bound in the slot's type (narrowing by truncation). Everything else is
+        /// bound context-free, leaving the caller's own cast/check in charge.
+        /// </summary>
+        ISymbol BindValueForSlot(ISyntaxExpression value, IType slotType, bool isVariableInitialize, SourceLocation location)
+        {
+            if (slotType.IsIntType && (LiteralFitsTarget(value, slotType) || IsComputedExpr(value)))
+            {
+                // AddExpression writes INTO the slot (a literal directly, a
+                // computed value through its own temp + cast) but returns the
+                // inner temp — the caller wants the slot symbol.
+                var slot = AllocTempSymbol(slotType, location);
+                AddExpression(value, isVariableInitialize, slot);
+                return slot;
+            }
+            return AddExpression(value, isVariableInitialize);
+        }
+
+        /// <summary>
+        /// The right operand of a compound assignment (`x += 1`), converted to
+        /// the target's type: an integer literal takes that type by value (F2i —
+        /// the unannotated default is i32) and anything else is implicitly cast
+        /// (a computed integer truncates). Without the conversion the binary op
+        /// would mix widths (`u64 += i32`) — C# rejects `ulong + int` as
+        /// ambiguous and LLVM would need a mismatched operand.
+        /// </summary>
+        ISymbol CompoundAssignOperand(ISyntaxExpression rhsSyntax, ISymbol preBound, IType targetType, SourceLocation location)
+        {
+            var operand = LiteralFitsTarget(rhsSyntax, targetType)
+                ? BindValueForSlot(rhsSyntax, targetType, false, location)
+                : preBound;
+            if (operand.TypeInfo.FullName() != targetType.FullName())
+            {
+                var cast = AllocTempSymbol(targetType, location);
+                AddAssignmentExpression(new(operand), cast, false, null, location, rhsSyntax);
+                operand = cast;
+            }
+            return operand;
+        }
+
+        /// <summary>Bind every argument of a call whose callee type is already known.</summary>
+        private List<ISymbol> AddCallArguments(IType funcType, IReadOnlyList<ISyntaxExpression> args, SourceLocation location, int firstParamOffset = 1)
+        {
+            var result = new List<ISymbol>(args.Count);
+            for (var i = 0; i < args.Count; i++)
+                result.Add(BindArgument(args[i], ParameterTypeAt(funcType, i, firstParamOffset), location));
+            return result;
+        }
+
+        /// <summary>
+        /// Bind every argument once the callee type is known, reusing the
+        /// symbols already bound for the non-literal arguments (an integer
+        /// literal has no side effects, so deferring it is observationally
+        /// equivalent — and lets it take the parameter's type).
+        /// </summary>
+        private List<ISymbol> AddDeferredCallArguments(IType funcType, IReadOnlyList<ISyntaxExpression> args,
+            List<ISymbol?> preBound, SourceLocation location, int firstParamOffset = 1)
+        {
+            var result = new List<ISymbol>(args.Count);
+            for (var i = 0; i < args.Count; i++)
+                result.Add(preBound[i] ?? BindArgument(args[i], ParameterTypeAt(funcType, i, firstParamOffset), location));
+            return result;
+        }
+
+        /// <summary>
+        /// The argument-level mutability rule at a call boundary (F2d): a
+        /// parameter declared `mut T` must not receive an argument whose type
+        /// is explicitly immutable, unless the argument is a DEEP value type
+        /// (a copy — the callee's writes cannot reach a shared object).
+        /// Dropping mutability is always legal, and a parameter that is not
+        /// `mut` imposes nothing. An unflavored (Auto) argument type is not
+        /// "explicitly immutable" and is never rejected.
+        /// <paramref name="slotKind"/> names the store site in the message;
+        /// an enum variant payload is the same kind of boundary (F2d-b).
+        /// </summary>
+        private static void CheckArgumentMutability(ISymbol arg, IType paramType, SourceLocation sourceLocation,
+            string slotKind = "parameter", string paramName = "", int paramIndex = -1)
+        {
+            if (paramType.IsMutable != Mutability.Mutable)
+                return;
+            if (arg.TypeInfo.IsMutable != Mutability.Immutable)
+                return;
+            if (TypeStructure.IsDeepValueType(arg.TypeInfo))
+                return;
+            throw new BabyPenguinException(
+                $"Cannot pass immutable argument '{arg.FullName()}' of type '{arg.TypeInfo}' to a 'mut' {slotKind} of type '{paramType}': the callee could mutate a shared object; declare the argument as a 'mut' binding first",
+                sourceLocation, code: ErrorCode.E_MUTABILITY);
         }
 
         /// <summary>
         /// Convert call-site argument symbols to the callee's parameter types
         /// (implicit casts insert a CastInstruction). Interface-level so the
         /// array binding layer shares it with the generic call path.
+        /// <paramref name="receiverCount"/> is the number of leading
+        /// positional slots that are a receiver rather than a written
+        /// argument (constructors pass the `new` object as slot 0; array
+        /// builtin methods pass the array): the argument mutability rule
+        /// does not apply to them. <paramref name="checkArgumentMutability"/>
+        /// stays true everywhere — the F3-A array value-slot exemption was
+        /// removed when the store rule was unified (F7).
         /// </summary>
-        private List<ISymbol> convertParams(IType funcType, List<ISymbol> paramVars, SourceLocation sourceLocation)
+        private List<ISymbol> convertParams(IType funcType, List<ISymbol> paramVars, SourceLocation sourceLocation, int receiverCount = 0,
+            bool checkArgumentMutability = true)
         {
             if (!funcType.IsFunctionType)
                 throw new BabyPenguinException($"Function call expects function symbol, but got '{funcType}'", sourceLocation, code: ErrorCode.E_CALL_NOT_FUNCTION);
@@ -2787,6 +3399,8 @@ namespace BabyPenguin.SemanticInterface
             return paramVars.Select((p, i) =>
             {
                 var expectedParamType = funcType.GenericArguments.ElementAt(i + 1);
+                if (i >= receiverCount && checkArgumentMutability)
+                    CheckArgumentMutability(p, expectedParamType, sourceLocation, "parameter", p.Name, i);
                 if (p.TypeNode?.FullName() != expectedParamType.TypeNode?.FullName())
                 {
                     if (p.TypeInfo.CanImplicitlyCastTo(expectedParamType))
@@ -2828,9 +3442,13 @@ namespace BabyPenguin.SemanticInterface
                             throw new BabyPenguinException($"'__builtin.__array_get' expects 2 arguments (array, index), got {args.Count}", loc, code: ErrorCode.E_TYPE_MISMATCH);
                         var elemInfo = ArrayElementOf(args[0].TypeInfo)
                             ?? throw new BabyPenguinException($"First argument of '__builtin.__array_get' must be an array, but got '{args[0].TypeInfo.FullName()}'", loc, code: ErrorCode.E_TYPE_MISMATCH);
-                        var to = targetSymbol != null && targetSymbol.TypeInfo.TypeNode == elemInfo.elemNode
+                        // The result is the element's READ view: a mutable
+                        // view for `array<mut T>` (so a read out of it can be
+                        // passed on to a mutable slot / receive a mut-this
+                        // call), the immutable default otherwise.
+                        var to = targetSymbol != null && targetSymbol.TypeInfo.TypeNode == elemInfo.ElementNode
                             ? targetSymbol
-                            : AllocTempSymbol(elemInfo.elemImmutable, loc);
+                            : AllocTempSymbol(elemInfo.ElementType, loc);
                         AddInstruction(new ArrayGetInstruction(loc, args[0], args[1], to));
                         return to;
                     }
@@ -2881,14 +3499,25 @@ namespace BabyPenguin.SemanticInterface
             // otherwise (nested constructor as an argument) from the fill
             // argument's own type (create_array only — create_array_with's
             // function argument does not pin the element type).
+            // The element's MUTABILITY rides along (F3-A): `create_array<mut T>`
+            // builds a `mut array<mut T>`, and a target annotated
+            // `array<mut T>` passes its element view on.
             ITypeNode? elemNode = null;
+            var elemMutability = Mutability.Auto;
             if (explicitElemText != null)
             {
-                elemNode = Model.ResolveType(explicitElemText, scope: this)?.TypeNode
+                // Resolve through ResolveType so the `mut ` prefix (and a
+                // nested `array<mut T>` spelling) is parsed faithfully.
+                var explicitElem = Model.ResolveType(explicitElemText, scope: this)
                     ?? throw new BabyPenguinException($"Cant resolve explicit element type '{explicitElemText}' of '{ctorName}'", loc, code: ErrorCode.E_RESOLVE_TYPE);
+                elemNode = explicitElem.TypeNode;
+                elemMutability = explicitElem.IsMutable == Mutability.Mutable ? Mutability.Mutable : Mutability.Auto;
             }
-            else if (targetSymbol != null && ArrayElementOf(targetSymbol.TypeInfo) is { } targetElem)
-                elemNode = targetElem.elemNode;
+            else if (targetSymbol != null && ArrayElementOf(targetSymbol.TypeInfo) is ArrayTypeNode targetElem)
+            {
+                elemNode = targetElem.ElementNode;
+                elemMutability = targetElem.ElementMutability;
+            }
             else if (ctorName == "create_array"
                 && TryResolveExpressionTypeQuiet(exp.ArgumentsExpression.Skip(1).FirstOrDefault()) is IType fillType
                 && fillType.TypeNode != null)
@@ -2897,10 +3526,13 @@ namespace BabyPenguin.SemanticInterface
             if (elemNode == null)
                 throw new BabyPenguinException($"'{ctorName}' requires a typed assignment target (e.g. `let a : mut i32[] = {ctorName}(...)`)", loc, code: ErrorCode.E_TYPE_INFERENCE);
 
-            var to = targetSymbol ?? AllocTempSymbol(Model.GetArrayTypeNode(elemNode).ToType(Mutability.Mutable), loc);
+            var elemText = (elemMutability == Mutability.Mutable ? "mut " : "") + elemNode.FullName();
+            var to = targetSymbol ?? AllocTempSymbol(Model.GetArrayTypeNode(elemNode, elemMutability).ToType(Mutability.Mutable), loc);
             var methodName = ctorName == "create_array" ? "create" : "create_with";
-            var methodSym = ResolveArrayBuiltinMethod(elemNode, methodName, loc, exp);
-            var args = exp.ArgumentsExpression.Select(a => AddExpression(a, false)).ToList();
+            var methodSym = ResolveArrayBuiltinMethod(elemText, methodName, loc, exp);
+            var args = AddCallArguments(methodSym.TypeInfo, exp.ArgumentsExpression, loc);
+            // The fill argument is an ordinary argument and obeys the
+            // call-boundary mutability rule (F7 removed the F3-A exemption).
             var converted = convertParamsForSymbol(methodSym, args, loc);
             AddInstruction(new FunctionCallInstruction(loc, methodSym, converted, to));
             return to;
@@ -2923,7 +3555,7 @@ namespace BabyPenguin.SemanticInterface
                     case "get":
                         {
                             var elem = ArrayElementOf(TryResolveExpressionTypeQuiet(exp.ArgumentsExpression.FirstOrDefault()));
-                            return elem?.elemImmutable;
+                            return elem?.ElementType;
                         }
                     case "len":
                         return Model.BasicTypeNodes.U64.ToType(Mutability.Immutable);
@@ -2939,13 +3571,14 @@ namespace BabyPenguin.SemanticInterface
                 var baseType = TryResolveExpressionTypeQuiet(ma.BaseExpression!);
                 var elem = ArrayElementOf(baseType);
                 if (elem == null) return null;
-                var (elemNode, elemImmutable) = elem.Value;
                 return ma.Member.Name switch
                 {
-                    "at" => Model.ResolveType($"__builtin.Option<{elemNode.FullName()}>"),
+                    // The element's READ view follows its mutability: a mutable
+                    // element yields Option<mut T> / IIterator<mut T>.
+                    "at" => Model.ResolveType($"__builtin.Option<{elem.ElementText}>"),
                     "set" => Model.BasicTypeNodes.Void.ToType(Mutability.Immutable),
                     "size" => Model.BasicTypeNodes.U64.ToType(Mutability.Immutable),
-                    "iter" or "iter_mut" => Model.ResolveType($"__builtin.IIterator<{elemNode.FullName()}>")?.WithMutability(Mutability.Mutable),
+                    "iter" or "iter_mut" => Model.ResolveType($"__builtin.IIterator<{elem.ElementText}>")?.WithMutability(Mutability.Mutable),
                     _ => null,
                 };
             }
@@ -2957,9 +3590,11 @@ namespace BabyPenguin.SemanticInterface
             if (exp.Callee is PrimaryExpression peCtor && peCtor.IsSimple
                 && ParseArrayCtorCallee(peCtor.Text) is { } ctor && ctor.elemText != null)
             {
-                var explicitElem = Model.ResolveType(ctor.elemText, scope: this)?.TypeNode;
-                if (explicitElem != null)
-                    return Model.GetArrayTypeNode(explicitElem).ToType(Mutability.Mutable);
+                var explicitElem = Model.ResolveType(ctor.elemText, scope: this);
+                if (explicitElem?.TypeNode != null)
+                    return Model.GetArrayTypeNode(explicitElem.TypeNode,
+                        explicitElem.IsMutable == Mutability.Mutable ? Mutability.Mutable : Mutability.Auto)
+                        .ToType(Mutability.Mutable);
             }
             return null;
         }
@@ -2995,8 +3630,34 @@ namespace BabyPenguin.SemanticInterface
                 if (targetSymbol.TypeInferStatus != TypeInferStatus.ExplicitTyped)
                     throw new NotImplementedException($"Cant infer type of variable '{targetSymbol.FullName()}'");
 
+                // A literal that does not fit the destination's range is judged
+                // here, before the value is stored (the Constant case below only
+                // sees the literal's own type). A negated literal (`-1`) is a
+                // unary minus over a literal and is judged by its signed value.
+                var literalValue = LiteralIntegerValue(expression);
+                if (literalValue != null)
+                    CheckIntegerLiteralFits(literalValue.Value.ToString(CultureInfo.InvariantCulture),
+                        targetSymbol, expression.SourceLocation);
+
                 var rightType = ResolveExpressionType(expression);
-                if (rightType.FullName() == targetSymbol.TypeInfo.FullName())
+                // Store-site mutability (F7): a `let` / field / global initializer
+                // binds the value straight into the declared slot on this path (no
+                // AddAssignmentExpression), so the immut -> mut direction is judged
+                // here against the SLOT's declared type. A temp slot is an internal
+                // coercion register, never a user-visible typed slot.
+                if (!targetSymbol.IsTemp)
+                    CheckStoreMutability(targetSymbol.TypeInfo, expression, rightType, expression.SourceLocation,
+                        $"slot '{targetSymbol.FullName()}'");
+                if (literalValue != null && LiteralFitsTarget(expression, targetSymbol.TypeInfo))
+                {
+                    // An integer literal takes the destination slot's integer
+                    // type by VALUE (F2i): the unannotated default is i32, but a
+                    // narrower or unsigned slot still accepts a literal that
+                    // fits (`let x : u8 = 5`, `let y : i8 = -5`), with the
+                    // constant emitted in the destination type.
+                    to = targetSymbol;
+                }
+                else if (rightType.FullName() == targetSymbol.TypeInfo.FullName())
                 {
                     to = targetSymbol;
                 }
@@ -3008,6 +3669,18 @@ namespace BabyPenguin.SemanticInterface
                 else if (rightType.CanImplicitlyCastTo(targetSymbol.TypeInfo))
                 {
                     to = AllocTempSymbol(ResolveExpressionType(expression), expression.SourceLocation);
+                }
+                else if (IntegerTypeRange(targetSymbol.TypeNode) is not null && rightType.IsIntType
+                    && IsComputedExpr(expression))
+                {
+                    // A COMPUTED integer expression narrows into a narrower or
+                    // unsigned integer slot by truncation (`let a : u8 = 2 + 2
+                    // - 3;`). This is the pre-F2i semantics, kept so i32 becoming
+                    // the literal default does not reject every such statement.
+                    // LEAF values (a variable, a field read, a call result) and
+                    // literals stay strictly checked — that is what
+                    // NarrowingAssignmentRejected pins.
+                    to = AllocTempSymbol(rightType, expression.SourceLocation);
                 }
                 else
                 {
@@ -3177,7 +3850,21 @@ namespace BabyPenguin.SemanticInterface
                     {
                         if (exp.Operator != BinaryOperatorEnum.Is)
                         {
-                            var type = ResolveExpressionType(exp.SubExpressions.First());
+                            // Compare at the COMMON operand type (widening when
+                            // one side is convertible to the other), not at the
+                            // first operand's type: with the integer-literal
+                            // default now i32 (F2i), `0 == i64_var` must compare
+                            // at i64 instead of rejecting the pair. A pair with
+                            // no convertible side keeps the first operand's type
+                            // (the historical behavior for reference equality).
+                            var lType = ResolveExpressionType(exp.SubExpressions[0]);
+                            var rType = ResolveExpressionType(exp.SubExpressions[1]);
+                            var type = lType;
+                            if (lType.FullName() != rType.FullName())
+                            {
+                                if (lType.CanImplicitlyCastTo(rType)) type = rType;
+                                else if (rType.CanImplicitlyCastTo(lType)) type = lType;
+                            }
                             var a = ensureType(AddExpression(exp.SubExpressions[0], false), type, expression.SourceLocation);
                             var b = ensureType(AddExpression(exp.SubExpressions[1], false), type, expression.SourceLocation);
                             AddInstruction(new BinaryOperationInstruction(exp.SourceLocation, exp.Operator!.Value, a, b, to));
@@ -3241,12 +3928,20 @@ namespace BabyPenguin.SemanticInterface
                     if (exp.SubExpressions.Count > 1)
                     {
                         var type = ResolveExpressionType(exp);
+                        // Compare at the COMMON operand type (the same pairwise
+                        // promotion arithmetic uses), not at the first operand's
+                        // type: with the integer-literal default now i32 (F2i),
+                        // `1 < u64_var` and `i32_var < u64_var` must compare at
+                        // u64 (the wider type) instead of truncating or
+                        // rejecting the pair.
+                        var operandType = ResolveBinaryOperationType(BinaryOperatorEnum.Add,
+                            exp.SubExpressions.Select(ResolveExpressionType), expression.SourceLocation);
                         var tempVars = exp.SubExpressions.Select(e => AddExpression(e, false)).ToList();
                         var ops = exp.Operators.GetEnumerator(); ops.MoveNext();
                         var resVar = tempVars.Aggregate((a, b) =>
                         {
-                            a = ensureType(a, tempVars.First().TypeInfo, expression.SourceLocation);
-                            b = ensureType(b, tempVars.First().TypeInfo, expression.SourceLocation);
+                            a = ensureType(a, operandType, expression.SourceLocation);
+                            b = ensureType(b, operandType, expression.SourceLocation);
                             var res = AllocTempSymbol(type, expression.SourceLocation);
                             AddInstruction(new BinaryOperationInstruction(exp.SourceLocation, ops.Current, a, b, res));
                             ops.MoveNext();
@@ -3309,8 +4004,25 @@ namespace BabyPenguin.SemanticInterface
                 case UnaryExpression exp:
                     if (exp.HasUnaryOperator)
                     {
-                        var temp_var = AddExpression(exp.SubExpression!, false);
-                        AddInstruction(new UnaryOperationInstruction(exp.SourceLocation, (UnaryOperatorEnum)exp.UnaryOperator!, temp_var, to));
+                        // `-<integer literal>` is judged as a literal with its
+                        // SIGN (F2i): when the destination is an integer slot
+                        // that holds the negated value, emit the constant
+                        // "-N" directly in the destination type instead of a
+                        // unary-minus instruction over a positive constant
+                        // (`let x : i8 = -5`). Everything else keeps the
+                        // unary-op path.
+                        if (exp.UnaryOperator == UnaryOperatorEnum.Minus
+                            && LiteralIntegerValue(exp) is { } negValue
+                            && IntegerTypeRange(to.TypeNode) is { } negRange
+                            && negValue >= negRange.min && negValue <= negRange.max)
+                        {
+                            AddInstruction(new AssignLiteralToSymbolInstruction(exp.SourceLocation, to, to.TypeInfo, negValue.ToString(CultureInfo.InvariantCulture)));
+                        }
+                        else
+                        {
+                            var temp_var = AddExpression(exp.SubExpression!, false);
+                            AddInstruction(new UnaryOperationInstruction(exp.SourceLocation, (UnaryOperatorEnum)exp.UnaryOperator!, temp_var, to));
+                        }
                     }
                     else
                     {
@@ -3348,22 +4060,35 @@ namespace BabyPenguin.SemanticInterface
                 case FunctionCallExpression exp:
                     {
                         var callee = exp.Callee!;
-                        var paramVars = exp.ArgumentsExpression.Select(e => AddExpression(e, false)).ToList();
+                        // Non-literal arguments bind now (in source order); an
+                        // integer literal argument is deferred until the callee
+                        // type is known so it can take its parameter's integer
+                        // type (F2i — a literal has no side effects, so the
+                        // deferral is observationally equivalent).
+                        var preBound = exp.ArgumentsExpression
+                            .Select(e => IsIntegerLiteralExpr(e) ? null : AddExpression(e, false))
+                            .Cast<ISymbol?>()
+                            .ToList();
 
                         if (callee is MemberAccessExpression memberAccess)
                         {
                             // Member function call: obj.method(args) or Type.staticMethod(args)
                             var temp = AllocTempSymbol(ResolveExpressionType(memberAccess), expression.SourceLocation);
                             var funcVar = AddMemberAccessExpression(memberAccess, temp, isVariableInitialize, out _, out _);
+                            CheckIterMutCall(memberAccess, funcVar, expression.SourceLocation);
+                            // A method VALUE's type excludes the receiver (it is bound as the
+                            // func value's owner), so argument 0 is parameter 1.
+                            var paramVars = AddDeferredCallArguments(funcVar.TypeInfo, exp.ArgumentsExpression, preBound, exp.SourceLocation);
                             paramVars = convertParams(funcVar.TypeInfo, paramVars, exp.SourceLocation);
                             AddInstruction(new FunctionCallInstruction(exp.SourceLocation, funcVar, paramVars, to));
                         }
                         else if (callee is PrimaryExpression primaryExp && primaryExp.IsSimple)
                         {
                             // Simple function call: foo(args)
-                            ISymbol? funVar = Model.ResolveShortSymbol(primaryExp.Text, scope: this, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes);
+                            ISymbol? funVar = Model.ResolveShortSymbol(primaryExp.Text, scope: this, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes, referenceLocation: primaryExp.SourceLocation);
                             if (funVar == null)
                                 throw new BabyPenguinException($"Cant resolve symbol '{primaryExp.Text}'", primaryExp.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
+                            var paramVars = AddDeferredCallArguments(funVar.TypeInfo, exp.ArgumentsExpression, preBound, exp.SourceLocation);
                             paramVars = convertParams(funVar.TypeInfo, paramVars, exp.SourceLocation);
                             if (!funVar.TypeInfo.IsFunctionType)
                                 throw new BabyPenguinException($"Function call expects function symbol, but got '{funVar.TypeInfo}'", primaryExp.SourceLocation, code: ErrorCode.E_CALL_NOT_FUNCTION);
@@ -3375,6 +4100,7 @@ namespace BabyPenguin.SemanticInterface
                             var funVar = AddExpression(callee, false);
                             if (funVar == null)
                                 throw new BabyPenguinException($"Cant resolve symbol '{callee.BuildText()}'", callee.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
+                            var paramVars = AddDeferredCallArguments(funVar.TypeInfo, exp.ArgumentsExpression, preBound, exp.SourceLocation);
                             paramVars = convertParams(funVar.TypeInfo, paramVars, exp.SourceLocation);
                             if (!funVar.TypeInfo.IsFunctionType)
                                 throw new BabyPenguinException($"Function call expects function symbol, but got '{funVar.TypeInfo}'", callee.SourceLocation, code: ErrorCode.E_CALL_NOT_FUNCTION);
@@ -3424,8 +4150,10 @@ namespace BabyPenguin.SemanticInterface
                             if (constructorSymbol == null)
                                 throw new BabyPenguinException($"Cant find constructor of type '{exp.TypeSpecifier.Name}'", exp.TypeSpecifier.SourceLocation, code: ErrorCode.E_NO_CONSTRUCTOR);
                             var paramVars = new List<ISymbol> { to };
-                            paramVars.AddRange(exp.ArgumentsExpression.Select(e => AddExpression(e, false)));
-                            paramVars = convertParams(constructorSymbol.TypeInfo, paramVars, exp.SourceLocation);
+                            paramVars.AddRange(AddCallArguments(constructorSymbol.TypeInfo, exp.ArgumentsExpression, exp.SourceLocation, firstParamOffset: 2));
+                            // Slot 0 is the `new` object bound to `mut this` —
+                            // a receiver, not a written argument.
+                            paramVars = convertParams(constructorSymbol.TypeInfo, paramVars, exp.SourceLocation, receiverCount: 1);
                             AddInstruction(new FunctionCallInstruction(exp.SourceLocation, constructorSymbol, paramVars, null));
                         }
                         else if (typeNode is IEnumNode enm)
@@ -3440,7 +4168,18 @@ namespace BabyPenguin.SemanticInterface
                             {
                                 if (exp.ArgumentsExpression.Count != 1)
                                     throw new BabyPenguinException($"Enum '{enm.FullName()}.{enumDecl.Name}' expects exactly 1 argument", exp.SourceLocation, code: ErrorCode.E_ENUM_VARIANT);
-                                var enmValSymbol = AddExpression(exp.ArgumentsExpression[0], false);
+                                var enmValSymbol = BindValueForSlot(exp.ArgumentsExpression[0], enumDecl.TypeInfo, false, exp.SourceLocation);
+                                // An enum payload is a store site like a call
+                                // boundary (F2d-b): an immutable reference
+                                // argument must not be stored into an
+                                // explicitly `mut` payload declaration — the
+                                // enum value would carry a writable view of an
+                                // object the caller holds immutably. An
+                                // unmarked payload stays Auto here (pass 1
+                                // resolves enum payloads with
+                                // useImmutableAsDefault: false), so the view
+                                // follows the enum value and is not checked.
+                                CheckArgumentMutability(enmValSymbol, enumDecl.TypeInfo, exp.SourceLocation, "enum payload");
                                 if (enumDecl.TypeInfo.FullName() != enmValSymbol.TypeInfo.FullName())
                                 {
                                     var temp = AllocTempSymbol(enumDecl.TypeInfo, exp.SourceLocation);
@@ -3475,7 +4214,7 @@ namespace BabyPenguin.SemanticInterface
                     {
                         case PrimaryExpression.Type.Identifier:
                             var symbol = Model.ResolveShortSymbol(exp.Identifier!.Name,
-                                s => !s.IsClassMember, scope: this, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes);
+                                s => !s.IsClassMember, scope: this, expressionScopeId: exp.ScopeId, excludeSymbols: InitializingExcludes, referenceLocation: exp.SourceLocation);
                             if (symbol == null)
                                 throw new BabyPenguinException($"Cant resolve symbol '{exp.Identifier!.Name}'", exp.SourceLocation, code: ErrorCode.E_RESOLVE_SYMBOL);
                             else
@@ -3484,7 +4223,8 @@ namespace BabyPenguin.SemanticInterface
                         case PrimaryExpression.Type.Constant:
                             var t = Model.BasicTypeNodes.ResolveLiteralType(exp.Literal!);
                             if (t == null) throw new BabyPenguinException($"Cant resolve Type '{exp.Literal}'", exp.SourceLocation, code: ErrorCode.E_RESOLVE_TYPE);
-                            else AddInstruction(new AssignLiteralToSymbolInstruction(exp.SourceLocation, to, t, exp.Literal!));
+                            CheckIntegerLiteralFits(exp.Literal!, to, exp.SourceLocation);
+                            AddInstruction(new AssignLiteralToSymbolInstruction(exp.SourceLocation, to, t, exp.Literal!));
                             break;
                         case PrimaryExpression.Type.StringLiteral:
                             AddInstruction(new AssignLiteralToSymbolInstruction(exp.SourceLocation, to, Model.BasicTypeNodes.String.ToType(Mutability.Immutable), exp.Literal!));

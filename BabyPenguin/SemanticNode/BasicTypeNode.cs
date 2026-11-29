@@ -83,37 +83,25 @@ namespace BabyPenguin.SemanticNode
             {
                 return String.WithMutability(Mutability.Immutable);
             }
-            else if (byte.TryParse(literal, out var _))
-            {
-                return U8.WithMutability(Mutability.Immutable);
-            }
-            else if (sbyte.TryParse(literal, out var _))
-            {
-                return I8.WithMutability(Mutability.Immutable);
-            }
-            else if (ushort.TryParse(literal, out var _))
-            {
-                return U16.WithMutability(Mutability.Immutable);
-            }
-            else if (short.TryParse(literal, out var _))
-            {
-                return I16.WithMutability(Mutability.Immutable);
-            }
-            else if (uint.TryParse(literal, out var _))
-            {
-                return U32.WithMutability(Mutability.Immutable);
-            }
+            // Integer literals: the unannotated default is i32, falling back to
+            // i64 and then u64 by VALUE when the literal does not fit (the
+            // language rule; see docs/specifications/03_DataTypes.md). A
+            // literal that fits none of the three is an error — the caller
+            // reports it (a 20-digit literal used to fall through to the float
+            // branch and silently become 2E+19). A negated literal arrives as a
+            // unary minus over a positive literal, so only the magnitude is
+            // classified here; the store sites judge the sign by value.
             else if (int.TryParse(literal, out var _))
             {
                 return I32.WithMutability(Mutability.Immutable);
             }
-            else if (ulong.TryParse(literal, out var _))
-            {
-                return U64.WithMutability(Mutability.Immutable);
-            }
             else if (long.TryParse(literal, out var _))
             {
                 return I64.WithMutability(Mutability.Immutable);
+            }
+            else if (ulong.TryParse(literal, out var _))
+            {
+                return U64.WithMutability(Mutability.Immutable);
             }
             else if (literal == "true" || literal == "false")
             {
@@ -123,13 +111,20 @@ namespace BabyPenguin.SemanticNode
             {
                 return Char.WithMutability(Mutability.Immutable);
             }
-            else if (float.TryParse(literal, out var _))
+            // Float literals only: a digit-only text that overflows every
+            // integer type must NOT be re-read as a float (that would silently
+            // change both the value's type and its magnitude).
+            else if (literal.Contains('.') || literal.Contains('e') || literal.Contains('E'))
             {
-                return Float.WithMutability(Mutability.Immutable);
-            }
-            else if (double.TryParse(literal, out var _))
-            {
-                return Double.WithMutability(Mutability.Immutable);
+                if (float.TryParse(literal, out var _))
+                {
+                    return Float.WithMutability(Mutability.Immutable);
+                }
+                else if (double.TryParse(literal, out var _))
+                {
+                    return Double.WithMutability(Mutability.Immutable);
+                }
+                return null;
             }
             else
             {

@@ -411,7 +411,11 @@ namespace BabyPenguin.SemanticPass
                     constructorBody!.InferVariableType(memberSymbol);
 
                 var thisSymbol = Model.ResolveShortSymbol("this", scope: intfOrCls.IsLeft ? intfOrCls.Left!.Constructor : intfOrCls.Right!.Constructor)!;
-                var temp = constructorBody.AddExpression(initializer, true);
+                // An integer literal (or a computed integer expression) stored
+                // into the field takes the FIELD's integer type (F2i — the
+                // unannotated literal default is i32), so a narrow field such as
+                // `a : u8 = 1;` keeps compiling.
+                var temp = constructorBody.BindValueForSlot(initializer, memberSymbol.TypeInfo, true, varDecl.SourceLocation);
                 if (temp.TypeInfo.FullName() != memberSymbol.TypeInfo.WithMutability(temp.TypeInfo.IsMutable).FullName())
                 {
                     if (!temp.TypeInfo.CanImplicitlyCastTo(memberSymbol.TypeInfo))

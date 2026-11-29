@@ -8,10 +8,12 @@ namespace emperor {
 class ClassifyValueTypesPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_classify_value_types
@@ -19,7 +21,7 @@ class ClassifyValueTypesPass {
         _utils.trace_enter("Enter pass_classify_value_types");
         let i: mut i64 = 0;
         while (i < cast<i64>(result.definitions.size())) {
-            let updated: BoundDefinition = this.classify_def(result.definitions.at(cast<u64>(i)).some, new _utils.List<string>());
+            let updated: mut BoundDefinition = this.classify_def(result.definitions.at(cast<u64>(i)).some, new _utils.List<string>());
             result.definitions.set(cast<u64>(i), updated);
             i = i + 1;
         }
@@ -38,13 +40,13 @@ class ClassifyValueTypesPass {
         }
     }
 
-    fun validate_interface_usage_def(mut this, def: BoundDefinition) {
+    fun validate_interface_usage_def(mut this, def: mut BoundDefinition) {
         // Pass 7 phase 2 (batch 3.3a: per-processor constant 7, `>` so the
         // phase-1 marker does not skip this validation; phase 1 uses `>=` to
         // stay skipped on re-run).
         if (BoundDefinition.get_pass_index(def) > 7) { return; }
         if (def is BoundDefinition.namespace_def) {
-            let ns: BoundNamespaceDefinition = def.namespace_def;
+            let ns: mut BoundNamespaceDefinition = def.namespace_def;
             for (let child in ns.children) {
                 this.validate_interface_usage_def(child);
             }
@@ -52,10 +54,10 @@ class ClassifyValueTypesPass {
             return;
         }
         if (def is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = def.class_def;
+            let cls: mut BoundClassDefinition = def.class_def;
             for (let field_def in cls.fields) {
                 if (field_def is BoundDefinition.class_field) {
-                    let ft: BoundType = field_def.class_field.bound_type;
+                    let ft: mut BoundType = field_def.class_field.bound_type;
                     if (this.is_unsized_interface(ft)) {
                         this.model.some.report_error(new ErrorCode.E_UNSIZED_INTERFACE(),
                             "Field of class '" + cls.full_name + "' has non-IRef interface type '"
@@ -76,9 +78,9 @@ class ClassifyValueTypesPass {
             return;
         }
         if (def is BoundDefinition.enum_def) {
-            let enm: BoundEnumDefinition = def.enum_def;
+            let enm: mut BoundEnumDefinition = def.enum_def;
             for (let member in enm.members) {
-                let mt: BoundType = member.member_type;
+                let mt: mut BoundType = member.member_type;
                 if (this.is_unsized_interface(mt)) {
                     this.model.some.report_error(new ErrorCode.E_UNSIZED_INTERFACE(),
                         "Enum variant of '" + enm.full_name + "' has non-IRef interface payload type '"
@@ -95,7 +97,7 @@ class ClassifyValueTypesPass {
             return;
         }
         if (def is BoundDefinition.function_def) {
-            let func: BoundFunctionDefinition = def.function_def;
+            let func: mut BoundFunctionDefinition = def.function_def;
             if (this.is_unsized_interface(func.return_type)) {
                 this.model.some.report_error(new ErrorCode.E_UNSIZED_INTERFACE(),
                     "Function '" + func.full_name + "' returns non-IRef interface type '"
@@ -114,10 +116,10 @@ class ClassifyValueTypesPass {
     // blocks, e.g. `interface IReferenceType { impl IReferenceType; }` — the
     // self-marker — or IIterator's `impl IReferenceType`). A sized reference
     // interface is permitted as a field/return type.
-    fun is_unsized_interface(this, bt: BoundType) -> bool {
+    fun is_unsized_interface(this, bt: mut BoundType) -> bool {
         if (bt.kind is TypeKind.InterfaceKind) {
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.interface_def) {
-                let iface: BoundInterfaceDefinition = bt.type_definition.some.interface_def;
+                let iface: mut BoundInterfaceDefinition = bt.type_definition.some.interface_def;
                 if (this.interface_impls_iref(iface, 0)) {
                     return false;
                 }
@@ -130,17 +132,17 @@ class ClassifyValueTypesPass {
     // True if the interface (or any interface it transitively implements via
     // its nested impl blocks) is/implments __builtin.IReferenceType. `depth`
     // guards against cyclic impl graphs.
-    fun interface_impls_iref(this, iface: BoundInterfaceDefinition, depth: i64) -> bool {
+    fun interface_impls_iref(this, iface: mut BoundInterfaceDefinition, depth: i64) -> bool {
         if (depth > 8) { return false; }
         for (let impl_def in iface.interface_impls) {
             if (impl_def is BoundDefinition.impl_def) {
-                let iface_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                let iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                 let iname: string = iface_impl.interface_type.display_name();
                 if (iname == "IReferenceType" || iname == "__builtin.IReferenceType") {
                     return true;
                 }
                 // Transitive closure through the implemented interface's own impls.
-                let it: BoundType = iface_impl.interface_type;
+                let it: mut BoundType = iface_impl.interface_type;
                 if (it.type_definition.is_some() && it.type_definition.some is BoundDefinition.interface_def) {
                     if (this.interface_impls_iref(it.type_definition.some.interface_def, depth + 1)) {
                         return true;
@@ -151,7 +153,7 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun classify_def(mut this, def: BoundDefinition, visiting: mut _utils.List<string>) -> BoundDefinition {
+    fun classify_def(mut this, def: mut BoundDefinition, visiting: mut _utils.List<string>) -> mut BoundDefinition {
         _utils.trace_enter("Enter classify_def");
         if (BoundDefinition.get_pass_index(def) >= 7) { return def; }
         if (def is BoundDefinition.class_def) {
@@ -165,7 +167,7 @@ class ClassifyValueTypesPass {
             let ns: mut BoundNamespaceDefinition = def.namespace_def;
             let k: mut i64 = 0;
             while (k < cast<i64>(ns.children.size())) {
-                let updated: BoundDefinition = this.classify_def(ns.children.at(cast<u64>(k)).some, visiting);
+                let updated: mut BoundDefinition = this.classify_def(ns.children.at(cast<u64>(k)).some, visiting);
                 ns.children.set(cast<u64>(k), updated);
                 k = k + 1;
             }
@@ -218,7 +220,7 @@ class ClassifyValueTypesPass {
         return all_value;
     }
 
-    fun class_has_user_interfaces(this, cls: BoundClassDefinition) -> bool {
+    fun class_has_user_interfaces(this, cls: mut BoundClassDefinition) -> bool {
         _utils.trace_enter("Enter class_has_user_interfaces");
         for (let vtable in cls.vtables) {
             let name: string = vtable.interface_type.display_name();
@@ -229,7 +231,7 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun class_has_ivalue_type(this, cls: BoundClassDefinition) -> bool {
+    fun class_has_ivalue_type(this, cls: mut BoundClassDefinition) -> bool {
         _utils.trace_enter("Enter class_has_ivalue_type");
         for (let vtable in cls.vtables) {
             if (vtable.interface_type.display_name() == "IValueType") {
@@ -239,10 +241,10 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun is_iref_type(this, bt: BoundType) -> bool {
+    fun is_iref_type(this, bt: mut BoundType) -> bool {
         _utils.trace_enter("Enter is_iref_type");
         if (bt.kind is TypeKind.ClassKind && bt.type_definition.is_some()) {
-            let td: BoundDefinition = bt.type_definition.some;
+            let td: mut BoundDefinition = bt.type_definition.some;
             if (td is BoundDefinition.class_def) {
                 return this.class_has_ireference_type(td.class_def);
             }
@@ -250,7 +252,7 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun class_has_ireference_type(this, cls: BoundClassDefinition) -> bool {
+    fun class_has_ireference_type(this, cls: mut BoundClassDefinition) -> bool {
         _utils.trace_enter("Enter class_has_ireference_type");
         for (let vtable in cls.vtables) {
             if (vtable.interface_type.display_name() == "IReferenceType") {
@@ -265,12 +267,12 @@ class ClassifyValueTypesPass {
     // `next` method (EmperorPenguin iterators such as _ListIterator are concrete
     // classes exposing `next(mut this)`). for-loop desugaring uses this to decide
     // whether to consume an `in` expression as-is or to call iter()/iter_mut().
-    fun is_iterator_type(this, bt: BoundType) -> bool {
+    fun is_iterator_type(this, bt: mut BoundType) -> bool {
         _utils.trace_enter("Enter is_iterator_type");
         if (string_find(bt.display_name(), "IIterator<") >= 0) { return true; }
         if (let td := bt.type_definition.some) {
             if (td is BoundDefinition.class_def) {
-                let cls: BoundClassDefinition = td.class_def;
+                let cls: mut BoundClassDefinition = td.class_def;
                 for (let cv in cls.vtables) {
                     if (string_find(cv.interface_type.display_name(), "IIterator<") >= 0) { return true; }
                 }
@@ -279,7 +281,7 @@ class ClassifyValueTypesPass {
                 }
             }
             if (td is BoundDefinition.interface_def) {
-                let iface: BoundInterfaceDefinition = td.interface_def;
+                let iface: mut BoundInterfaceDefinition = td.interface_def;
                 for (let iv in iface.vtables) {
                     if (string_find(iv.interface_type.display_name(), "IIterator<") >= 0) { return true; }
                 }
@@ -294,7 +296,7 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun class_has_icopy(this, cls: BoundClassDefinition) -> bool {
+    fun class_has_icopy(this, cls: mut BoundClassDefinition) -> bool {
         _utils.trace_enter("Enter class_has_icopy");
         for (let vtable in cls.vtables) {
             if (vtable.interface_type.display_name() == "ICopy") {
@@ -309,7 +311,7 @@ class ClassifyValueTypesPass {
     // method counts because call sites resolve it directly (member lookup
     // wins over the empty vtable slot — the SourceLocation pattern), while
     // the impl-block function lands in the vtable slot.
-    fun class_has_explicit_copy(this, cls: BoundClassDefinition) -> bool {
+    fun class_has_explicit_copy(this, cls: mut BoundClassDefinition) -> bool {
         _utils.trace_enter("Enter class_has_explicit_copy");
         for (let md in cls.methods) {
             if (md is BoundDefinition.function_def) {
@@ -346,7 +348,7 @@ class ClassifyValueTypesPass {
         let visiting: mut _utils.List<string> = new _utils.List<string>();
         for (let field_def in cls.fields) {
             if (field_def is BoundDefinition.class_field) {
-                let ft: BoundType = field_def.class_field.bound_type;
+                let ft: mut BoundType = field_def.class_field.bound_type;
                 if (!this.is_type_value_like(ft, visiting)) {
                     this.model.some.report_error(new ErrorCode.E_INTERFACE_IMPL(),
                         "Class '" + cls.full_name + "' implements ICopy without providing a 'copy' function, but field '"
@@ -366,13 +368,13 @@ class ClassifyValueTypesPass {
     // Classes with an EXPLICIT `impl ICopy<Self>` are excluded: their `.copy()`
     // resolves through the existing interface path (emitting _emperor_ICopy_copy,
     // a real heap clone), which identity-lowering would wrongly turn into aliasing.
-    fun base_type_has_icopy(this, bt: BoundType) -> bool {
+    fun base_type_has_icopy(this, bt: mut BoundType) -> bool {
         _utils.trace_enter("Enter base_type_has_icopy");
         if (bt.kind is TypeKind.PrimitiveKind) {
             return true;
         }
         if (bt.kind is TypeKind.ClassKind && bt.type_definition.is_some()) {
-            let td: BoundDefinition = bt.type_definition.some;
+            let td: mut BoundDefinition = bt.type_definition.some;
             if (td is BoundDefinition.class_def) {
                 if (this.class_has_icopy(td.class_def)) { return false; }
                 if (td.class_def.is_value_class.is_some() && td.class_def.is_value_class.some) { return true; }
@@ -394,11 +396,11 @@ class ClassifyValueTypesPass {
         return false;
     }
 
-    fun all_fields_value_type(mut this, cls: BoundClassDefinition, visiting: mut _utils.List<string>) -> bool {
+    fun all_fields_value_type(mut this, cls: mut BoundClassDefinition, visiting: mut _utils.List<string>) -> bool {
         _utils.trace_enter("Enter all_fields_value_type");
         for (let field_def in cls.fields) {
             if (field_def is BoundDefinition.class_field) {
-                let field_type: BoundType = field_def.class_field.bound_type;
+                let field_type: mut BoundType = field_def.class_field.bound_type;
                 if (!this.is_type_value_like(field_type, visiting)) {
                     return false;
                 }
@@ -407,7 +409,7 @@ class ClassifyValueTypesPass {
         return true;
     }
 
-    fun is_type_value_like(mut this, bt: BoundType, visiting: mut _utils.List<string>) -> bool {
+    fun is_type_value_like(mut this, bt: mut BoundType, visiting: mut _utils.List<string>) -> bool {
         _utils.trace_enter("Enter is_type_value_like");
         if (bt.kind is TypeKind.PrimitiveKind) {
             // string is a REFERENCE type that implements ICopy (mirrors the
@@ -438,7 +440,7 @@ class ClassifyValueTypesPass {
             for (let arg in bt.generic_args) {
                 // Value args aren't types to classify.
                 if (!arg_is_value(arg)) {
-                    let payload: BoundType = arg_as_bound_type(arg);
+                    let payload: mut BoundType = arg_as_bound_type(arg);
                     if (!this.is_type_value_like(payload, visiting)) {
                         return false;
                     }
@@ -451,9 +453,9 @@ class ClassifyValueTypesPass {
             // infinite value layout — the payload class must be reference-like.
             // This is also what keeps AST-shaped graphs finite:
             //   enum Expression { binary: BinaryExpression; ... }
-            //   class BinaryExpression { left: Option<Expression>; ... }
+            //   class BinaryExpression { left: Option<mut Expression>; ... }
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.enum_def) {
-                let e: BoundEnumDefinition = bt.type_definition.some.enum_def;
+                let e: mut BoundEnumDefinition = bt.type_definition.some.enum_def;
                 if (cast<i64>(e.generic_params.size()) == 0) {
                     // Mutual enum recursion (enum A { b: B; } enum B { a: A; })
                     // would loop forever here; assume value-like and let the
@@ -462,7 +464,7 @@ class ClassifyValueTypesPass {
                         visiting.push(e.full_name);
                         let all_value: mut bool = true;
                         for (let member in e.members) {
-                            let mt: BoundType = member.member_type;
+                            let mt: mut BoundType = member.member_type;
                             let is_void: bool = mt.kind is TypeKind.PrimitiveKind && mt.primitive is PrimitiveType.VoidType;
                             // Tag-only sentinel (member_type == the enum's own
                             // type): compared by def full_name because

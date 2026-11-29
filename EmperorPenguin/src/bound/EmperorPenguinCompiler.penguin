@@ -20,7 +20,7 @@ export class SourceInput {
     // bind (both passes are source-form-eliminating, so re-running them is a
     // no-op) — the semantics are byte-identical to re-parsing the same text.
     // Null (none) = ordinary parse-me input.
-    preparsed_defs: mut Option<_utils.List<Definition>> = new Option<_utils.List<Definition>>.none();
+    preparsed_defs: mut Option<_utils.List<mut Definition>> = new Option<_utils.List<mut Definition>>.none();
 
     fun new(mut this, filename: string, source: string) {
 
@@ -29,6 +29,10 @@ export class SourceInput {
     }
 }
 
+// M4 mutability note: the compiler shell's state (preparsed defs, errors,
+// cli defines, lib bookkeeping) accumulates through this.<field>.push(...)
+// chains and plain assignments across phases; keep mut (same shared-
+// workbench pattern as SemanticModel).
 export class EmperorPenguinCompiler {
     errors: mut _utils.List<SemanticError> = new _utils.List<SemanticError>();
     verbose: mut i64 = 0;
@@ -84,11 +88,11 @@ export class EmperorPenguinCompiler {
     // (GlobalIndex five tables + the per-file def segments live on the
     // model). Pure reference handoff at the end of compile_sources — the
     // full-compile path never reads it.
-    last_model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    last_model: mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
     // Batch 4.2 (incremental session, fast lane): the combined CompilationUnit
     // of the LAST compile_sources call — the live AST list the fast lane
     // mutates in place (per-file def swaps). Same handoff discipline.
-    last_unit: mut Option<CompilationUnit> = new Option<CompilationUnit>.none();
+    last_unit: mut Option<mut CompilationUnit> = new Option<mut CompilationUnit>.none();
     // Batch 4.1 (incremental session, SLOW lane): per-input post-parse AST
     // defs, parallel to the inputs list of the LAST compile_sources call
     // (lib decl-slot inputs record an empty list). The session copies these
@@ -96,7 +100,7 @@ export class EmperorPenguinCompiler {
     // lexing+parsing. The defs are post-prepass/post-desugar (both are
     // in-place on the shared combined list — see SourceInput.preparsed_defs).
     parse_cache_files: mut _utils.List<string> = new _utils.List<string>();
-    parse_cache_defs: mut _utils.List<_utils.List<Definition>> = new _utils.List<_utils.List<Definition>>();
+    parse_cache_defs: mut _utils.List<_utils.List<mut Definition>> = new _utils.List<_utils.List<mut Definition>>();
     // P0 (incremental stage timing): forwarded into the SemanticModel so the
     // monomorphize fixpoint records round statistics. The IncrementalSession
     // sets it from EMPEROR_INCREMENTAL_TIMING; plain full-compile callers
@@ -108,16 +112,16 @@ export class EmperorPenguinCompiler {
     // plain full-compile callers keep the default false (zero overhead).
     attrib_requests: mut bool = false;
 
-    fun compile(mut this, source: string) -> BoundCompilationUnit {
+    fun compile(mut this, source: string) -> mut BoundCompilationUnit {
         _utils.trace_enter("Enter compile");
         let inputs: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
         inputs.push(new SourceInput("", source));
         return this.compile_sources(inputs);
     }
 
-    fun compile_sources(mut this, inputs: _utils.List<SourceInput>) -> BoundCompilationUnit {
+    fun compile_sources(mut this, inputs: _utils.List<SourceInput>) -> mut BoundCompilationUnit {
         _utils.trace_enter("Enter compile_sources");
-        let combined_defs: mut _utils.List<Definition> = new _utils.List<Definition>();
+        let combined_defs: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
         let total_defs: mut i64 = 0;
         let parser_errors: mut _utils.List<string> = new _utils.List<string>();
         this.lib_def_start = 0;
@@ -125,7 +129,7 @@ export class EmperorPenguinCompiler {
         // Batch 4.1: fresh parse-cache surface for this call (the session
         // harvests it after compile; never read on the plain full path).
         this.parse_cache_files = new _utils.List<string>();
-        this.parse_cache_defs = new _utils.List<_utils.List<Definition>>();
+        this.parse_cache_defs = new _utils.List<_utils.List<mut Definition>>();
         let found_first_lib: mut bool = false;
         for (let source_input in inputs) {
             // Batch 4.1 (slow lane): a session-replayed input carries its
@@ -133,10 +137,10 @@ export class EmperorPenguinCompiler {
             // defs splice in at the SAME position the parsed ones would,
             // so every index-based consumer below (lib ranges, decl slots,
             // the index-aligned passes) sees an identical arrangement.
-            let unit_defs: mut _utils.List<Definition> = new _utils.List<Definition>();
+            let unit_defs: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
             let from_cache: bool = source_input.preparsed_defs.is_some();
             if (from_cache) {
-                let cached: _utils.List<Definition> = source_input.preparsed_defs.some;
+                let cached: _utils.List<mut Definition> = source_input.preparsed_defs.some;
                 let ci: mut i64 = 0;
                 while (ci < cast<i64>(cached.size())) {
                     unit_defs.push(cached.at(cast<u64>(ci)).some);
@@ -187,7 +191,7 @@ export class EmperorPenguinCompiler {
             total_defs = total_defs + cast<i64>(unit_defs.size());
         }
         if (this.verbose >= 1) { __builtin.eprintln("[EmperorPenguin Parse] Total: " + cast<string>(total_defs) + " definitions from " + cast<string>(inputs.size()) + " files"); }
-        let combined_unit: CompilationUnit = new CompilationUnit();
+        let combined_unit: mut CompilationUnit = new CompilationUnit();
         combined_unit.definitions = combined_defs;
         let main_filename: string = inputs.at(cast<u64>(inputs.size() - 1)).some.filename;
         let mut model = new SemanticModel();
@@ -267,7 +271,7 @@ export class EmperorPenguinCompiler {
             model.report_error(new ErrorCode.E_PARSE(), pe, loc);
             pei = pei + 1;
         }
-        let result = model.bind(combined_unit, new SourceLocation(main_filename, 0, 0));
+        let result: mut BoundCompilationUnit = model.bind(combined_unit, new SourceLocation(main_filename, 0, 0));
         this.errors = model.errors;
         // Batch 3.1: render the GlobalIndex dump only when --dump-index was
         // given (the index itself is always rebuilt inside bind — no-op for
@@ -278,13 +282,13 @@ export class EmperorPenguinCompiler {
         // Batch 4.1: hand the model to the session layer (snapshot
         // extraction reads model.global_index + model.def_seg_*). Plain
         // full-compile callers never read this.
-        this.last_model = new Option<SemanticModel>.some(model);
+        this.last_model = new Option<mut SemanticModel>.some(model);
         // Batch 4.2: the combined unit is kept too — the fast lane replays
         // passes 3-9 against THIS unit object (its .definitions list is the
         // live AST list the session swaps changed files' defs inside; the
         // monomorphizer's AST collectors and the pass-8 AST pairing both
         // read it). Plain full-compile callers never read this.
-        this.last_unit = new Option<CompilationUnit>.some(combined_unit);
+        this.last_unit = new Option<mut CompilationUnit>.some(combined_unit);
         return result;
     }
 }

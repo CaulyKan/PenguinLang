@@ -79,6 +79,11 @@ namespace BabyPenguin.Type
                 TypeEnum.I32,
                 [
                     TypeEnum.I64,
+                    // i32 -> u64: the unannotated integer-literal default is i32
+                    // (F2i), so the everyday comparisons/arithmetic against a u64
+                    // (`while (i < a.size())`) must still unify — at the WIDER
+                    // (u64) type.
+                    TypeEnum.U64,
                     TypeEnum.Float,
                     TypeEnum.Double,
                     TypeEnum.String

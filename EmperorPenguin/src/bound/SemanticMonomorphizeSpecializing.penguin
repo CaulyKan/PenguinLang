@@ -13,10 +13,11 @@ class MonoSpecializing {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1/0.2
     // splits): all shared monomorphize state stays on MonomorphizePass
     // (whose own model field is reached via owner).
-    owner: mut Option<MonomorphizePass> = new Option<MonomorphizePass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut MonomorphizePass> = new Option<mut MonomorphizePass>.none();
 
     fun new(mut this, owner: mut MonomorphizePass) {
-        this.owner = new Option<MonomorphizePass>.some(owner);
+        this.owner = new Option<mut MonomorphizePass>.some(owner);
     }
 
     // #specializing hook (run inside pass_monomorphize after specialize_class_def
@@ -25,7 +26,7 @@ class MonoSpecializing {
     // fragments into the specialized def. Only runs when blocks exist (i.e. in a
     // meta-enabled compilation of a program that uses #specializing), so on
     // non-meta builds this is a no-op.
-    fun run_specializing_for_spec(mut this, target_name: string, inst: BoundType, spec: BoundDefinition, global_scope: mut BoundScope) -> BoundDefinition {
+    fun run_specializing_for_spec(mut this, target_name: string, inst: mut BoundType, spec: mut BoundDefinition, global_scope: mut BoundScope) -> mut BoundDefinition {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter run_specializing_for_spec");
         if (cast<i64>(owner.model.some.specializing_blocks.size()) == 0) { return spec; }
@@ -61,7 +62,7 @@ class MonoSpecializing {
         return spec;
     }
 
-    fun run_one_specializing_block(mut this, block: SpecializingBlockInfo, inst: BoundType, spec: BoundDefinition, global_scope: mut BoundScope) {
+    fun run_one_specializing_block(mut this, block: SpecializingBlockInfo, inst: mut BoundType, spec: mut BoundDefinition, global_scope: mut BoundScope) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter run_one_specializing_block");
         // NOTE: no meta_runtime_available() gate here — that flag tracks the
@@ -86,7 +87,7 @@ class MonoSpecializing {
             if (native.some) {
                 let ni: mut i64 = 0;
                 while (ni < cast<i64>(block.impl_fragments.size())) {
-                    let frag: Definition = block.impl_fragments.at(cast<u64>(ni)).some;
+                    let frag: mut Definition = block.impl_fragments.at(cast<u64>(ni)).some;
                     if (frag is Definition.impl_def) {
                         this.inject_specializing_impl(frag.impl_def, spec, global_scope);
                     }
@@ -106,7 +107,7 @@ class MonoSpecializing {
         while (ai < cast<i64>(block.bmf.parameters.size())) {
             let arg_val: mut i64 = 0;
             if (ai < cast<i64>(inst.generic_args.size())) {
-                let arg: BoundTypeArg = inst.generic_args.at(cast<u64>(ai)).some;
+                let arg: mut BoundTypeArg = inst.generic_args.at(cast<u64>(ai)).some;
                 let kind: string = block.bmf.parameters.at(cast<u64>(ai)).some.kind;
                 if (kind == "type") {
                     let name: string = this.bound_type_meta_name(arg_as_bound_type(arg));
@@ -130,7 +131,7 @@ class MonoSpecializing {
         while (si < cast<i64>(owner.model.some.meta_engine.specializing_active_slots.size())) {
             let slot: i64 = owner.model.some.meta_engine.specializing_active_slots.at(cast<u64>(si)).some;
             if (slot >= 0 && slot < cast<i64>(block.impl_fragments.size())) {
-                let frag: Definition = block.impl_fragments.at(cast<u64>(slot)).some;
+                let frag: mut Definition = block.impl_fragments.at(cast<u64>(slot)).some;
                 if (frag is Definition.impl_def) {
                     this.inject_specializing_impl(frag.impl_def, spec, global_scope);
                 }
@@ -166,7 +167,7 @@ class MonoSpecializing {
             || tail == "IMemoryDispose" || tail == "IUniqueMangleName" || tail == "ISync";
     }
 
-    fun try_inject_box_forwarding(mut this, template_full_name: string, inst: BoundType, spec: BoundDefinition, global_scope: mut BoundScope) {
+    fun try_inject_box_forwarding(mut this, template_full_name: string, inst: mut BoundType, spec: mut BoundDefinition, global_scope: mut BoundScope) {
         let owner: mut MonomorphizePass = this.owner.some;
         // The template's full_name carries the compilation's scope prefix
         // (e.g. "<global>.__builtin.Box"), so match on the qualified suffix.
@@ -175,17 +176,17 @@ class MonoSpecializing {
         if (!(spec is BoundDefinition.class_def)) { return; }
         let cls: mut BoundClassDefinition = spec.class_def;
         if (cls.scope.is_none()) { return; }
-        let t_bt: BoundType = arg_as_bound_type(inst.generic_args.at(cast<u64>(0)).some);
+        let t_bt: mut BoundType = arg_as_bound_type(inst.generic_args.at(cast<u64>(0)).some);
         // Nested boxes: when T is itself a generic instantiation, make sure
         // ITS specialization (and therefore ITS forwarding impls) exists
         // BEFORE reading T's interface set — ensure_specialized_def is
         // idempotent, so this is safe when the inner spec already exists.
-        let t_iface_defs: mut _utils.List<BoundInterfaceDefinition> = new _utils.List<BoundInterfaceDefinition>();
+        let t_iface_defs: mut _utils.List<mut BoundInterfaceDefinition> = new _utils.List<mut BoundInterfaceDefinition>();
         if (cast<i64>(t_bt.generic_args.size()) > 0) {
             // ensure returns none when the inner spec ALREADY exists — recover
             // it by mangled-name lookup (the same lookup
             // is_instantiation_already_exists uses, so the name is exact).
-            let inner_def: mut Option<BoundDefinition> = owner.specialize.ensure_specialized_def(t_bt, global_scope);
+            let inner_def: mut Option<mut BoundDefinition> = owner.specialize.ensure_specialized_def(t_bt, global_scope);
             if (inner_def.is_none()) {
                 if (let tmpl := t_bt.type_definition.some) {
                     let iname: mut string = "";
@@ -194,10 +195,10 @@ class MonoSpecializing {
                     if (tmpl is BoundDefinition.interface_def) { iname = tmpl.interface_def.full_name; }
                     if (string_length(iname) > 0) {
                         let imangled: string = MonomorphizePass.mangle_generic_name(iname, t_bt.generic_args);
-                        let isym: Option<BoundSymbol> = global_scope.lookup_type_in_scope(imangled);
+                        let isym: Option<mut BoundSymbol> = global_scope.lookup_type_in_scope(imangled);
                         if (isym.is_some() && isym.some is BoundSymbol.type_sym) {
                             if (let itd := isym.some.type_sym.bound_type.type_definition.some) {
-                                inner_def = new Option<BoundDefinition>.some(itd);
+                                inner_def = new Option<mut BoundDefinition>.some(itd);
                             }
                         }
                     }
@@ -222,7 +223,7 @@ class MonoSpecializing {
         // For each forwarded interface: assemble the impl text, parse, inject.
         let ii: mut i64 = 0;
         while (ii < cast<i64>(t_iface_defs.size())) {
-            let iface: BoundInterfaceDefinition = t_iface_defs.at(cast<u64>(ii)).some;
+            let iface: mut BoundInterfaceDefinition = t_iface_defs.at(cast<u64>(ii)).some;
             ii = ii + 1;
             let tail: string = owner.model.some.iface_name_key(iface.full_name);
             if (this.box_forward_iface_excluded(tail)) { continue; }
@@ -245,18 +246,18 @@ class MonoSpecializing {
                 continue;
             }
             if (cast<i64>(unit.definitions.size()) != 1) { continue; }
-            let def: Definition = unit.definitions.at(cast<u64>(0)).some;
+            let def: mut Definition = unit.definitions.at(cast<u64>(0)).some;
             if (def is Definition.impl_def) {
                 this.inject_specializing_impl(def.impl_def, spec, global_scope);
             }
         }
     }
 
-    fun box_class_implements(this, cls: BoundClassDefinition, iface_tail: string) -> bool {
+    fun box_class_implements(this, cls: mut BoundClassDefinition, iface_tail: string) -> bool {
         let owner: mut MonomorphizePass = this.owner.some;
         let i: mut i64 = 0;
         while (i < cast<i64>(cls.interface_impls.size())) {
-            let bi: BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
+            let bi: mut BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
             if (bi is BoundDefinition.impl_def) {
                 if (owner.model.some.iface_name_key(bi.impl_def.interface_type.display_name()) == iface_tail) {
                     return true;
@@ -267,10 +268,10 @@ class MonoSpecializing {
         return false;
     }
 
-    fun box_collect_class_ifaces(this, cls: BoundClassDefinition, out: mut _utils.List<BoundInterfaceDefinition>) {
+    fun box_collect_class_ifaces(this, cls: mut BoundClassDefinition, out: mut _utils.List<mut BoundInterfaceDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(cls.interface_impls.size())) {
-            let bi: BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
+            let bi: mut BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
             if (bi is BoundDefinition.impl_def) {
                 this.box_push_iface(bi.impl_def.interface_type, out);
             }
@@ -278,10 +279,10 @@ class MonoSpecializing {
         }
     }
 
-    fun box_collect_enum_ifaces(this, e: BoundEnumDefinition, out: mut _utils.List<BoundInterfaceDefinition>) {
+    fun box_collect_enum_ifaces(this, e: mut BoundEnumDefinition, out: mut _utils.List<mut BoundInterfaceDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(e.interface_impls.size())) {
-            let bi: BoundDefinition = e.interface_impls.at(cast<u64>(i)).some;
+            let bi: mut BoundDefinition = e.interface_impls.at(cast<u64>(i)).some;
             if (bi is BoundDefinition.impl_def) {
                 this.box_push_iface(bi.impl_def.interface_type, out);
             }
@@ -289,13 +290,13 @@ class MonoSpecializing {
         }
     }
 
-    fun box_collect_primitive_ifaces(this, prim_name: string, out: mut _utils.List<BoundInterfaceDefinition>, global_scope: mut BoundScope) {
+    fun box_collect_primitive_ifaces(this, prim_name: string, out: mut _utils.List<mut BoundInterfaceDefinition>, global_scope: mut BoundScope) {
         let owner: mut MonomorphizePass = this.owner.some;
         let i: mut i64 = 0;
         while (i < cast<i64>(owner.model.some.primitive_impl_for_type.size())) {
             if (owner.model.some.primitive_impl_for_type.at(cast<u64>(i)).some == prim_name) {
                 let iface_name: string = owner.model.some.primitive_impl_iface.at(cast<u64>(i)).some;
-                let sym: Option<BoundSymbol> = global_scope.lookup_type_anywhere(iface_name);
+                let sym: Option<mut BoundSymbol> = global_scope.lookup_type_anywhere(iface_name);
                 if (sym.is_some() && sym.some is BoundSymbol.type_sym) {
                     this.box_push_iface(sym.some.type_sym.bound_type, out);
                 }
@@ -304,12 +305,12 @@ class MonoSpecializing {
         }
     }
 
-    fun box_push_iface(this, iface_bt: BoundType, out: mut _utils.List<BoundInterfaceDefinition>) {
+    fun box_push_iface(this, iface_bt: mut BoundType, out: mut _utils.List<mut BoundInterfaceDefinition>) {
         let owner: mut MonomorphizePass = this.owner.some;
         if (iface_bt.type_definition.is_none()) { return; }
-        let td: BoundDefinition = iface_bt.type_definition.some;
+        let td: mut BoundDefinition = iface_bt.type_definition.some;
         if (!(td is BoundDefinition.interface_def)) { return; }
-        let iface: BoundInterfaceDefinition = td.interface_def;
+        let iface: mut BoundInterfaceDefinition = td.interface_def;
         let tail: string = owner.model.some.iface_name_key(iface.full_name);
         let i: mut i64 = 0;
         while (i < cast<i64>(out.size())) {
@@ -324,18 +325,18 @@ class MonoSpecializing {
     // (their AST signatures re-spelled verbatim). Returns none when the
     // interface has a generic method (not forwardable yet) or no usable
     // signature.
-    fun box_forward_impl_text(this, iface: BoundInterfaceDefinition) -> Option<string> {
+    fun box_forward_impl_text(this, iface: mut BoundInterfaceDefinition) -> Option<string> {
         let mut body = "";
         let count: mut i64 = 0;
         let mi: mut i64 = 0;
         while (mi < cast<i64>(iface.methods.size())) {
-            let bm: BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
+            let bm: mut BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
             if (bm is BoundDefinition.function_def) {
                 if (cast<i64>(bm.function_def.generic_params.size()) > 0) { return new Option<string>.none(); }
                 if (bm.function_def.ast_source.is_none()) { return new Option<string>.none(); }
-                let ast_src: Definition = bm.function_def.ast_source.some;
+                let ast_src: mut Definition = bm.function_def.ast_source.some;
                 if (!(ast_src is Definition.function_def)) { return new Option<string>.none(); }
-                let astf: FunctionDefinition = ast_src.function_def;
+                let astf: mut FunctionDefinition = ast_src.function_def;
                 let one: Option<string> = this.box_forward_method_text(astf);
                 if (one.is_none()) { return new Option<string>.none(); }
                 body = body + " " + one.some;
@@ -352,7 +353,7 @@ class MonoSpecializing {
         return new Option<string>.some("impl " + iface.name + " {" + body + " }");
     }
 
-    fun box_forward_method_text(this, astf: FunctionDefinition) -> Option<string> {
+    fun box_forward_method_text(this, astf: mut FunctionDefinition) -> Option<string> {
         // A `mut this` method's forwarding (`this.value.m()`) would need a
         // mutable value slot, which Box deliberately does not provide (the
         // constructor's immutable parameter cannot feed it on both
@@ -402,25 +403,25 @@ class MonoSpecializing {
     // a class/enum is renderable iff its interface_impls carry IUniqueMangleName
     // (declared impls bind at pass 1; #specializing-injected impls push into the
     // same list); a template+args resolves its specialization and checks that.
-    fun native_umangleable_gate(this, block: SpecializingBlockInfo, inst: BoundType) -> Option<bool> {
+    fun native_umangleable_gate(this, block: SpecializingBlockInfo, inst: mut BoundType) -> Option<bool> {
         if (block.bmf.body.is_none()) { return new Option<bool>.none(); }
-        let body: Expression = block.bmf.body.some;
+        let body: mut Expression = block.bmf.body.some;
         if (!(body is Expression.code_block)) { return new Option<bool>.none(); }
-        let cb: CodeBlockExpression = body.code_block;
+        let cb: mut CodeBlockExpression = body.code_block;
         if (cast<i64>(cb.statements.size()) == 0) { return new Option<bool>.none(); }
         // The gate's `if` is the first statement (block_expr- or expression-wrapped).
-        let st: Statement = cb.statements.at(cast<u64>(0)).some;
-        let cond: mut Option<Expression> = new Option<Expression>.none();
+        let st: mut Statement = cb.statements.at(cast<u64>(0)).some;
+        let cond: mut Option<mut Expression> = new Option<mut Expression>.none();
         if (st is Statement.block_expr) {
             if (st.block_expr.expression.is_some()) {
-                let e: Expression = st.block_expr.expression.some;
+                let e: mut Expression = st.block_expr.expression.some;
                 if (e is Expression.if_expr) {
                     if (e.if_expr.condition.is_some()) { cond = e.if_expr.condition; }
                 }
             }
         } else if (st is Statement.expression) {
             if (st.expression.expression.is_some()) {
-                let e: Expression = st.expression.expression.some;
+                let e: mut Expression = st.expression.expression.some;
                 if (e is Expression.if_expr) {
                     if (e.if_expr.condition.is_some()) { cond = e.if_expr.condition; }
                 }
@@ -429,12 +430,12 @@ class MonoSpecializing {
         if (cond.is_none()) { return new Option<bool>.none(); }
         // The condition must be `umangleable(<identifier>)`.
         if (!(cond.some is Expression.function_call)) { return new Option<bool>.none(); }
-        let fc: FunctionCallExpression = cond.some.function_call;
+        let fc: mut FunctionCallExpression = cond.some.function_call;
         if (fc.callee.is_none()) { return new Option<bool>.none(); }
         if (!(fc.callee.some is Expression.identifier)) { return new Option<bool>.none(); }
         if (fc.callee.some.identifier.name != "umangleable") { return new Option<bool>.none(); }
         if (cast<i64>(fc.arguments.items.size()) != 1) { return new Option<bool>.none(); }
-        let arg0: Expression = fc.arguments.items.at(cast<u64>(0)).some;
+        let arg0: mut Expression = fc.arguments.items.at(cast<u64>(0)).some;
         if (!(arg0 is Expression.identifier)) { return new Option<bool>.none(); }
         let param_name: string = arg0.identifier.name;
         // Map the param name to the specialization's arg position.
@@ -445,11 +446,11 @@ class MonoSpecializing {
             bi = bi + 1;
         }
         if (pi < 0 || pi >= cast<i64>(inst.generic_args.size())) { return new Option<bool>.some(false); }
-        let bt: BoundType = arg_as_bound_type(inst.generic_args.at(cast<u64>(pi)).some);
+        let bt: mut BoundType = arg_as_bound_type(inst.generic_args.at(cast<u64>(pi)).some);
         return new Option<bool>.some(this.native_umangleable_type(bt));
     }
 
-    fun native_umangleable_type(this, bt: BoundType) -> bool {
+    fun native_umangleable_type(this, bt: mut BoundType) -> bool {
         let owner: mut MonomorphizePass = this.owner.some;
         if (bt.kind is TypeKind.PrimitiveKind) {
             // void is a primitive in the type registry but has no VALUE to
@@ -460,7 +461,7 @@ class MonoSpecializing {
             return true;
         }
         if (bt.type_definition.is_none()) { return false; }
-        let td: BoundDefinition = bt.type_definition.some;
+        let td: mut BoundDefinition = bt.type_definition.some;
         // CORE WRAPPERS: the IUniqueMangleName impl for List/Box/Option/Result/
         // Pair is injected by the core_builtin #specializing blocks gated on
         // `umangleable(<element>)` — so the wrapper is renderable EXACTLY when
@@ -480,7 +481,7 @@ class MonoSpecializing {
         if (is_core_wrapper) {
             let ai: mut i64 = 0;
             while (ai < cast<i64>(bt.generic_args.size())) {
-                let arg: BoundTypeArg = bt.generic_args.at(cast<u64>(ai)).some;
+                let arg: mut BoundTypeArg = bt.generic_args.at(cast<u64>(ai)).some;
                 if (!arg_is_value(arg)) {
                     if (!this.native_umangleable_type(arg_as_bound_type(arg))) { return false; }
                 }
@@ -496,9 +497,9 @@ class MonoSpecializing {
             if (td is BoundDefinition.interface_def) { name = td.interface_def.full_name; }
             if (string_length(name) > 0) {
                 let mangled: string = MonomorphizePass.mangle_generic_name(name, bt.generic_args);
-                let spec_sym: Option<BoundSymbol> = owner.model.some.global_scope.lookup_type_in_scope(mangled);
+                let spec_sym: Option<mut BoundSymbol> = owner.model.some.global_scope.lookup_type_in_scope(mangled);
                 if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-                    let spec_bt: BoundType = spec_sym.some.type_sym.bound_type;
+                    let spec_bt: mut BoundType = spec_sym.some.type_sym.bound_type;
                     if (spec_bt.type_definition.is_some()) {
                         return this.def_has_unique_mangle_impl(spec_bt.type_definition.some);
                     }
@@ -509,18 +510,18 @@ class MonoSpecializing {
         return this.def_has_unique_mangle_impl(td);
     }
 
-    fun def_has_unique_mangle_impl(this, td: BoundDefinition) -> bool {
-        let impls: mut Option<_utils.List<BoundDefinition>> = new Option<_utils.List<BoundDefinition>>.none();
+    fun def_has_unique_mangle_impl(this, td: mut BoundDefinition) -> bool {
+        let impls: mut Option<_utils.List<mut BoundDefinition>> = new Option<_utils.List<mut BoundDefinition>>.none();
         if (td is BoundDefinition.class_def) {
-            impls = new Option<_utils.List<BoundDefinition>>.some(td.class_def.interface_impls);
+            impls = new Option<_utils.List<mut BoundDefinition>>.some(td.class_def.interface_impls);
         }
         if (td is BoundDefinition.enum_def) {
-            impls = new Option<_utils.List<BoundDefinition>>.some(td.enum_def.interface_impls);
+            impls = new Option<_utils.List<mut BoundDefinition>>.some(td.enum_def.interface_impls);
         }
         if (impls.is_none()) { return false; }
         let i: mut i64 = 0;
         while (i < cast<i64>(impls.some.size())) {
-            let d: BoundDefinition = impls.some.at(cast<u64>(i)).some;
+            let d: mut BoundDefinition = impls.some.at(cast<u64>(i)).some;
             if (d is BoundDefinition.impl_def) {
                 if (string_find(d.impl_def.interface_type.display_name(), "IUniqueMangleName") >= 0) { return true; }
             }
@@ -532,12 +533,12 @@ class MonoSpecializing {
     // A resolvable name for a concrete BoundType, for the meta type-token bridge
     // (get_or_assign_type_token / emperor_penguin_meta_get_type). Primitives and
     // concrete defs use their name; generic references use the mangled name.
-    fun bound_type_meta_name(this, bt: BoundType) -> string {
+    fun bound_type_meta_name(this, bt: mut BoundType) -> string {
         let owner: mut MonomorphizePass = this.owner.some;
         if (bt.type_definition.is_some()) {
             let def_name: string = bt.type_definition.some.get_name();
             let def_full: mut string = def_name;
-            let td: BoundDefinition = bt.type_definition.some;
+            let td: mut BoundDefinition = bt.type_definition.some;
             if (td is BoundDefinition.class_def) { def_full = td.class_def.full_name; }
             if (td is BoundDefinition.enum_def) { def_full = td.enum_def.full_name; }
             if (td is BoundDefinition.interface_def) { def_full = td.interface_def.full_name; }
@@ -553,16 +554,16 @@ class MonoSpecializing {
     // its AST fragment (source_impl_def) so pass 6 (vtables) and pass 8 (method
     // bodies) can process it. The fragment's `T` resolves in the specialized
     // class/enum scope.
-    fun inject_specializing_impl(mut this, frag: InterfaceImplementation, spec: BoundDefinition, global_scope: mut BoundScope) {
+    fun inject_specializing_impl(mut this, frag: mut InterfaceImplementation, spec: mut BoundDefinition, global_scope: mut BoundScope) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter inject_specializing_impl");
         if (spec is BoundDefinition.class_def) {
             let cls: mut BoundClassDefinition = spec.class_def;
             if (cls.scope.is_some()) {
-                let bound: Option<BoundDefinition> = owner.model.some.build_scopes_pass.bind_impl_def(frag, cls.scope.some);
+                let bound: mut Option<mut BoundDefinition> = owner.model.some.build_scopes_pass.bind_impl_def(frag, cls.scope.some);
                 if (bound.is_some() && bound.some is BoundDefinition.impl_def) {
                     let bi: mut BoundInterfaceImplementation = bound.some.impl_def;
-                    bi.source_impl_def = new Option<Definition>.some(new Definition.impl_def(frag));
+                    bi.source_impl_def = new Option<mut Definition>.some(new Definition.impl_def(frag));
                     // The injected impl is created in pass 3 (after pass 2 resolved
                     // the template's own impl params), so resolve its method params
                     // + return types here against the specialized class scope.
@@ -574,16 +575,16 @@ class MonoSpecializing {
         if (spec is BoundDefinition.enum_def) {
             let e: mut BoundEnumDefinition = spec.enum_def;
             if (e.scope.is_some()) {
-                let bound: Option<BoundDefinition> = owner.model.some.build_scopes_pass.bind_impl_def(frag, e.scope.some);
+                let bound: mut Option<mut BoundDefinition> = owner.model.some.build_scopes_pass.bind_impl_def(frag, e.scope.some);
                 if (bound.is_some() && bound.some is BoundDefinition.impl_def) {
                     let bi: mut BoundInterfaceImplementation = bound.some.impl_def;
-                    bi.source_impl_def = new Option<Definition>.some(new Definition.impl_def(frag));
+                    bi.source_impl_def = new Option<mut Definition>.some(new Definition.impl_def(frag));
                     this.resolve_injected_impl_methods_for_enum(frag, bi, e.scope.some, e);
                     e.interface_impls.push(bound.some);
                     let mdump: mut string = "";
                     let di: mut i64 = 0;
                     while (di < cast<i64>(bi.methods.size())) {
-                        let bm2: BoundDefinition = bi.methods.at(cast<u64>(di)).some;
+                        let bm2: mut BoundDefinition = bi.methods.at(cast<u64>(di)).some;
                         if (bm2 is BoundDefinition.function_def) {
                             mdump = mdump + bm2.function_def.name + "(";
                             let pi2: mut i64 = 0;
@@ -601,15 +602,15 @@ class MonoSpecializing {
         }
     }
 
-    fun resolve_injected_impl_methods(mut this, ast_impl: InterfaceImplementation, bound_impl: mut BoundInterfaceImplementation, scope: BoundScope, cls: BoundClassDefinition) {
+    fun resolve_injected_impl_methods(mut this, ast_impl: mut InterfaceImplementation, bound_impl: mut BoundInterfaceImplementation, scope: mut BoundScope, cls: mut BoundClassDefinition) {
         let owner: mut MonomorphizePass = this.owner.some;
         let fi: mut i64 = 0;
         while (fi < cast<i64>(ast_impl.functions.size())) {
-            let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+            let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
             if (ast_func_def is Definition.function_def) {
                 let mi: mut i64 = 0;
                 while (mi < cast<i64>(bound_impl.methods.size())) {
-                    let bound_method: BoundDefinition = bound_impl.methods.at(cast<u64>(mi)).some;
+                    let bound_method: mut BoundDefinition = bound_impl.methods.at(cast<u64>(mi)).some;
                     if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                         let bm: mut BoundFunctionDefinition = bound_method.function_def;
                         owner.model.some.resolve_types_pass.resolve_class_method_pair(ast_func_def.function_def, bm, scope, cls);
@@ -622,15 +623,15 @@ class MonoSpecializing {
         }
     }
 
-    fun resolve_injected_impl_methods_for_enum(mut this, ast_impl: InterfaceImplementation, bound_impl: mut BoundInterfaceImplementation, scope: BoundScope, e: BoundEnumDefinition) {
+    fun resolve_injected_impl_methods_for_enum(mut this, ast_impl: mut InterfaceImplementation, bound_impl: mut BoundInterfaceImplementation, scope: mut BoundScope, e: mut BoundEnumDefinition) {
         let owner: mut MonomorphizePass = this.owner.some;
         let fi: mut i64 = 0;
         while (fi < cast<i64>(ast_impl.functions.size())) {
-            let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+            let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
             if (ast_func_def is Definition.function_def) {
                 let mi: mut i64 = 0;
                 while (mi < cast<i64>(bound_impl.methods.size())) {
-                    let bound_method: BoundDefinition = bound_impl.methods.at(cast<u64>(mi)).some;
+                    let bound_method: mut BoundDefinition = bound_impl.methods.at(cast<u64>(mi)).some;
                     if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                         let bm: mut BoundFunctionDefinition = bound_method.function_def;
                         owner.model.some.resolve_types_pass.resolve_enum_method_pair(ast_func_def.function_def, bm, scope, e);

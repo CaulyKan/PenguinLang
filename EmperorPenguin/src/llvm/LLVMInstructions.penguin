@@ -7,10 +7,14 @@ class LLVMInstructions {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -316,7 +320,7 @@ class LLVMInstructions {
             if (em.string_starts_with(reg_alloca_type, "%class.") || em.string_starts_with(reg_alloca_type, "%enum.")) {
                 store_type = reg_alloca_type;
             }
-            let coerced: string = em.values.coerce_operand(src_resolved, store_type);
+            let coerced: string = em.values.coerce_numeric(src_resolved, inst.src.get_ir_type(), store_type);
             this.emit_line("  store " + store_type + " " + coerced + ", ptr " + alloca_name);
             // The register now holds unrelated content — its inline-field
             // provenance (struct_field_sources) is stale and must not divert
@@ -364,7 +368,7 @@ class LLVMInstructions {
             let coerced: string = em.values.coerce_operand(src_resolved, llvm_type);
             em.reg_map.push(new RegMapping(dest_name, coerced));
         } else {
-            let coerced: string = em.values.coerce_operand(src_resolved, llvm_type);
+            let coerced: string = em.values.coerce_numeric(src_resolved, inst.src.get_ir_type(), llvm_type);
             // Self-assign normalization guard: an immutable register lowered
             // straight into its own SSA name (BINOP result named after the
             // user variable, e.g. `%t2 = add i64 %a, %b` for `let t2 = a+b`)
@@ -401,6 +405,13 @@ class LLVMInstructions {
         let em: mut LLVMEmitter = this.emitter.some;
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter emit_cast(inst=" + inst.display() + ")");
  }
+        // A cast whose RESULT type is void produces no value at all: `void` is
+        // only legal as a function result, so any instruction defining it is
+        // invalid IR (`add void 0, %x`). This shows up for generic code
+        // instantiated with T = void (e.g. an event payload), where a
+        // `cast<mut T>(x)` is a pure no-op. Skip emission — the result register
+        // is never read.
+        if (inst.to_type == "void") { return; }
         let result_name: string = inst.result.display();
         let operand_resolved: mut string = em.values.resolve_value(inst.operand);
         let from_ir_type: string = inst.from_type;
@@ -510,6 +521,25 @@ class LLVMInstructions {
             return;
         }
 
+        // Numeric -> numeric: the SOURCE's IR type is the only place the
+        // signed/unsigned distinction survives (LLVM type names cannot tell u8
+        // from i8). Converting through coerce_numeric sign-extends a signed
+        // source — the `wait <negative>` desugar's `cast<i64>` of an i32 -1 must
+        // stay -1 instead of becoming 4294967295 — zero-extends an unsigned one,
+        // truncates when narrowing, and uses the float opcodes (sitofp/uitofp/
+        // fptosi/fpext/fptrunc) when either side is floating. This is the
+        // cast-side half of the F2 numeric-conversion cleanup (the same helper
+        // emit_assign/emit_ret/emit_call-args use).
+        if (em.values.is_numeric_llvm_type(from_llvm) && em.values.is_numeric_llvm_type(to_llvm)
+            && from_llvm != to_llvm) {
+            let converted: string = em.values.coerce_numeric(operand_resolved, inst.from_type, to_llvm);
+            if (to_llvm == "float" || to_llvm == "double") {
+                this.emit_line("  " + result_name + " = fadd " + to_llvm + " 0.0, " + converted);
+            } else {
+                this.emit_line("  " + result_name + " = add " + to_llvm + " 0, " + converted);
+            }
+            return;
+        }
         let cast_op: string = em.cast_op(from_llvm, to_llvm);
         if (from_llvm == to_llvm) {
             if (from_llvm == "ptr") {
@@ -518,6 +548,26 @@ class LLVMInstructions {
                 // coerce_operand calls (e.g. a struct store of this value)
                 // need the registered type to emit the ptr->struct load.
                 em.values.register_llvm_type(result_name, "ptr");
+            } else if (em.string_starts_with(to_llvm, "%enum.") || em.string_starts_with(to_llvm, "%class.") || em.string_starts_with(to_llvm, "%struct.")) {
+                // Aggregate identity cast (e.g. a mutability-only re-view of an
+                // enum / value class): `add <aggregate> 0, x` is NOT valid LLVM
+                // IR — the +0 idiom only exists for integer/float types. The
+                // value is unchanged, so alias the coerced struct value, or
+                // store it into the register's promoted struct home when the
+                // register has one (same pattern as emit_const's enum arm).
+                let coerced: string = em.values.coerce_operand(operand_resolved, to_llvm);
+                if (em.gcscan.is_mutable_reg(result_name)) {
+                    let alloca_name: string = em.values.get_alloca_name(result_name);
+                    this.emit_line("  store " + to_llvm + " " + coerced + ", ptr " + alloca_name);
+                } else {
+                    let phome: string = em.objects.promoted_struct_home(result_name);
+                    if (phome != "") {
+                        this.emit_line("  store " + to_llvm + " " + coerced + ", ptr " + phome);
+                    } else {
+                        em.reg_map.push(new RegMapping(result_name, coerced));
+                    }
+                }
+                em.values.register_llvm_type(result_name, to_llvm);
             } else {
                 this.emit_line("  " + result_name + " = add " + to_llvm + " 0, " + operand_resolved);
             }
@@ -655,19 +705,47 @@ class LLVMInstructions {
                     return;
                 }
             }
-            let operand_llvm_type: string = em.types.ir_type_to_llvm(inst.left.get_ir_type());
+            // Numeric comparison: do NOT coerce both sides to the LEFT
+            // operand's type (the old path emitted `zext i32 ... to double` /
+            // `trunc double ... to i32` for mixed int/float pairs — clang
+            // rejects both — and zero-extended a signed right side in mixed
+            // width integer comparisons: `0 < -1i32` compared as
+            // `0 < 4294967295`). Promote per the usual numeric rule:
+            // double > float > wider integer, then convert each side from ITS
+            // OWN IR type (sign-aware).
+            let left_ir_type: string = inst.left.get_ir_type();
+            let right_ir_type: string = inst.right.get_ir_type();
+            let left_eff: string = em.values.effective_numeric_llvm_type(left_resolved, left_ir_type);
+            let right_eff: string = em.values.effective_numeric_llvm_type(right_resolved, right_ir_type);
+            let common: string = em.values.numeric_common_llvm_type(left_eff, right_eff);
+            if (common != "") {
+                let common_ir: mut string = "i64";
+                if (common == "double") { common_ir = "f64"; }
+                if (common == "float") { common_ir = "f32"; }
+                let coerced_left: string = em.values.coerce_numeric(left_resolved, left_ir_type, common);
+                let coerced_right: string = em.values.coerce_numeric(right_resolved, right_ir_type, common);
+                let llvm_op: string = binop_to_llvm(inst.op, common_ir);
+                this.emit_line("  " + result_name + " = " + llvm_op + " " + common + " " + coerced_left + ", " + coerced_right);
+                em.icmp_results.push(result_name);
+                em.values.register_llvm_type(result_name, "i1");
+                return;
+            }
+            let operand_llvm_type: string = em.types.ir_type_to_llvm(left_ir_type);
             let coerced_left: string = em.values.coerce_operand(left_resolved, operand_llvm_type);
             let coerced_right: string = em.values.coerce_operand(right_resolved, operand_llvm_type);
-            let llvm_op: string = binop_to_llvm(inst.op, inst.left.get_ir_type());
+            let llvm_op: string = binop_to_llvm(inst.op, left_ir_type);
             this.emit_line("  " + result_name + " = " + llvm_op + " " + operand_llvm_type + " " + coerced_left + ", " + coerced_right);
             em.icmp_results.push(result_name);
             em.values.register_llvm_type(result_name, "i1");
             return;
         }
 
-        // Coerce operands to expected LLVM type
-        let coerced_left: string = em.values.coerce_operand(left_resolved, llvm_type);
-        let coerced_right: string = em.values.coerce_operand(right_resolved, llvm_type);
+        // Coerce operands to expected LLVM type. Each operand converts from
+        // its OWN IR type (sign-aware; int<->float through sitofp/uitofp/
+        // fpext) — the unannotated literal default is i32, so `f + 1` reaches
+        // here with an i32 right operand and a double result type.
+        let coerced_left: string = em.values.coerce_numeric(left_resolved, inst.left.get_ir_type(), llvm_type);
+        let coerced_right: string = em.values.coerce_numeric(right_resolved, inst.right.get_ir_type(), llvm_type);
 
         let llvm_op: string = binop_to_llvm(inst.op, inst.ir_type);
         this.emit_line("  " + result_name + " = " + llvm_op + " " + llvm_type + " " + coerced_left + ", " + coerced_right);
@@ -698,7 +776,7 @@ class LLVMInstructions {
         let operand_resolved: string = em.values.resolve_value(inst.operand);
         let llvm_type: string = em.types.ir_type_to_llvm(inst.ir_type);
         if (inst.op == "neg") {
-            let coerced: string = em.values.coerce_operand(operand_resolved, llvm_type);
+            let coerced: string = em.values.coerce_numeric(operand_resolved, inst.operand.get_ir_type(), llvm_type);
             if (em.types.is_float_type(inst.ir_type)) {
                 // Float negation: LLVM requires fsub with a float zero ("0.0")
                 this.emit_line("  " + result_name + " = fsub " + llvm_type + " 0.0, " + coerced);
@@ -709,7 +787,7 @@ class LLVMInstructions {
             return;
         }
         if (inst.op == "plus") {
-            let coerced: string = em.values.coerce_operand(operand_resolved, llvm_type);
+            let coerced: string = em.values.coerce_numeric(operand_resolved, inst.operand.get_ir_type(), llvm_type);
             this.emit_line("  " + result_name + " = freeze " + llvm_type + " " + coerced);
             em.values.register_llvm_type(result_name, llvm_type);
             return;
@@ -728,7 +806,7 @@ class LLVMInstructions {
             return;
         }
         if (inst.op == "bitnot") {
-            let coerced: string = em.values.coerce_operand(operand_resolved, llvm_type);
+            let coerced: string = em.values.coerce_numeric(operand_resolved, inst.operand.get_ir_type(), llvm_type);
             this.emit_line("  " + result_name + " = xor " + llvm_type + " " + coerced + ", -1");
             em.values.register_llvm_type(result_name, llvm_type);
             return;
@@ -784,6 +862,18 @@ class LLVMInstructions {
                 let zext_tmp: string = em.values.next_tmp();
                 this.emit_line("  " + zext_tmp + " = zext i1 " + val_resolved + " to " + llvm_type);
                 val_resolved = zext_tmp;
+            }
+            // Numeric width/kind mismatch between the value and the declared
+            // return type: the unannotated integer-literal default is i32
+            // (F2i), an if/code-block expression keeps its branch's bound type,
+            // and a mixed expression may hand back an int where the function
+            // returns a float (`return 1;` in an f64 function). Widen/truncate/
+            // convert here the same way `emit_assign` does — sign-aware, with
+            // sitofp/uitofp for int->float.
+            let actual_ret: string = em.values.get_llvm_type(val_resolved);
+            if (actual_ret != "" && actual_ret != llvm_type
+                && em.values.is_numeric_llvm_type(actual_ret) && em.values.is_numeric_llvm_type(llvm_type)) {
+                val_resolved = em.values.coerce_numeric(val_resolved, inst.value.get_ir_type(), llvm_type);
             }
             // Value-class return (llvm ptr in the value model): the resolved
             // value may be a loaded STRUCT (mutable reg / struct SSA) — return
@@ -882,15 +972,23 @@ class LLVMInstructions {
  }
         let value_resolved: string = em.values.resolve_value(inst.value);
         let value_type: string = inst.value.get_ir_type();
-        let llvm_type: mut string = em.types.ir_type_to_llvm(value_type);
+        // The store's type is the GLOBAL's declared type, not the value's:
+        // `gd: f64 = 2` or `gd = f` (f: f32) must store a double. GLOBAL_STORE
+        // carries no type of its own — consult the precollect table (falling
+        // back to the value type for an unknown global).
+        let sanitized_global: string = sanitize_name(inst.global_name);
+        let declared_type: mut string = value_type;
+        let declared: Option<string> = em.global_ir_types.get_opt(sanitized_global);
+        if (declared.is_some()) { declared_type = declared.some; }
+        let llvm_type: mut string = em.types.ir_type_to_llvm(declared_type);
         // A value-class global stores the STRUCT inline: coerce the value
         // (ptr->struct load) and store the whole struct.
         if (llvm_type == "ptr") {
-            let vc: string = em.types.value_class_struct_type(value_type);
+            let vc: string = em.types.value_class_struct_type(declared_type);
             if (string_length(vc) > 0) { llvm_type = vc; }
         }
-        let coerced: string = em.values.coerce_operand(value_resolved, llvm_type);
-        let global_name: string = "@" + sanitize_name(inst.global_name);
+        let coerced: string = em.values.coerce_numeric(value_resolved, value_type, llvm_type);
+        let global_name: string = "@" + sanitized_global;
         this.emit_line("  store " + llvm_type + " " + coerced + ", ptr " + global_name);
     }
 }

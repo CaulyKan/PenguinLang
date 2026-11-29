@@ -71,7 +71,7 @@ class LspMain {
     }
 
     // Push one request into the compile actor's Fifo.
-    fun kick(mut this, kind: i64, msg: LspMessage, uri: string, path: string, text: string) {
+    fun kick(mut this, kind: i64, msg: mut LspMessage, uri: string, path: string, text: string) {
         let m: mut LspCompileMsg = new LspCompileMsg();
         m.kind = kind;
         m.uri = uri;
@@ -86,7 +86,7 @@ class LspMain {
     // method): the compile actor answers it strictly behind every pending
     // transaction and query — the whole outbound stream stays totally
     // ordered (a shutdown response can never overtake an earlier query's).
-    fun kick_lifecycle(mut this, msg: LspMessage, exit_code: i64) {
+    fun kick_lifecycle(mut this, msg: mut LspMessage, exit_code: i64) {
         let m: mut LspCompileMsg = new LspCompileMsg();
         m.kind = 3;
         m.msg = msg;

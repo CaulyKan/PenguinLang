@@ -28,7 +28,7 @@ All token types in PenguinLang:
 | Operators | `Minus`/`MinusAssign`, `Arrow`, `Bang`/`BangEqual`, `NotAsync`, `NotMut`, `NotPure`, `Star`/`StarAssign`, `Slash`/`SlashAssign`, `Percent`/`PercentAssign`, `Ampersand`/`AmpersandAmpersand`/`AmpersandAssign`, `Caret`/`CaretAssign`, `Plus`/`PlusAssign`, `Less`/`LessEqual`, `Assign`, `ColonAssign`, `EqualEqual`, `Greater`/`GreaterEqual`, `Pipe`/`PipeAssign`/`PipePipe`, `Tilde` |
 | Delimiters | `Comma`, `Semicolon`, `Colon`, `Dot`, `Ellipsis`, `LParen`, `RParen`, `ArrayBracket` (`[]`), `LBrace`, `RBrace`, `Hash` |
 | Keywords | `Async`, `Async_fun`, `AutoKw`, `Bool`, `Break`, `Cast`, `UnsafeCast`, `Char`, `Class`, `Continue`, `Double`, `Else`, `ElifKw`, `Enum`, `Extern`, `Export`, `False`, `Float`, `For`, `Fun`, `I8`-`I64`, `U8`-`U64`, `If`, `Impl`, `In`, `Initial`, `Interface`, `Is`, `Let`, `Mut`, `Namespace`, `New`, `Pure`, `Return`, `SelfKw`, `StringKw`, `TemplateKw`, `ThisKw`, `True`, `TypeKw`, `Using`, `Void`, `Wait`, `While`, `Yield` |
-| Port/concurrency vocabulary | `Connect`, `ConstructKw`, `Tick`, `TryKw`, `CatchKw`, `Input`, `Output` |
+| Port/concurrency vocabulary | `Connect`, `ConstructKw`, `TryKw`, `CatchKw`, `Input`, `Output` |
 
 ### The Token Class
 
@@ -96,7 +96,7 @@ All AST nodes provide a `build_text()` method; expression, statement, and defini
 | `new_expr` | NewExpression | `type_name: string`, `generic_args: List<TypeSpecifier>`, `arguments: List<Expression>` | new expression |
 | `lambda_expr` | LambdaFunctionExpression | `parameters`, `return_type`, `body`, `is_async` | lambda function |
 | `spawn_async` | SpawnAsyncExpression | `expression: Option<Expression>` | async spawn |
-| `wait_expr` | WaitExpression | `expression: Option<Expression>`, `is_tick_unit: bool` (always false — the parser produces no `tick`-keyword form) | wait expression |
+| `wait_expr` | WaitExpression | `expression: Option<Expression>` | wait expression |
 | `void_literal` | VoidLiteralExpression | `value: string` | void literal |
 | `meta_call` | MetaCallExpression | `func_name: string`, `arguments: List<Expression>`, `trailing_block_raw: Option<string>`, `trailing_definition: Option<Definition>` | `#fun(...)` meta call |
 | `specializing_impl` | SpecializingImplExpression | `impl_def: Option<InterfaceImplementation>`, `slot: i64` | conditional impl statement inside a `#specializing` block |

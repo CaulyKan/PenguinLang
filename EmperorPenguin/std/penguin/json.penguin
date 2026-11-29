@@ -197,13 +197,17 @@ enum JsonValue {
 // ---------------------------------------------------------------------------
 class JsonWriter {
     impl __builtin.IReferenceType;
-    sb: mut __builtin.StringBuilder;
+    // Fields follow the receiver (Auto): writes happen only in mut-this
+    // methods (the emit surface); the one immutable-receiver method,
+    // to_string(), only reads sb through StringBuilder's immutable
+    // to_string — no interior mutability needed.
+    sb: __builtin.StringBuilder;
     // first[k] = 1 while container level k (0 = outermost) has emitted no value
     // yet, so no leading comma. depth = number of open containers.
-    first: mut std.Vector<u8>;
-    depth: mut i64 = 0;
+    first: std.Vector<u8>;
+    depth: i64 = 0;
     // After key() the next value belongs to that key (no comma emitted).
-    pending_key: mut bool = false;
+    pending_key: bool = false;
 
     fun new(mut this) {
         this.sb = new __builtin.StringBuilder();
@@ -399,7 +403,10 @@ fun _json_unescape(s: string) -> string {
 class JsonReader {
     impl __builtin.IReferenceType;
     text: string;
-    pos: mut i64 = 0;
+    // Fields follow the receiver (Auto): the parse cursor is written only
+    // by mut-this methods (the _parse_*/_advance chain); the immutable
+    // readers (_peek_code/_is_digit_code/_is_number_code) only read it.
+    pos: i64 = 0;
     len: i64;
 
     fun new(mut this, text: string) {

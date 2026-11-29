@@ -305,7 +305,7 @@ class LspCompileActor {
                 continue;
             }
             // Fold the consecutive non-query segment [i, j).
-            let folds: mut std.HashMap<string, LspDocFold> = new std.HashMap<string, LspDocFold>();
+            let folds: mut std.HashMap<string, mut LspDocFold> = new std.HashMap<string, mut LspDocFold>();
             let order: mut _utils.List<string> = new _utils.List<string>();
             let j: mut i64 = i;
             while (j < cast<i64>(batch.size())) {
@@ -313,7 +313,7 @@ class LspCompileActor {
                 if (mm.kind == LSPMSG_QUERY || mm.kind == LSPMSG_LIFECYCLE) {
                     break;
                 }
-                let f: __builtin.Option<LspDocFold> = folds.get(mm.uri);
+                let f: __builtin.Option<mut LspDocFold> = folds.get(mm.uri);
                 if (f.is_none()) {
                     folds.put(mm.uri, new LspDocFold());
                     order.push(mm.uri);
@@ -331,7 +331,7 @@ class LspCompileActor {
 
     // ── the incremental transaction (one per affected session) ───────────
 
-    fun apply_folds(mut this, folds: std.HashMap<string, LspDocFold>, order: _utils.List<string>, config: LspWorkspaceConfig) {
+    fun apply_folds(mut this, folds: std.HashMap<string, mut LspDocFold>, order: _utils.List<string>, config: LspWorkspaceConfig) {
         // 1) Fold into the editor-state snapshot.
         let oi: mut i64 = 0;
         while (oi < cast<i64>(order.size())) {
@@ -382,7 +382,7 @@ class LspCompileActor {
     }
 
     // The single serialized incremental transaction for one session.
-    fun run_transaction(mut this, key: string, plan: LspCompilePlan, folds: std.HashMap<string, LspDocFold>, order: _utils.List<string>) {
+    fun run_transaction(mut this, key: string, plan: LspCompilePlan, folds: std.HashMap<string, mut LspDocFold>, order: _utils.List<string>) {
         let entry_opt: __builtin.Option<LspSessionEntry> = this.sessions.get(key);
         let fresh: bool = entry_opt.is_none();
         let sess: mut LspSessionEntry = if (fresh) { new LspSessionEntry() } else { entry_opt.some };
@@ -523,7 +523,7 @@ class LspCompileActor {
 
     // Post-compile bookkeeping: session registration, index rebuild on a
     // clean result, diagnostics publication.
-    fun after_compile(mut this, key: string, sess: mut LspSessionEntry, result: emperor.BoundCompilationUnit, folds: std.HashMap<string, LspDocFold>, order: _utils.List<string>, plan: LspCompilePlan) {
+    fun after_compile(mut this, key: string, sess: mut LspSessionEntry, result: emperor.BoundCompilationUnit, folds: std.HashMap<string, mut LspDocFold>, order: _utils.List<string>, plan: LspCompilePlan) {
         // Single-file sessions die with their last document: retire instead
         // of registering (a later didOpen of the same path builds fresh).
         if (sess.is_single) {
@@ -566,7 +566,7 @@ class LspCompileActor {
     // its — empty — frame); unopened project files that previously carried
     // non-empty published diagnostics receive an EMPTY set once their errors
     // are gone (the workspace clear notification).
-    fun publish(mut this, sess: LspSessionEntry, errors: _utils.List<emperor.SemanticError>, folds: std.HashMap<string, LspDocFold>, order: _utils.List<string>, plan: LspCompilePlan) {
+    fun publish(mut this, sess: LspSessionEntry, errors: _utils.List<emperor.SemanticError>, folds: std.HashMap<string, mut LspDocFold>, order: _utils.List<string>, plan: LspCompilePlan) {
         // 1) Collect the publish targets: every folded-open path plus every
         //    project-source path that is currently open (deduplicated).
         let targets: mut std.HashMap<string, bool> = new std.HashMap<string, bool>();

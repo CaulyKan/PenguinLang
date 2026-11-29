@@ -14,7 +14,7 @@ class C {}
 class B_C_ { fun tag(this) -> string { return "flat"; } }
 #template(T: type) class Wrap {
     v: T;
-    fun new(mut this, v: T) { this.v = v; }
+    fun new(mut this, v: T) { this.v = cast<mut T>(v); }
     fun tag(this) -> string { return this.v.tag(); }
 }
 initial {

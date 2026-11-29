@@ -5,17 +5,21 @@
 namespace emperor {
 
 class ValidateControlFlowPass {
-    // 本 pass 专属状态（原 SemanticModel._current_validating_func 迁入）
-    _current_validating_func: mut string = "";
+    // 本 pass 专属状态（原 SemanticModel._current_validating_func 迁入）。
+    // Follows the receiver (Auto): set by a plain assignment in the
+    // mut-this validate_control_flow_for_def; readers only read.
+    _current_validating_func: string = "";
     // 共享编译状态。Back-reference to the owning SemanticModel, wrapped in Option
     // to break the class-type cycle (SemanticModel -> ValidateControlFlowPass ->
     // SemanticModel) that otherwise overflows BabyPenguin's eager runtime-object
     // construction (MetaEngine.owner_model precedent). Set by the ctor; the dummy
     // `.none()` default only satisfies field-init rules (cannot reference `this`).
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // --- Pass 7: Validate Control Flow ---
@@ -34,14 +38,14 @@ class ValidateControlFlowPass {
         }
     }
 
-    fun validate_control_flow_for_def(mut this, def: BoundDefinition) {
+    fun validate_control_flow_for_def(mut this, def: mut BoundDefinition) {
         _utils.trace_enter("Enter validate_control_flow_for_def");
         // Batch 3.3a: per-processor guard (pass 9).
         if (BoundDefinition.get_pass_index(def) >= 9) { return; }
         if (def is BoundDefinition.function_def) {
-            let func: BoundFunctionDefinition = def.function_def;
+            let func: mut BoundFunctionDefinition = def.function_def;
             if (func.body.is_some() && func.symbol.is_some()) {
-                let sym: BoundFunctionSymbol = func.symbol.some;
+                let sym: mut BoundFunctionSymbol = func.symbol.some;
                 this._current_validating_func = func.name;
                 this.validate_expr_control_flow(func.body.some, sym.return_type, 0);
                 if (!this.model.some.type_registry.is_void(sym.return_type)) {
@@ -52,19 +56,19 @@ class ValidateControlFlowPass {
             }
         }
         if (def is BoundDefinition.initial_routine) {
-            let init: BoundInitialRoutineDefinition = def.initial_routine;
+            let init: mut BoundInitialRoutineDefinition = def.initial_routine;
             if (let ib := init.body.some) {
                 this.validate_expr_control_flow(ib, this.model.some.type_registry.void_type, 0);
             }
         }
         if (def is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = def.class_def;
+            let cls: mut BoundClassDefinition = def.class_def;
             for (let md in cls.methods) {
                 this.validate_control_flow_for_def(md);
             }
         }
         if (def is BoundDefinition.namespace_def) {
-            let ns: BoundNamespaceDefinition = def.namespace_def;
+            let ns: mut BoundNamespaceDefinition = def.namespace_def;
             for (let child in ns.children) {
                 this.validate_control_flow_for_def(child);
             }
@@ -72,7 +76,7 @@ class ValidateControlFlowPass {
         BoundDefinition.set_pass_index(def, 9);
     }
 
-    fun validate_expr_control_flow(mut this, expr: BoundExpression, ret_type: BoundType, loop_depth: i64) {
+    fun validate_expr_control_flow(mut this, expr: mut BoundExpression, ret_type: mut BoundType, loop_depth: i64) {
         _utils.trace_enter("Enter validate_expr_control_flow");
         if (expr is BoundExpression.code_block) {
             let cb: BoundCodeBlockExpression = expr.code_block;
@@ -130,26 +134,23 @@ class ValidateControlFlowPass {
         }
     }
 
-    fun validate_stmt_control_flow(mut this, stmt: BoundStatement, ret_type: BoundType, loop_depth: i64) {
+    fun validate_stmt_control_flow(mut this, stmt: mut BoundStatement, ret_type: mut BoundType, loop_depth: i64) {
         _utils.trace_enter("Enter validate_stmt_control_flow");
         if (stmt is BoundStatement.return_stmt) {
             let ret: BoundReturnStatement = stmt.return_stmt;
             if (let rv := ret.value.some) {
                 this.validate_expr_control_flow(rv, ret_type, loop_depth);
-                let value_type: BoundType = rv.get_bound_type();
-                // Integer literals coerce to any integer return type (BabyPenguin
-                // allows `return 5` for a u8 function; the literal defaults to i64).
-                // Guard the `.literal` access via an if-expression: `&&` does not
-                // short-circuit in PenguinLang, so a bare `is && .literal` would
-                // cast non-literal returns and crash.
-                let is_int_lit: bool = if (rv is BoundExpression.literal) {
-                    rv.literal.literal_kind is LiteralKind.IntegerLiteral
-                } else {
-                    false
-                };
-                let int_literal_coercion: bool = is_int_lit && this.model.some.type_registry.is_integer(ret_type);
-                if (!this.model.some.type_registry.is_void(ret_type) && !this.model.some.type_registry.can_implicitly_cast(value_type, ret_type) && !int_literal_coercion) {
-                    this.model.some.report_error(new ErrorCode.E_RETURN_TYPE_MISMATCH(), "Return type mismatch: expected " + ret_type.display_name() + " but got " + value_type.display_name() + " in " + this._current_validating_func, ret.location);
+                // Assignment compatibility (SemanticModel.check_store_type):
+                // the returned value must be of the declared return type or
+                // implicitly convertible to it — the E_RETURN_TYPE_MISMATCH
+                // this pass always reported — and a literal is judged by its
+                // value (out of range: E_TYPE_MISMATCH; pass 8 has already
+                // given a fitting literal the return type). The expression
+                // the check returns is dropped: the statement is built, only
+                // its diagnostic is wanted here.
+                if (!this.model.some.type_registry.is_void(ret_type)) {
+                    let _checked: mut BoundExpression = this.model.some.check_store_type(
+                        new StoreSite.return_value(), rv, ret_type, this._current_validating_func, 0, ret.location);
                 }
             }
         }
@@ -208,12 +209,12 @@ class ValidateControlFlowPass {
     // { return a; } else { return b; }; }` (block-like statement + trailing
     // `;`) would be judged as not returning, while the same body without the
     // semicolon passes.
-    fun is_empty_stmt(this, stmt: BoundStatement) -> bool {
+    fun is_empty_stmt(this, stmt: mut BoundStatement) -> bool {
         if (stmt is BoundStatement.expression) {
             let es: BoundExpressionStatement = stmt.expression;
             if (es.expression.is_none()) { return true; }
             if (es.expression.some is BoundExpression.literal) {
-                let lit: BoundLiteralExpression = es.expression.some.literal;
+                let lit: mut BoundLiteralExpression = es.expression.some.literal;
                 if (lit.literal_kind is LiteralKind.VoidLiteral) { return true; }
             }
         }
@@ -223,19 +224,19 @@ class ValidateControlFlowPass {
     // The last statement that carries control flow: scans back past trailing
     // empty statements. none when every statement is empty (or the list is
     // empty).
-    fun last_effective_stmt(this, stmts: _utils.List<BoundStatement>) -> Option<BoundStatement> {
+    fun last_effective_stmt(this, stmts: _utils.List<mut BoundStatement>) -> mut Option<mut BoundStatement> {
         let i: mut i64 = cast<i64>(stmts.size()) - 1;
         while (i >= 0) {
-            let s: BoundStatement = stmts.at(cast<u64>(i)).some;
+            let s: mut BoundStatement = stmts.at(cast<u64>(i)).some;
             if (!this.is_empty_stmt(s)) {
-                return new Option<BoundStatement>.some(s);
+                return new Option<mut BoundStatement>.some(s);
             }
             i = i - 1;
         }
-        return new Option<BoundStatement>.none();
+        return new Option<mut BoundStatement>.none();
     }
 
-    fun expr_always_returns(this, expr: BoundExpression) -> bool {
+    fun expr_always_returns(this, expr: mut BoundExpression) -> bool {
         _utils.trace_enter("Enter expr_always_returns");
         if (expr is BoundExpression.code_block) {
             let cb: BoundCodeBlockExpression = expr.code_block;
@@ -254,7 +255,7 @@ class ValidateControlFlowPass {
         return false;
     }
 
-    fun stmt_always_returns(this, stmt: BoundStatement) -> bool {
+    fun stmt_always_returns(this, stmt: mut BoundStatement) -> bool {
         _utils.trace_enter("Enter stmt_always_returns");
         if (stmt is BoundStatement.return_stmt) { return true; }
         if (stmt is BoundStatement.expression) {
@@ -298,12 +299,12 @@ class ValidateControlFlowPass {
     fun get_field_mutability(this, ma: BoundMemberAccessExpression) -> Mutability {
         _utils.trace_enter("Enter get_field_mutability");
         if (ma.base_expr.is_some() && ma.member_symbol.is_some()) {
-            let ms: BoundSymbol = ma.member_symbol.some;
+            let ms: mut BoundSymbol = ma.member_symbol.some;
             if (ms is BoundSymbol.variable && ms.variable.variable_kind is VariableSymbolKind.Field) {
-                let base_type: BoundType = ma.base_expr.some.get_bound_type();
+                let base_type: mut BoundType = ma.base_expr.some.get_bound_type();
                 if (let td := base_type.type_definition.some) {
                     if (td is BoundDefinition.class_def) {
-                        let cls: BoundClassDefinition = td.class_def;
+                        let cls: mut BoundClassDefinition = td.class_def;
                         // Delegate the field scan to the shared helper (M9 merge):
                         // the field-lookup loop is identical to
                         // BindExpressionsPass.get_field_mutability_from_class.
@@ -315,10 +316,10 @@ class ValidateControlFlowPass {
         return new Mutability.Mutable();
     }
 
-    fun is_literal_true(this, opt: Option<BoundExpression>) -> bool {
+    fun is_literal_true(this, opt: Option<mut BoundExpression>) -> bool {
         _utils.trace_enter("Enter is_literal_true");
         if (opt.is_none()) { return false; }
-        let expr: BoundExpression = opt.some;
+        let expr: mut BoundExpression = opt.some;
         if (expr is BoundExpression.literal) {
             if (expr.literal.literal_kind is LiteralKind.BoolLiteral && expr.literal.value == "true") {
                 return true;

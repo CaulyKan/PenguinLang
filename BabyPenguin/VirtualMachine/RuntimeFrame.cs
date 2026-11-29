@@ -1531,9 +1531,14 @@ namespace BabyPenguin.VirtualMachine
         private IType ResolveArrayType(string irType)
         {
             var elemName = irType["array<".Length..^1];
-            var elemNode = Model.ResolveTypeNode(elemName);
-            if (elemNode != null)
-                return Model.GetArrayTypeNode(elemNode).ToType(Mutability.Mutable);
+            // The element text may carry the F3-A `mut ` prefix
+            // (`array<mut RFoo>`): ResolveType parses it, the array NODE keeps
+            // the element view. Runtime storage is unaffected either way.
+            var elemType = Model.ResolveType(elemName);
+            if (elemType?.TypeNode != null)
+                return Model.GetArrayTypeNode(elemType.TypeNode,
+                    elemType.IsMutable == Mutability.Mutable ? Mutability.Mutable : Mutability.Auto)
+                    .ToType(Mutability.Mutable);
             return Model.BasicTypeNodes.Void.ToType(Mutability.Immutable);
         }
 

@@ -10,7 +10,7 @@ class FieldLayout {
     llvm_type: string = "";
     byte_offset: i64 = 0;
     field_index: i64 = 0;
-    bound_type: Option<BoundType> = new Option<BoundType>.none();
+    bound_type: Option<mut BoundType> = new Option<mut BoundType>.none();
 
     fun new(mut this, field_name: string, llvm_type: string, byte_offset: i64, field_index: i64) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(field_name=" + cast<string>(field_name) + ", llvm_type=" + cast<string>(llvm_type) + ", byte_offset=" + cast<string>(byte_offset) + ", field_index=" + cast<string>(field_index) + ")");
@@ -28,7 +28,9 @@ class FieldLayout {
 
 class InterfaceVTable {
     interface_name: string = "";
-    method_ptrs: mut _utils.List<string> = new _utils.List<string>();
+    // Follows the receiver (Auto): filled via iface_vtable.method_ptrs.push(...)
+    // on mut locals (LLVMTypes vtable collection).
+    method_ptrs: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this, interface_name: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(interface_name=" + cast<string>(interface_name) + ")");
@@ -51,24 +53,31 @@ class ArrayMetaEntry {
     stride: i64 = 0;
     // Value-class element: slots hold the struct INLINE (whole-struct copies
     // in/out, ICopy value semantics) and get/set operate through memcpy.
-    is_value_elem: mut bool = false;
+    // is_value_elem/refmap_ints follow the receiver (Auto): plain
+    // assignments on a mut local right after construction (LLVMValues
+    // ensure_array_meta); readers only read.
+    is_value_elem: bool = false;
     refmap_name: string = "";
     // Serialized refmap program (without the leading total-length slot).
-    refmap_ints: mut _utils.List<i64> = new _utils.List<i64>();
+    refmap_ints: _utils.List<i64> = new _utils.List<i64>();
 }
 
 class ClassLayout {
     type_name: string = "";
     is_value_type: bool = true;
     llvm_struct_type: string = "";
-    fields: mut _utils.List<FieldLayout> = new _utils.List<FieldLayout>();
-    sizeof_object: mut i64 = 0;
+    // fields/interface_vtables follow the receiver (Auto): filled via
+    // layout.<field>.push(...) on mut locals (LLVMTypes build_class_layout).
+    fields: _utils.List<FieldLayout> = new _utils.List<FieldLayout>();
+    // sizeof_object/is_building follow the receiver (Auto): plain
+    // assignments on the mut local layout during build.
+    sizeof_object: i64 = 0;
     has_metadata: bool = false;
-    interface_vtables: mut _utils.List<InterfaceVTable> = new _utils.List<InterfaceVTable>();
+    interface_vtables: _utils.List<InterfaceVTable> = new _utils.List<InterfaceVTable>();
     // True while the layout's fields/size are being computed (on-demand
     // recursive layout building). llvm_type_size on a building layout means a
     // value-type layout cycle — reported as E_SIZE_CYCLE.
-    is_building: mut bool = false;
+    is_building: bool = false;
 
     fun new(mut this, type_name: string, is_value_type: bool, has_metadata: bool) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(type_name=" + cast<string>(type_name) + ", is_value_type=" + cast<string>(is_value_type) + ", has_metadata=" + cast<string>(has_metadata) + ")");
@@ -99,7 +108,11 @@ class EnumVariantLayout {
     name: string = "";
     index: i64 = 0;
     payload_llvm_type: string = "";
-    payload_bound_type: mut Option<BoundType> = new Option<BoundType>.none();
+    // interior: back-filled through an IMMUTABLE binding
+    // (LLVMTypes: `let variant: EnumVariantLayout = ...` then
+    // variant.payload_bound_type = ...) — only the mut-field channel allows
+    // that write.
+    payload_bound_type: mut Option<mut BoundType> = new Option<mut BoundType>.none();
 
     fun new(mut this, name: string, index: i64, payload_llvm_type: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(name=" + cast<string>(name) + ", index=" + cast<string>(index) + ", payload_llvm_type=" + cast<string>(payload_llvm_type) + ")");
@@ -113,12 +126,15 @@ class EnumVariantLayout {
 class EnumLayout {
     type_name: string = "";
     llvm_struct_type: string = "";
-    variants: mut _utils.List<EnumVariantLayout> = new _utils.List<EnumVariantLayout>();
+    // variants/interface_vtables follow the receiver (Auto): filled via
+    // layout.<field>.push(...) on mut locals.
+    variants: _utils.List<EnumVariantLayout> = new _utils.List<EnumVariantLayout>();
     payload_llvm_type: string = "";
     has_payload: bool = false;
-    interface_vtables: mut _utils.List<InterfaceVTable> = new _utils.List<InterfaceVTable>();
-    // See ClassLayout.is_building.
-    is_building: mut bool = false;
+    interface_vtables: _utils.List<InterfaceVTable> = new _utils.List<InterfaceVTable>();
+    // See ClassLayout.is_building. Follows the receiver (plain assignments
+    // on the mut local layout).
+    is_building: bool = false;
 
     fun new(mut this, type_name: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(type_name=" + cast<string>(type_name) + ")");
@@ -133,8 +149,13 @@ class EnumLayout {
 }
 
 class StringLitEntry {
+    // interior: LLVMPlan renumbers literals AFTER registration, writing
+    // entry.id through an immutable binding (the entry is read out of
+    // em.string_lits, an immutable view) — only the mut-field channel
+    // allows that write.
     id: mut i64 = 0;
-    value: mut string = "";
+    // value follows the receiver (constructor-only).
+    value: string = "";
     fun new(mut this, id: i64, value: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(id=" + cast<string>(id) + ", value=" + cast<string>(value) + ")");
  }
@@ -147,9 +168,10 @@ class StringLitEntry {
     }
 }
 
+// Constructor-only fields (follow the receiver).
 class RegMapping {
-    ir_name: mut string = "";
-    llvm_value: mut string = "";
+    ir_name: string = "";
+    llvm_value: string = "";
     fun new(mut this, ir_name: string, llvm_value: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(ir_name=" + cast<string>(ir_name) + ", llvm_value=" + cast<string>(llvm_value) + ")");
  }
@@ -163,9 +185,10 @@ class RegMapping {
 // one reference: ref/string register, receiver mirror); "ptr @X_refmap" = an
 // inline struct home walked with that ref-map (value-class/enum register,
 // byval aggregate parameter, value-class parameter copy).
+// Constructor-only fields (follow the receiver).
 class GcSlotEntry {
-    addr: mut string = "";
-    map_operand: mut string = "";
+    addr: string = "";
+    map_operand: string = "";
     fun new(mut this, addr: string, map_operand: string) {
         this.addr = addr;
         this.map_operand = map_operand;
@@ -178,10 +201,11 @@ class GcSlotEntry {
 // straight into the destination's storage, avoiding a separate sret buffer and
 // the copy that overflowed mutable-reg allocas (the pass2 binding crash).
 class SretElision {
-    call_result: mut string = "";      // the CALL's result register (e.g. %t12)
-    dest_reg: mut string = "";         // the ASSIGN destination (e.g. %bound_init)
-    assign_index: mut i64 = 0;         // instruction index of the ASSIGN (to skip it)
-    callee_sret_llvm_type: mut string = "";  // LLVM struct type returned via sret
+    // Constructor-only fields (follow the receiver).
+    call_result: string = "";      // the CALL's result register (e.g. %t12)
+    dest_reg: string = "";         // the ASSIGN destination (e.g. %bound_init)
+    assign_index: i64 = 0;         // instruction index of the ASSIGN (to skip it)
+    callee_sret_llvm_type: string = "";  // LLVM struct type returned via sret
     fun new(mut this, call_result: string, dest_reg: string, assign_index: i64, callee_sret_llvm_type: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(call_result=" + cast<string>(call_result) + ", dest_reg=" + cast<string>(dest_reg) + ", assign_index=" + cast<string>(assign_index) + ")");
  }
@@ -192,10 +216,11 @@ class SretElision {
     }
 }
 
+// Constructor-only fields (follow the receiver).
 class TypeIdConstant {
-    global_name: mut string = "";
-    display_name: mut string = "";
-    len: mut i64 = 0;
+    global_name: string = "";
+    display_name: string = "";
+    len: i64 = 0;
     fun new(mut this, global_name: string, display_name: string, len: i64) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(global_name=" + cast<string>(global_name) + ", display_name=" + cast<string>(display_name) + ", len=" + cast<string>(len) + ")");
  }
@@ -207,23 +232,27 @@ class TypeIdConstant {
 
 class FuncParamTypes {
     func_name: string = "";
-    param_types: mut _utils.List<string> = new _utils.List<string>();
+    // Follows the receiver (Auto): param_types fills via fpt.param_types.push(...)
+    // on a mut local (precompute_function_signatures).
+    param_types: _utils.List<string> = new _utils.List<string>();
     // IR-level return type ("void", "i32", "ref<string>", ...) — needed by the
     // function-value thunk synthesis (ensure_funval) to mirror the callee's
     // sret/scalar return convention.
-    ret_ir_type: mut string = "void";
+    // ret_ir_type/first_param_is_this/first_param_mut_this follow the
+    // receiver: plain assignments on the mut local fpt.
+    ret_ir_type: string = "void";
     // True when the callee's first parameter is named "this" — the receiver.
     // The write-chain pre-scan uses this to decide whether a CALL's arg0 is a
     // method receiver (must alias the caller's slot) or a plain by-value
     // argument (copy).
-    first_param_is_this: mut bool = false;
+    first_param_is_this: bool = false;
     // True when that receiver is MUTABLE (`mut this`) — only a mut receiver
     // must alias its slot; an immutable-this method (`fun size(this)`)
     // semantically copies, so its receiver register stays promotable onto
     // the GC storage model (crossing a safepoint poll as a bare SSA load
     // left it reading a recycled-chunk tombstone — the 3c cover-retirement
     // crash in MonomorphizePass).
-    first_param_mut_this: mut bool = false;
+    first_param_mut_this: bool = false;
 
     fun new(mut this, func_name: string) {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter new(func_name=" + cast<string>(func_name) + ")");

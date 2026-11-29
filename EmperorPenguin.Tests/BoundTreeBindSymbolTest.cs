@@ -191,7 +191,7 @@ initial {
 initial {
     let source = ""fun callee(x: i64) -> i64 { return x; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 
     let definitions = result.definitions;
     if (definitions.size() > 0) {

@@ -39,7 +39,7 @@ class IRGenerator {
     }
 
     // Extract source location from a bound symbol (if available)
-    fun sym_loc(this, sym: Option<BoundSymbol>) -> SourceLocation {
+    fun sym_loc(this, sym: Option<mut BoundSymbol>) -> SourceLocation {
         _utils.trace_enter("Enter sym_loc");
         if (let s := sym.some) {
             if (s is BoundSymbol.variable) {
@@ -62,7 +62,7 @@ class IRGenerator {
         return this.make_loc(0, 0);
     }
 
-    fun sym_loc_func(this, sym: Option<BoundFunctionSymbol>) -> SourceLocation {
+    fun sym_loc_func(this, sym: Option<mut BoundFunctionSymbol>) -> SourceLocation {
         _utils.trace_enter("Enter sym_loc_func");
         if (sym.is_some()) {
             let l: SourceLocation = sym.some.location;
@@ -87,7 +87,7 @@ class IRGenerator {
         return module;
     }
 
-    fun lower_definition(mut this, def: BoundDefinition, module: mut IRModule) {
+    fun lower_definition(mut this, def: mut BoundDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_definition");
         if (def is BoundDefinition.function_def) {
             this.lower_function_def(def.function_def, module);
@@ -117,14 +117,14 @@ class IRGenerator {
         // do not generate IR code
     }
 
-    fun lower_impl_for_def(mut this, def: BoundInterfaceForImplementation, module: mut IRModule) {
+    fun lower_impl_for_def(mut this, def: mut BoundInterfaceForImplementation, module: mut IRModule) {
         _utils.trace_enter("Enter lower_impl_for_def");
         // Primitive interface impls (`impl IHash for i64 { ... }`): lower each
         // mangled method (`hash$$i64`) as a plain function — call sites resolve
         // to direct calls (no vtable dispatch for primitives).
         let mi: mut i64 = 0;
         while (mi < cast<i64>(def.methods.size())) {
-            let method_def: BoundDefinition = def.methods.at(cast<u64>(mi)).some;
+            let method_def: mut BoundDefinition = def.methods.at(cast<u64>(mi)).some;
             if (method_def is BoundDefinition.function_def) {
                 this.lower_function_def(method_def.function_def, module);
             }
@@ -132,7 +132,7 @@ class IRGenerator {
         }
     }
 
-    fun lower_namespace(mut this, def: BoundNamespaceDefinition, module: mut IRModule) {
+    fun lower_namespace(mut this, def: mut BoundNamespaceDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_namespace");
         let i: mut i64 = 0;
         while (i < cast<i64>(def.children.size())) {
@@ -141,7 +141,7 @@ class IRGenerator {
         }
     }
 
-    fun lower_function_def(mut this, def: BoundFunctionDefinition, module: mut IRModule) {
+    fun lower_function_def(mut this, def: mut BoundFunctionDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_function_def");
         if (def.is_generic_template) { return; }
         // Dyn-lib: the compiled symbol lives in a loaded .penguin-lib — emit a
@@ -169,7 +169,7 @@ class IRGenerator {
         let this_reg: mut Option<IRValue> = new Option<IRValue>.none();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(def.parameters.size())) {
-            let p: BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
+            let p: mut BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
             let p_loc: SourceLocation = this.sym_loc_func(def.symbol);
             let _: IRValue = this.builder.func.alloc_param(p.name, this.bound_type_to_ir_type(p.bound_type), p_loc.line, p_loc.col);
             let param_full_name: string = def.full_name + ".<body>." + p.name;
@@ -191,15 +191,15 @@ class IRGenerator {
         if (def.is_new) {
             if (let this_val := this_reg.some) {
                 if (cast<i64>(def.parameters.size()) > 0) {
-                    let this_param: BoundFunctionParameter = def.parameters.at(cast<u64>(0)).some;
+                    let this_param: mut BoundFunctionParameter = def.parameters.at(cast<u64>(0)).some;
                     if (let cls_def := this_param.bound_type.type_definition.some) {
                         if (cls_def is BoundDefinition.class_def) {
-                            let cls: BoundClassDefinition = cls_def.class_def;
+                            let cls: mut BoundClassDefinition = cls_def.class_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(cls.fields.size())) {
-                                let field_def: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                                let field_def: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                                 if (field_def is BoundDefinition.class_field) {
-                                    let field: BoundClassFieldDefinition = field_def.class_field;
+                                    let field: mut BoundClassFieldDefinition = field_def.class_field;
                                     if (field.initializer.is_some()) {
                                         // void-as-unit: a void-typed field has no
                                         // storage slot to initialize.
@@ -244,9 +244,9 @@ class IRGenerator {
     // array-meta entry with a fallback 8-byte stride against the real
     // element size, and allocation would disagree with every later write
     // (the List<emperor.Definition> heap corruption).
-    fun array_elem_ir(this, bt: BoundType) -> string {
+    fun array_elem_ir(this, bt: mut BoundType) -> string {
         if (bt.kind is TypeKind.ArrayKind && cast<i64>(bt.generic_args.size()) > 0) {
-            let elem: BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
+            let elem: mut BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
             return this.bound_type_to_ir_type(elem);
         }
         return this.bound_type_to_ir_type(bt);
@@ -254,12 +254,12 @@ class IRGenerator {
 
     // Lower a compiler-known `__builtin.__array_*` intrinsic function: params in
     // declaration order, then the array instruction(s) / extern call, then RET.
-    fun lower_array_intrinsic_body(mut this, def: BoundFunctionDefinition) {
+    fun lower_array_intrinsic_body(mut this, def: mut BoundFunctionDefinition) {
         let func_loc: SourceLocation = this.sym_loc_func(def.symbol);
         let arg_regs: mut _utils.List<IRValue> = new _utils.List<IRValue>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(def.parameters.size())) {
-            let p: BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
+            let p: mut BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
             let p_ir: string = this.bound_type_to_ir_type(p.bound_type);
             let _: IRValue = this.builder.func.alloc_param(p.name, p_ir, func_loc.line, func_loc.col);
             let param_full_name: string = def.full_name + ".<body>." + p.name;
@@ -279,7 +279,7 @@ class IRGenerator {
             return;
         }
         if (def.array_intrinsic == "get") {
-            // __array_get<T>(a: mut array<T>, i: u64) -> T
+            // __array_get<T>(a: array<T>, i: u64) -> T
             let elem_ir: string = this.bound_type_to_ir_type(def.return_type);
             let r: IRValue = this.builder.emit_array_get(arg_regs.at(cast<u64>(0)).some, arg_regs.at(cast<u64>(1)).some, elem_ir, func_loc);
             this.builder.emit_ret(r, func_loc);
@@ -292,7 +292,7 @@ class IRGenerator {
             return;
         }
         if (def.array_intrinsic == "len") {
-            // __array_len<T>(a: mut array<T>) -> u64
+            // __array_len<T>(a: array<T>) -> u64
             let r: IRValue = this.builder.emit_array_len(arg_regs.at(cast<u64>(0)).some, func_loc);
             this.builder.emit_ret(r, func_loc);
             return;
@@ -307,7 +307,7 @@ class IRGenerator {
             return;
         }
         if (def.array_intrinsic == "copy_range") {
-            // __array_copy_range<T>(dst: mut array<T>, src: mut array<T>, n: u64) -> void
+            // __array_copy_range<T>(dst: mut array<T>, src: array<T>, n: u64) -> void
             let cargs: mut _utils.List<IRValue> = new _utils.List<IRValue>();
             cargs.push(arg_regs.at(cast<u64>(0)).some);
             cargs.push(arg_regs.at(cast<u64>(1)).some);
@@ -321,7 +321,7 @@ class IRGenerator {
             // (plan §2.9). Reference-typed v: call the runtime's closure
             // promotion. Primitive / function types carry no shareable
             // reference graph: no code at all.
-            let p0: BoundFunctionParameter = def.parameters.at(cast<u64>(0)).some;
+            let p0: mut BoundFunctionParameter = def.parameters.at(cast<u64>(0)).some;
             let is_prim: bool = p0.bound_type.kind is TypeKind.PrimitiveKind;
             let is_fun: bool = p0.bound_type.kind is TypeKind.FunctionKind;
             if (!is_prim && !is_fun) {
@@ -337,13 +337,13 @@ class IRGenerator {
         this.builder.emit_ret_void(func_loc);
     }
 
-    fun lower_class_def(mut this, def: BoundClassDefinition, module: mut IRModule) {
+    fun lower_class_def(mut this, def: mut BoundClassDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_class_def");
         if (def.is_generic_template) { return; }
         let ctor_lowered: mut bool = false;
         let mi: mut i64 = 0;
         while (mi < cast<i64>(def.methods.size())) {
-            let method_def: BoundDefinition = def.methods.at(cast<u64>(mi)).some;
+            let method_def: mut BoundDefinition = def.methods.at(cast<u64>(mi)).some;
             if (method_def is BoundDefinition.function_def) {
                 if (method_def.function_def.is_new) {
                     this.lower_function_def(method_def.function_def, module);
@@ -361,12 +361,12 @@ class IRGenerator {
         }
         let ii: mut i64 = 0;
         while (ii < cast<i64>(def.interface_impls.size())) {
-            let impl_def: BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
+            let impl_def: mut BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
             if (impl_def is BoundDefinition.impl_def) {
-                let iface_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                let iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                 let imi: mut i64 = 0;
                 while (imi < cast<i64>(iface_impl.methods.size())) {
-                    let method_def: BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
+                    let method_def: mut BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
                     if (method_def is BoundDefinition.function_def) {
                         this.lower_function_def(method_def.function_def, module);
                     }
@@ -377,14 +377,14 @@ class IRGenerator {
         }
     }
 
-    fun lower_enum_def(mut this, def: BoundEnumDefinition, module: mut IRModule) {
+    fun lower_enum_def(mut this, def: mut BoundEnumDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_enum_def");
         // Skip methods for generic template enums — only specialized versions get lowered
         if (cast<i64>(def.generic_params.size()) > 0) { return; }
         // Lower direct enum methods
         let mi: mut i64 = 0;
         while (mi < cast<i64>(def.methods.size())) {
-            let method_def: BoundDefinition = def.methods.at(cast<u64>(mi)).some;
+            let method_def: mut BoundDefinition = def.methods.at(cast<u64>(mi)).some;
             if (method_def is BoundDefinition.function_def) {
                 this.lower_function_def(method_def.function_def, module);
             }
@@ -393,12 +393,12 @@ class IRGenerator {
         // Lower interface impl methods
         let ii: mut i64 = 0;
         while (ii < cast<i64>(def.interface_impls.size())) {
-            let impl_def: BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
+            let impl_def: mut BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
             if (impl_def is BoundDefinition.impl_def) {
-                let iface_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                let iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                 let imi: mut i64 = 0;
                 while (imi < cast<i64>(iface_impl.methods.size())) {
-                    let method_def: BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
+                    let method_def: mut BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
                     if (method_def is BoundDefinition.function_def) {
                         this.lower_function_def(method_def.function_def, module);
                     }
@@ -409,7 +409,7 @@ class IRGenerator {
         }
     }
 
-    fun lower_interface_def(mut this, def: BoundInterfaceDefinition, module: mut IRModule) {
+    fun lower_interface_def(mut this, def: mut BoundInterfaceDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_interface_def");
         // Generic interface templates are not emitted directly: their default
         // methods have unresolved type params (T -> error/ptr). They are
@@ -420,7 +420,7 @@ class IRGenerator {
         }
         let mi: mut i64 = 0;
         while (mi < cast<i64>(def.methods.size())) {
-            let method_def: BoundDefinition = def.methods.at(cast<u64>(mi)).some;
+            let method_def: mut BoundDefinition = def.methods.at(cast<u64>(mi)).some;
             if (method_def is BoundDefinition.function_def) {
                 // Dyn-lib: a shipped specialized interface's default methods are
                 // marked lib-export and skip body binding — but other defs'
@@ -437,12 +437,12 @@ class IRGenerator {
         // emitting them, the inherited vtable slots reference undefined functions.
         let ii: mut i64 = 0;
         while (ii < cast<i64>(def.interface_impls.size())) {
-            let impl_def: BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
+            let impl_def: mut BoundDefinition = def.interface_impls.at(cast<u64>(ii)).some;
             if (impl_def is BoundDefinition.impl_def) {
-                let nested_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                let nested_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                 let mi2: mut i64 = 0;
                 while (mi2 < cast<i64>(nested_impl.methods.size())) {
-                    let method_def: BoundDefinition = nested_impl.methods.at(cast<u64>(mi2)).some;
+                    let method_def: mut BoundDefinition = nested_impl.methods.at(cast<u64>(mi2)).some;
                     if (method_def is BoundDefinition.function_def) {
                         if (method_def.function_def.body.is_some() || method_def.function_def.is_lib_export) {
                             this.lower_function_def(method_def.function_def, module);
@@ -455,7 +455,7 @@ class IRGenerator {
         }
     }
 
-    fun lower_initial_routine(mut this, def: BoundInitialRoutineDefinition, module: mut IRModule) {
+    fun lower_initial_routine(mut this, def: mut BoundInitialRoutineDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_initial_routine");
         let loc: SourceLocation = this.sym_loc_func(def.symbol);
         this.builder = new IRBuilder(new IRFunction(def.full_name, "void", loc));
@@ -471,7 +471,7 @@ class IRGenerator {
         module.entry_functions.push(this.builder.func);
     }
 
-    fun lower_global_var_def(mut this, def: BoundGlobalVariableDefinition, module: mut IRModule) {
+    fun lower_global_var_def(mut this, def: mut BoundGlobalVariableDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter lower_global_var_def");
         let ir_type: string = this.bound_type_to_ir_type(def.bound_type);
         let global_name: string = this.clean_function_name(def.full_name);
@@ -517,7 +517,7 @@ class IRGenerator {
         }
     }
 
-    fun lower_expression(mut this, expr: BoundExpression) -> IRValue {
+    fun lower_expression(mut this, expr: mut BoundExpression) -> IRValue {
         _utils.trace_enter("Enter lower_expression");
         if (expr is BoundExpression.literal) {
             return this.lower_literal(expr.literal);
@@ -573,7 +573,7 @@ class IRGenerator {
         _utils.trace_enter("Enter lower_try_bind");
         let loc: SourceLocation = this.make_loc(0, 0);
         let cond: IRValue = this.lower_expression(expr.check.some);
-        let var_sym: BoundVariableSymbol = expr.variable_symbol.some;
+        let var_sym: mut BoundVariableSymbol = expr.variable_symbol.some;
         let ir_type: string = this.bound_type_to_ir_type(var_sym.bound_type);
         let a_reg: IRValue = this.builder.func.alloc_named_reg(var_sym.name, ir_type, var_sym.location.line, var_sym.location.col);
         this.set_symbol_reg(new BoundSymbol.variable(var_sym), a_reg);
@@ -598,7 +598,7 @@ class IRGenerator {
         return cond;
     }
 
-    fun lower_literal(mut this, expr: BoundLiteralExpression) -> IRValue {
+    fun lower_literal(mut this, expr: mut BoundLiteralExpression) -> IRValue {
         _utils.trace_enter("Enter lower_literal");
         let ir_type: string = this.bound_type_to_ir_type(expr.get_bound_type());
         let loc: SourceLocation = this.make_loc(0, 0);
@@ -627,7 +627,7 @@ class IRGenerator {
                 return val;
             }
             // Check if this is a global variable symbol
-            let sym: BoundSymbol = expr.symbol.some;
+            let sym: mut BoundSymbol = expr.symbol.some;
             if (sym is BoundSymbol.variable) {
                 if (sym.variable.variable_kind is VariableSymbolKind.Global) {
                     let global_name: string = this.clean_function_name(sym.variable.full_name);
@@ -662,7 +662,7 @@ class IRGenerator {
             let first_op: BinaryOperator = expr.operators.at(cast<u64>(0)).some;
             if (first_op is BinaryOperator.Is) {
                 let left: IRValue = this.lower_expression(expr.operands.at(cast<u64>(0)).some);
-                let right: BoundExpression = expr.operands.at(cast<u64>(1)).some;
+                let right: mut BoundExpression = expr.operands.at(cast<u64>(1)).some;
                 // Enum variant check: x is EnumType.Variant
                 if (right is BoundExpression.member_access) {
                     let ma: BoundMemberAccessExpression = right.member_access;
@@ -670,6 +670,14 @@ class IRGenerator {
                         if (sym is BoundSymbol.enum_member) {
                             let idx_const: IRValue = this.builder.emit_const(cast<string>(sym.enum_member.enum_value), "i64", loc);
                             return this.builder.emit_isenum(left, idx_const, loc);
+                        }
+                        // A NAMESPACE-QUALIFIED TYPE on the RHS (`x is ns.Foo`,
+                        // `x is _utils.List<i64>`): bind_member_access resolves
+                        // the member to the type symbol, so the member access —
+                        // not only a bare identifier — is a type test.
+                        if (sym is BoundSymbol.type_sym) {
+                            let type_id: string = this.type_test_type_id(sym.type_sym, right.get_bound_type());
+                            return this.builder.emit_isinstance(left, type_id, loc);
                         }
                     }
                 }
@@ -685,7 +693,7 @@ class IRGenerator {
                     let id_expr: BoundIdentifierExpression = right.identifier;
                     if (let sym := id_expr.symbol.some) {
                         if (sym is BoundSymbol.type_sym) {
-                            let type_id: string = sym.type_sym.full_name;
+                            let type_id: string = this.type_test_type_id(sym.type_sym, right.get_bound_type());
                             return this.builder.emit_isinstance(left, type_id, loc);
                         }
                     }
@@ -819,19 +827,19 @@ class IRGenerator {
         return this.builder.emit_const("0", ir_type, loc);
     }
 
-    fun lower_function_call(mut this, expr: BoundFunctionCallExpression) -> IRValue {
+    fun lower_function_call(mut this, expr: mut BoundFunctionCallExpression) -> IRValue {
         _utils.trace_enter("Enter lower_function_call");
         if (expr.callee_symbol.is_some()) {
-            let sym: BoundSymbol = expr.callee_symbol.some;
+            let sym: mut BoundSymbol = expr.callee_symbol.some;
             if (sym is BoundSymbol.function_sym) {
                 let iname: mut string = sym.function_sym.full_name;
                 // Pass 10 (confinement analysis): a stealable spawn site's
                 // ctx class routes to the stealable runtime variant.
                 if (iname == "__builtin._co_spawn_entry") {
                     if (cast<i64>(expr.arguments.size()) == 1) {
-                        let at0: BoundType = expr.arguments.at(cast<u64>(0)).some.get_bound_type();
+                        let at0: mut BoundType = expr.arguments.at(cast<u64>(0)).some.get_bound_type();
                         if (at0.type_definition.is_some()) {
-                            let d0: BoundDefinition = at0.type_definition.some;
+                            let d0: mut BoundDefinition = at0.type_definition.some;
                             if (d0 is BoundDefinition.class_def) {
                                 if (concurrency_ctx_stealable(d0.class_def.full_name)) {
                                     iname = "__builtin._co_spawn_entry_stealable";
@@ -855,7 +863,7 @@ class IRGenerator {
         // call passes a real string instead of a mistyped scalar operand
         // (`call void @_emperor_print(i32 %t)` is invalid IR).
         if (expr.callee_symbol.is_some() && expr.callee_symbol.some is BoundSymbol.function_sym) {
-            let csym: BoundFunctionSymbol = expr.callee_symbol.some.function_sym;
+            let csym: mut BoundFunctionSymbol = expr.callee_symbol.some.function_sym;
             let cname: string = csym.name;
             if (csym.is_extern
                 && (cname == "print" || cname == "println" || cname == "eprint" || cname == "eprintln")
@@ -879,7 +887,7 @@ class IRGenerator {
         }
         // Track if this is a method call on a generic type for name mangling
         let has_generic_receiver: mut bool = false;
-        let generic_args_list: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let generic_args_list: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let template_class_name: mut string = "";
         let template_class_name_full: mut string = "";
         // Whether the callee's first parameter is `this` (set when the callee is
@@ -892,9 +900,9 @@ class IRGenerator {
                 // (or namespace global) of type `fun<...>` — load the callable
                 // object and dispatch through it (vtable slot 0, self as arg 0).
                 if (expr.callee_symbol.is_some()) {
-                    let vsym: BoundSymbol = expr.callee_symbol.some;
+                    let vsym: mut BoundSymbol = expr.callee_symbol.some;
                     if (vsym is BoundSymbol.variable) {
-                        let vftype: BoundType = vsym.variable.bound_type;
+                        let vftype: mut BoundType = vsym.variable.bound_type;
                         if (vftype.kind is TypeKind.FunctionKind) {
                             let vloc: SourceLocation = this.sym_loc(expr.callee_symbol);
                             let fnval: IRValue = this.lower_expression(callee_expr);
@@ -915,12 +923,12 @@ class IRGenerator {
             if (callee_expr is BoundExpression.member_access) {
                 let ma: BoundMemberAccessExpression = callee_expr.member_access;
                 if (ma.base_expr.is_some() && expr.callee_symbol.is_some()) {
-                    let sym: BoundSymbol = expr.callee_symbol.some;
+                    let sym: mut BoundSymbol = expr.callee_symbol.some;
                     if (sym is BoundSymbol.variable) {
                         // fun-typed FIELD call: `h.cb(21)` where
                         // `cb: mut fun<i32, i32>` — load the field (a fat
                         // function pointer) and call through it.
-                        let ftype: BoundType = sym.variable.bound_type;
+                        let ftype: mut BoundType = sym.variable.bound_type;
                         if (ftype.kind is TypeKind.FunctionKind) {
                             let loc: SourceLocation = this.sym_loc(expr.callee_symbol);
                             // A namespace-level fun GLOBAL called qualified
@@ -1002,9 +1010,9 @@ class IRGenerator {
                         }
                         args = new_args;
                         // Check if receiver type has generic args
-                        let receiver_type: BoundType = ma.base_expr.some.get_bound_type();
+                        let receiver_type: mut BoundType = ma.base_expr.some.get_bound_type();
                         if (cast<i64>(receiver_type.generic_args.size()) > 0 && receiver_type.type_definition.is_some()) {
-                            let recv_def: BoundDefinition = receiver_type.type_definition.some;
+                            let recv_def: mut BoundDefinition = receiver_type.type_definition.some;
                             if (recv_def is BoundDefinition.class_def) {
                                 if (recv_def.class_def.is_generic_template) {
                                     has_generic_receiver = true;
@@ -1030,7 +1038,7 @@ class IRGenerator {
         // For virtual calls, if bound_type_to_ir_type returned void, try to recover
         // the return type from the callee symbol (interface method's return_type).
         let ret_type: string = if (raw_ret_type == "void" && expr.is_virtual && expr.callee_symbol.is_some()) {
-            let csym: BoundSymbol = expr.callee_symbol.some;
+            let csym: mut BoundSymbol = expr.callee_symbol.some;
             if (csym is BoundSymbol.function_sym) {
                 this.bound_type_to_ir_type(csym.function_sym.return_type)
             } else {
@@ -1050,11 +1058,11 @@ class IRGenerator {
                     // The argument EXPRESSION binds to the parameter's
                     // interface type (__ICoroutineEntry) — the LOCAL's own
                     // type (via its symbol) still names the ctx class.
-                    let arg0e: BoundExpression = concurrency_unwrap_cast(
+                    let arg0e: mut BoundExpression = concurrency_unwrap_cast(
                         expr.arguments.at(cast<u64>(0)).some);
                     let at0: mut BoundType = arg0e.get_bound_type();
                     if (arg0e is BoundExpression.identifier) {
-                        let sym0: Option<BoundSymbol> = arg0e.identifier.symbol;
+                        let sym0: Option<mut BoundSymbol> = arg0e.identifier.symbol;
                         if (sym0.is_some()) {
                             if (sym0.some is BoundSymbol.variable) {
                                 at0 = sym0.some.variable.bound_type;
@@ -1072,8 +1080,8 @@ class IRGenerator {
             }
             if (expr.is_generic_function_call) {
                 // expr.generic_args (the call's explicit TYPE args) stays
-                // List<BoundType>; wrap as type args for the mangle helper.
-                let type_arg_wrap: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                // List<mut BoundType>; wrap as type args for the mangle helper.
+                let type_arg_wrap: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                 let wi: mut i64 = 0;
                 while (wi < cast<i64>(expr.generic_args.size())) {
                     let a: mut BoundType = expr.generic_args.at(cast<u64>(wi)).some;
@@ -1203,7 +1211,7 @@ class IRGenerator {
     // see its real signature (param/return IR types) and precompute_function
     // _signatures / emit_args_coerced agree with the .penguin-lib's compiled
     // symbol. Mirrors ensure_extern_decl but takes the bound def directly.
-    fun ensure_extern_decl_from_def(mut this, def: BoundFunctionDefinition, module: mut IRModule) {
+    fun ensure_extern_decl_from_def(mut this, def: mut BoundFunctionDefinition, module: mut IRModule) {
         _utils.trace_enter("Enter ensure_extern_decl_from_def");
         let fi: mut i64 = 0;
         while (fi < cast<i64>(module.functions.size())) {
@@ -1218,7 +1226,7 @@ class IRGenerator {
         ext_func.is_lib_export_decl = true;
         let pi: mut i64 = 0;
         while (pi < cast<i64>(def.parameters.size())) {
-            let p: BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
+            let p: mut BoundFunctionParameter = def.parameters.at(cast<u64>(pi)).some;
             let ir_param: mut IRParameter = new IRParameter(p.name, this.bound_type_to_ir_type(p.bound_type), pi, new SourceLocation("", 0, 0));
             ext_func.parameters.push(ir_param);
             pi = pi + 1;
@@ -1231,24 +1239,24 @@ class IRGenerator {
     // recorded in the object's interface_map and vtable. Using the template
     // (rather than the callee's possibly-specialized scope) keeps the
     // interface_id and slot index consistent with the object's vtable.
-    fun call_base_interface_def(this, expr: BoundFunctionCallExpression) -> Option<BoundInterfaceDefinition> {
+    fun call_base_interface_def(this, expr: BoundFunctionCallExpression) -> mut Option<mut BoundInterfaceDefinition> {
         _utils.trace_enter("Enter call_base_interface_def");
         if (let callee := expr.callee.some) {
             if (callee is BoundExpression.member_access) {
                 let ma: BoundMemberAccessExpression = callee.member_access;
                 if (ma.base_expr.is_some()) {
-                    let base_type: BoundType = ma.base_expr.some.get_bound_type();
+                    let base_type: mut BoundType = ma.base_expr.some.get_bound_type();
                     if (base_type.kind is TypeKind.InterfaceKind) {
                         if (let td := base_type.type_definition.some) {
                             if (td is BoundDefinition.interface_def) {
-                                return new Option<BoundInterfaceDefinition>.some(td.interface_def);
+                                return new Option<mut BoundInterfaceDefinition>.some(td.interface_def);
                             }
                         }
                     }
                 }
             }
         }
-        return new Option<BoundInterfaceDefinition>.none();
+        return new Option<mut BoundInterfaceDefinition>.none();
     }
 
     // Try to resolve the vtable slot index for a virtual call.
@@ -1260,13 +1268,13 @@ class IRGenerator {
         // Interface-typed receiver: use the base interface's method order (the
         // template def recorded in the object's vtable), not the callee's
         // possibly-specialized scope (whose name isn't in the parent scope).
-        let base_iface: Option<BoundInterfaceDefinition> = this.call_base_interface_def(expr);
+        let base_iface: Option<mut BoundInterfaceDefinition> = this.call_base_interface_def(expr);
         if (let iface := base_iface.some) {
             let callee_name: string = this.call_callee_name(expr);
             let func_idx: mut i64 = 0;
             let mi: mut i64 = 0;
             while (mi < cast<i64>(iface.methods.size())) {
-                let md: BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     if (md.function_def.name == callee_name) {
                         return func_idx;
@@ -1280,10 +1288,10 @@ class IRGenerator {
             return 0;
         }
         if (let sym := expr.callee_symbol.some) {
-            let scope: Option<BoundScope> = sym.get_enclosing_scope();
+            let scope: Option<mut BoundScope> = sym.get_enclosing_scope();
             if (scope.is_some()) {
                 // Concrete call: find in class vtable
-                let class_def: Option<BoundClassDefinition> = this.find_class_def_from_scope(scope.some);
+                let class_def: Option<mut BoundClassDefinition> = this.find_class_def_from_scope(scope.some);
                 if (class_def.is_some()) {
                     let vtables: _utils.List<BoundVTable> = class_def.some.vtables;
                     let callee_name: string = sym.get_full_name();
@@ -1312,28 +1320,28 @@ class IRGenerator {
 
     // Walk up the scope chain to find a ClassScope, then look up the type symbol
     // in the parent scope to get the BoundClassDefinition with vtables.
-    fun find_class_def_from_scope(this, scope: BoundScope) -> Option<BoundClassDefinition> {
+    fun find_class_def_from_scope(this, scope: mut BoundScope) -> mut Option<mut BoundClassDefinition> {
         _utils.trace_enter("Enter find_class_def_from_scope");
         if (scope.kind is ScopeKind.ClassScope) {
             if (scope.parent.is_some()) {
-                let type_sym: Option<BoundSymbol> = scope.parent.some.lookup_symbol_local(scope.name);
+                let type_sym: Option<mut BoundSymbol> = scope.parent.some.lookup_symbol_local(scope.name);
                 if (type_sym.is_some()) {
                     if (type_sym.some is BoundSymbol.type_sym) {
-                        let ts: BoundTypeSymbol = type_sym.some.type_sym;
+                        let ts: mut BoundTypeSymbol = type_sym.some.type_sym;
                         if (ts.type_definition.is_some()) {
                             if (ts.type_definition.some is BoundDefinition.class_def) {
-                                return new Option<BoundClassDefinition>.some(ts.type_definition.some.class_def);
+                                return new Option<mut BoundClassDefinition>.some(ts.type_definition.some.class_def);
                             }
                         }
                     }
                 }
             }
-            return new Option<BoundClassDefinition>.none();
+            return new Option<mut BoundClassDefinition>.none();
         }
         if (scope.parent.is_some()) {
             return this.find_class_def_from_scope(scope.parent.some);
         }
-        return new Option<BoundClassDefinition>.none();
+        return new Option<mut BoundClassDefinition>.none();
     }
 
     // Lower the receiver of a member call (e.g. `f` in `f.foo()`) as the
@@ -1372,13 +1380,13 @@ class IRGenerator {
         _utils.trace_enter("Enter resolve_virtual_return_type");
         // Look up the return type from the base interface method definition.
         let callee_name: string = this.call_callee_name(expr);
-        let base_iface: Option<BoundInterfaceDefinition> = this.call_base_interface_def(expr);
+        let base_iface: Option<mut BoundInterfaceDefinition> = this.call_base_interface_def(expr);
         let raw_rt: string = if (base_iface.is_some()) {
-            let iface: BoundInterfaceDefinition = base_iface.some;
+            let iface: mut BoundInterfaceDefinition = base_iface.some;
             let found: mut string = "void";
             let mi: mut i64 = 0;
             while (mi < cast<i64>(iface.methods.size())) {
-                let md: BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = iface.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     if (md.function_def.name == callee_name) {
                         found = this.bound_type_to_ir_type(md.function_def.return_type);
@@ -1394,17 +1402,17 @@ class IRGenerator {
         // If the return type has unresolved generic params, substitute them
         // with the receiver type's concrete generic args.
         if (string_find(raw_rt, "__T") >= 0 || string_find(raw_rt, "__E") >= 0) {
-            let recv_type_opt: Option<BoundType> = this.call_receiver_type(expr);
+            let recv_type_opt: Option<mut BoundType> = this.call_receiver_type(expr);
             if (recv_type_opt.is_some() && cast<i64>(recv_type_opt.some.generic_args.size()) > 0) {
-                let recv_type: BoundType = recv_type_opt.some;
-                let base_iface2: Option<BoundInterfaceDefinition> = this.call_base_interface_def(expr);
+                let recv_type: mut BoundType = recv_type_opt.some;
+                let base_iface2: Option<mut BoundInterfaceDefinition> = this.call_base_interface_def(expr);
                 if (let iface2 := base_iface2.some) {
                     let mi2: mut i64 = 0;
                     while (mi2 < cast<i64>(iface2.methods.size())) {
-                        let md2: BoundDefinition = iface2.methods.at(cast<u64>(mi2)).some;
+                        let md2: mut BoundDefinition = iface2.methods.at(cast<u64>(mi2)).some;
                         if (md2 is BoundDefinition.function_def) {
                             if (md2.function_def.name == callee_name) {
-                                let rt: BoundType = md2.function_def.return_type;
+                                let rt: mut BoundType = md2.function_def.return_type;
                                 if (rt.kind is TypeKind.EnumKind && rt.type_definition.is_some()) {
                                     let result_sb: mut StringBuilder = new StringBuilder();
                                     result_sb.append("enum<");
@@ -1432,16 +1440,16 @@ class IRGenerator {
     }
 
     // Get the concrete receiver type for a virtual call from the callee expression.
-    fun call_receiver_type(this, expr: BoundFunctionCallExpression) -> Option<BoundType> {
+    fun call_receiver_type(this, expr: BoundFunctionCallExpression) -> mut Option<mut BoundType> {
         _utils.trace_enter("Enter call_receiver_type");
         if (let callee := expr.callee.some) {
             if (callee is BoundExpression.member_access) {
                 if (callee.member_access.base_expr.is_some()) {
-                    return new Option<BoundType>.some(callee.member_access.base_expr.some.get_bound_type());
+                    return new Option<mut BoundType>.some(callee.member_access.base_expr.some.get_bound_type());
                 }
             }
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
     // Resolve the interface ID for a virtual call.
@@ -1450,7 +1458,7 @@ class IRGenerator {
     // callee's possibly-specialized scope ("IFoo__u8").
     fun resolve_interface_id(this, expr: BoundFunctionCallExpression) -> string {
         _utils.trace_enter("Enter resolve_interface_id");
-        let base_iface: Option<BoundInterfaceDefinition> = this.call_base_interface_def(expr);
+        let base_iface: Option<mut BoundInterfaceDefinition> = this.call_base_interface_def(expr);
         if (base_iface.is_some()) {
             // The object's interface_map registers the TEMPLATE name (impl I<5> ->
             // interface I), so the lookup must use the template name too — NOT the
@@ -1459,7 +1467,7 @@ class IRGenerator {
             return this.extract_template_name(base_iface.some.name);
         }
         if (let sym := expr.callee_symbol.some) {
-            let scope: Option<BoundScope> = sym.get_enclosing_scope();
+            let scope: Option<mut BoundScope> = sym.get_enclosing_scope();
             if (scope.is_some()) {
                 if (scope.some.kind is ScopeKind.InterfaceScope) {
                     return this.extract_template_name(scope.some.name);
@@ -1511,7 +1519,7 @@ class IRGenerator {
 
         // Unboxing: interface → value type
         if (expr.needs_unboxing) {
-            let target_type: BoundType = expr.get_bound_type();
+            let target_type: mut BoundType = expr.get_bound_type();
             let ir_type: string = this.bound_type_to_ir_type(target_type);
             return this.builder.emit_unbox(inner, expr.source_type_name, ir_type, loc);
         }
@@ -1626,10 +1634,10 @@ class IRGenerator {
 
     // A member-access BASE that denotes a VALUE (object), not a type /
     // namespace reference — decides bound vs unbound method-reference flavor.
-    fun member_base_bound_is_value(this, b: BoundExpression) -> bool {
+    fun member_base_bound_is_value(this, b: mut BoundExpression) -> bool {
         if (b is BoundExpression.identifier) {
             if (b.identifier.symbol.is_some()) {
-                let s: BoundSymbol = b.identifier.symbol.some;
+                let s: mut BoundSymbol = b.identifier.symbol.some;
                 if (s is BoundSymbol.type_sym) { return false; }
                 if (s is BoundSymbol.namespace_sym) { return false; }
             }
@@ -1637,7 +1645,7 @@ class IRGenerator {
         }
         if (b is BoundExpression.member_access) {
             if (b.member_access.member_symbol.is_some()) {
-                let s2: BoundSymbol = b.member_access.member_symbol.some;
+                let s2: mut BoundSymbol = b.member_access.member_symbol.some;
                 if (s2 is BoundSymbol.type_sym) { return false; }
                 if (s2 is BoundSymbol.namespace_sym) { return false; }
             }
@@ -1674,9 +1682,9 @@ class IRGenerator {
         // Method reference in VALUE position (x.call / Temp.call where the
         // member is a function): produce the callable object.
         if (expr.member_symbol.is_some()) {
-            let msym: BoundSymbol = expr.member_symbol.some;
+            let msym: mut BoundSymbol = expr.member_symbol.some;
             if (msym is BoundSymbol.function_sym) {
-                let fs: BoundFunctionSymbol = msym.function_sym;
+                let fs: mut BoundFunctionSymbol = msym.function_sym;
                 let is_method: bool = cast<i64>(fs.parameters.size()) > 0
                     && fs.parameters.at(cast<u64>(0)).some.is_this;
                 let base_is_value: bool = expr.base_expr.is_some()
@@ -1769,7 +1777,7 @@ class IRGenerator {
             // "<ns>.<name>.new" off this name, not off the type-param symbol.
             let td_full: mut string = "";
             if (expr.bound_type.type_definition.is_some()) {
-                let td: BoundDefinition = expr.bound_type.type_definition.some;
+                let td: mut BoundDefinition = expr.bound_type.type_definition.some;
                 if (td is BoundDefinition.class_def) {
                     td_full = td.class_def.full_name;
                 } else if (td is BoundDefinition.enum_def) {
@@ -1816,7 +1824,7 @@ class IRGenerator {
                 } else {
                     let spec_name: mut string = "";
                     if (expr.bound_type.type_definition.is_some()) {
-                        let td: BoundDefinition = expr.bound_type.type_definition.some;
+                        let td: mut BoundDefinition = expr.bound_type.type_definition.some;
                         if (td is BoundDefinition.class_def) {
                             if (td.class_def.is_specialized) { spec_name = td.class_def.name; }
                         } else if (td is BoundDefinition.enum_def) {
@@ -1844,30 +1852,60 @@ class IRGenerator {
         return this.builder.emit_new("Object", args, loc);
     }
 
-    fun mangle_generic_name(this, base_name: string, generic_args: _utils.List<BoundTypeArg>) -> string {
+    fun mangle_generic_name(this, base_name: string, generic_args: _utils.List<mut BoundTypeArg>) -> string {
         _utils.trace_enter("Enter mangle_generic_name");
         // The unified mangle (BoundType.penguin mangle_specialization) — must
         // stay byte-identical to SemanticModel.mangle_generic_name.
         return mangle_specialization(base_name, generic_args);
     }
 
+    // The runtime type id for an `is` test. A SPECIALIZED class/enum def is
+    // registered under its short mangle name (LLVMTypes builds the layout name
+    // from def.name when is_specialized). A template+args spelling (Foo<T>) has
+    // no def of its own and is identified by the mangle of its args — the same
+    // name its specialization's metadata carries, so `x is C<mut T>` and
+    // `x is C<T>` ask about DIFFERENT runtime types (type-argument mutability is
+    // part of the specialization identity). Everything else — plain classes,
+    // enums, interfaces (interface ids are the simple template name, see
+    // LLVMMetadata.interface_map_name / type_id_constant_content) — keeps the
+    // symbol's full name; the emitter strips the "<global>." root, matching the
+    // metadata name.
+    fun type_test_type_id(this, sym: mut BoundTypeSymbol, bt: mut BoundType) -> string {
+        if (bt.type_definition.is_some()) {
+            let td: mut BoundDefinition = bt.type_definition.some;
+            if (td is BoundDefinition.class_def) {
+                if (td.class_def.is_specialized) { return td.class_def.name; }
+                if (cast<i64>(td.class_def.generic_params.size()) > 0 && cast<i64>(bt.generic_args.size()) > 0) {
+                    return this.mangle_generic_name(td.class_def.full_name, bt.generic_args);
+                }
+            }
+            if (td is BoundDefinition.enum_def) {
+                if (td.enum_def.is_specialized) { return td.enum_def.name; }
+                if (cast<i64>(td.enum_def.generic_params.size()) > 0 && cast<i64>(bt.generic_args.size()) > 0) {
+                    return this.mangle_generic_name(td.enum_def.full_name, bt.generic_args);
+                }
+            }
+        }
+        return sym.full_name;
+    }
+
     // Wrap a BoundStatement as a void BoundExpression (code block)
-    fun wrap_stmt_as_expr(this, stmt: BoundStatement) -> BoundExpression {
+    fun wrap_stmt_as_expr(this, stmt: mut BoundStatement) -> mut BoundExpression {
         _utils.trace_enter("Enter wrap_stmt_as_expr");
-        let void_type: BoundType = new BoundType();
-        let stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+        let void_type: mut BoundType = new BoundType();
+        let stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         stmts.push(stmt);
-        let cb: BoundCodeBlockExpression = new BoundCodeBlockExpression(void_type, stmts, new Option<BoundExpression>.none(), new Option<BoundScope>.none());
+        let cb: BoundCodeBlockExpression = new BoundCodeBlockExpression(void_type, stmts, new Option<mut BoundExpression>.none(), new Option<mut BoundScope>.none());
         return new BoundExpression.code_block(cb);
     }
 
-    // Convert Option<BoundStatement> to Option<BoundExpression> by wrapping as code block
-    fun wrap_stmt_option(this, stmt_opt: Option<BoundStatement>) -> Option<BoundExpression> {
+    // Convert Option<mut BoundStatement> to Option<mut BoundExpression> by wrapping as code block
+    fun wrap_stmt_option(this, stmt_opt: Option<mut BoundStatement>) -> mut Option<mut BoundExpression> {
         _utils.trace_enter("Enter wrap_stmt_option");
         if (stmt_opt.is_some()) {
-            return new Option<BoundExpression>.some(this.wrap_stmt_as_expr(stmt_opt.some));
+            return new Option<mut BoundExpression>.some(this.wrap_stmt_as_expr(stmt_opt.some));
         }
-        return new Option<BoundExpression>.none();
+        return new Option<mut BoundExpression>.none();
     }
 
     fun lower_enum_variant(mut this, expr: BoundEnumVariantExpression) -> IRValue {
@@ -1888,7 +1926,7 @@ class IRGenerator {
         return this.builder.emit_new_enum(enum_ir_type, expr.variant_idx, expr.variant_name, payload, loc);
     }
 
-    fun lower_statement(mut this, stmt: BoundStatement) {
+    fun lower_statement(mut this, stmt: mut BoundStatement) {
         _utils.trace_enter("Enter lower_statement");
         if (stmt is BoundStatement.expression) {
             if (stmt.expression.expression.is_some()) {
@@ -1962,7 +2000,7 @@ class IRGenerator {
             this.set_symbol_reg(new BoundSymbol.variable(sym), reg);
             if (let init_expr := stmt.initializer.some) {
                 if (init_expr is BoundExpression.literal) {
-                    let lit: BoundLiteralExpression = init_expr.literal;
+                    let lit: mut BoundLiteralExpression = init_expr.literal;
                     this.builder.emit_const_direct(reg, lit.value, loc);
                 } else {
                     let init_val: IRValue = this.lower_expression(init_expr);
@@ -2006,7 +2044,7 @@ class IRGenerator {
                             // base identifier's symbol (the enum variable being mutated). Without
                             // this, the rebuilt enum was constructed in a temp and never stored
                             // back, so the payload reassignment was silently dropped.
-                            let target_sym: Option<BoundSymbol> = this.resolve_enum_payload_target_sym(stmt, member_expr);
+                            let target_sym: Option<mut BoundSymbol> = this.resolve_enum_payload_target_sym(stmt, member_expr);
                             if (target_sym.is_some()) {
                                 let reg: Option<IRValue> = this.get_symbol_reg(target_sym.some);
                                 if (reg.is_some()) {
@@ -2057,7 +2095,7 @@ class IRGenerator {
                     }
                 } else {
                     // Check if this is a global variable symbol
-                    let sym: BoundSymbol = stmt.target_symbol.some;
+                    let sym: mut BoundSymbol = stmt.target_symbol.some;
                     if (sym is BoundSymbol.variable) {
                         if (sym.variable.variable_kind is VariableSymbolKind.Global) {
                             let global_name: string = this.clean_function_name(sym.variable.full_name);
@@ -2078,7 +2116,7 @@ class IRGenerator {
     // Resolve the storage symbol to write a rebuilt enum to in a payload assignment
     // `enum_var.variant = value`. Prefer the explicit target_symbol; when the target is a
     // member_access (target_symbol is none), fall back to the base identifier's symbol.
-    fun resolve_enum_payload_target_sym(this, stmt: BoundAssignmentStatement, member_expr: BoundMemberAccessExpression) -> Option<BoundSymbol> {
+    fun resolve_enum_payload_target_sym(this, stmt: BoundAssignmentStatement, member_expr: BoundMemberAccessExpression) -> Option<mut BoundSymbol> {
         if (stmt.target_symbol.is_some()) {
             return stmt.target_symbol;
         }
@@ -2087,22 +2125,22 @@ class IRGenerator {
                 return member_expr.base_expr.some.identifier.symbol;
             }
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
     fun lower_if_stmt(mut this, stmt: BoundIfStatement) {
         _utils.trace_enter("Enter lower_if_stmt");
-        let void_type: BoundType = new BoundType();
-        let then_expr: Option<BoundExpression> = this.wrap_stmt_option(stmt.then_statement);
-        let else_expr: Option<BoundExpression> = this.wrap_stmt_option(stmt.else_statement);
+        let void_type: mut BoundType = new BoundType();
+        let then_expr: Option<mut BoundExpression> = this.wrap_stmt_option(stmt.then_statement);
+        let else_expr: Option<mut BoundExpression> = this.wrap_stmt_option(stmt.else_statement);
         let if_expr: BoundIfExpression = new BoundIfExpression(void_type, stmt.condition, then_expr, else_expr);
         let _: IRValue = this.lower_if_expr(if_expr);
     }
 
     fun lower_while_stmt(mut this, stmt: BoundWhileStatement) {
         _utils.trace_enter("Enter lower_while_stmt");
-        let void_type: BoundType = new BoundType();
-        let body_expr: Option<BoundExpression> = this.wrap_stmt_option(stmt.body);
+        let void_type: mut BoundType = new BoundType();
+        let body_expr: Option<mut BoundExpression> = this.wrap_stmt_option(stmt.body);
         let while_expr: BoundWhileExpression = new BoundWhileExpression(void_type, stmt.condition, body_expr);
         let _: IRValue = this.lower_while_expr(while_expr);
     }
@@ -2175,7 +2213,7 @@ class IRGenerator {
             // Mirror a `let e : mut __builtin.RuntimeError = ...` exactly: a
             // NAMED register with the let's ir type — the member-read lowering
             // keys field-layout lookup on the register's type spelling.
-            let sym: BoundVariableSymbol = stmt.catch_var_symbol.some;
+            let sym: mut BoundVariableSymbol = stmt.catch_var_symbol.some;
             let reg: IRValue = this.builder.func.alloc_named_reg(sym.name, "mut ref<__builtin.RuntimeError>", loc.line, loc.col);
             this.builder.emit_assign(reg, err_val, loc);
             this.set_symbol_reg(new BoundSymbol.variable(sym), reg);
@@ -2225,7 +2263,7 @@ class IRGenerator {
         }
     }
 
-    fun bound_type_to_ir_type(this, bt: BoundType) -> string {
+    fun bound_type_to_ir_type(this, bt: mut BoundType) -> string {
         _utils.trace_enter("Enter bound_type_to_ir_type");
         if (bt.kind is TypeKind.PrimitiveKind) {
             if (bt.primitive is PrimitiveType.BoolType) { return "bool"; }
@@ -2249,14 +2287,14 @@ class IRGenerator {
         // contract with BabyPenguin).
         if (bt.kind is TypeKind.ArrayKind) {
             if (cast<i64>(bt.generic_args.size()) > 0) {
-                let elem: BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
+                let elem: mut BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
                 return "array<" + this.bound_type_to_ir_type(elem) + ">";
             }
             return "array<ref<unknown>>";
         }
         if (bt.kind is TypeKind.ClassKind) {
             if (bt.type_definition.is_some()) {
-                let td: BoundDefinition = bt.type_definition.some;
+                let td: mut BoundDefinition = bt.type_definition.some;
                 // GENERIC: full base feeds the mangle (short-prefix output).
                 // NON-GENERIC: the SHORT name — `ref<X>` is resolved against the
                 // layout table whose keys are global-prefix-stripped full names,
@@ -2278,7 +2316,7 @@ class IRGenerator {
         }
         if (bt.kind is TypeKind.EnumKind) {
             if (bt.type_definition.is_some()) {
-                let td: BoundDefinition = bt.type_definition.some;
+                let td: mut BoundDefinition = bt.type_definition.some;
                 let base_name: string = td.get_name();
                 if (cast<i64>(bt.generic_args.size()) > 0) {
                     let base_full: string = (if (td is BoundDefinition.enum_def) { td.enum_def.full_name } else { base_name });
@@ -2335,7 +2373,7 @@ class IRGenerator {
         return "unknown";
     }
 
-    fun get_symbol_reg(this, symbol: BoundSymbol) -> Option<IRValue> {
+    fun get_symbol_reg(this, symbol: mut BoundSymbol) -> Option<IRValue> {
         _utils.trace_enter("Enter get_symbol_reg");
         let name: string = symbol.get_full_name();
         let i: mut i64 = 0;
@@ -2349,7 +2387,7 @@ class IRGenerator {
         return new Option<IRValue>.none();
     }
 
-    fun set_symbol_reg(mut this, symbol: BoundSymbol, value: IRValue) {
+    fun set_symbol_reg(mut this, symbol: mut BoundSymbol, value: IRValue) {
         _utils.trace_enter("Enter set_symbol_reg");
         let name: string = symbol.get_full_name();
         // Replace any existing entry for this full_name. PenguinLang's block scopes

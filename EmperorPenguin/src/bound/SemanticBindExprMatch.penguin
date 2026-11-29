@@ -60,16 +60,19 @@ enum MatchArmShape {
 class MatchArmInfo {
     arm: MatchArm = new MatchArm();
     shape: MatchArmShape = new MatchArmShape.Wildcard();
-    variant_name: mut string = "";
-    variant_index: mut i64 = -1;
-    literal_text: mut string = "";
-    or_variant_names: mut _utils.List<string> = new _utils.List<string>();
-    or_literal_texts: mut _utils.List<string> = new _utils.List<string>();
+    // MatchNameShape fields follow the receiver (Auto): resolved by plain
+    // assignments on mut locals/params (resolve_name_shape/resolve_or_arm);
+    // readers only read.
+    variant_name: string = "";
+    variant_index: i64 = -1;
+    literal_text: string = "";
+    or_variant_names: _utils.List<string> = new _utils.List<string>();
+    or_literal_texts: _utils.List<string> = new _utils.List<string>();
     // Payload binding (some(v)) or whole-value binding (t); "" for wildcard /
     // some(_).
-    binding_name: mut string = "";
-    binding_mut: mut bool = false;
-    payload_wildcard: mut bool = false;
+    binding_name: string = "";
+    binding_mut: bool = false;
+    payload_wildcard: bool = false;
 
     fun has_guard(this) -> bool {
         return this.arm.guard.is_some();
@@ -93,33 +96,34 @@ class MatchNameShape {
 
 class BindExprMatch {
     // Back-reference to the owning pass (same pattern as BindExprCastNew).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
-    fun bind_match(mut this, expr: MatchExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_match(mut this, expr: MatchExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_match");
-        if (expr.scrutinee.is_none()) { return new Option<BoundExpression>.none(); }
+        if (expr.scrutinee.is_none()) { return new Option<mut BoundExpression>.none(); }
 
         // 1. Bind the scrutinee ONCE — the synthesized `$m` local holds the
         //    result; every arm condition and guard re-reads the local.
         //    (A failed bind has already reported its own error.)
-        let bound_scrut: Option<BoundExpression> = owner.bind_expression(expr.scrutinee.some, scope);
-        if (bound_scrut.is_none()) { return new Option<BoundExpression>.none(); }
+        let bound_scrut: mut Option<mut BoundExpression> = owner.bind_expression(expr.scrutinee.some, scope);
+        if (bound_scrut.is_none()) { return new Option<mut BoundExpression>.none(); }
         let scrut_type: mut BoundType = bound_scrut.some.get_bound_type();
 
         // 2. Matchable check: enum, or a primitive (bool/numeric/string/char).
-        let enum_def: Option<BoundEnumDefinition> = this.enum_definition_of(scrut_type);
+        let enum_def: Option<mut BoundEnumDefinition> = this.enum_definition_of(scrut_type);
         let is_prim: bool = scrut_type.kind is TypeKind.PrimitiveKind
             && !(scrut_type.primitive is PrimitiveType.VoidType);
         if (enum_def.is_none() && !is_prim) {
             owner.model.some.report_error(new ErrorCode.E_MATCH_SCRUTINEE_NOT_MATCHABLE(),
                 "match scrutinee type is not matchable: only enum, numeric, bool, string and char scrutinees are supported (class/interface dispatch is a V2 feature)",
                 expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
 
         // 3. Resolve every arm's pattern against the scrutinee type.
@@ -127,14 +131,14 @@ class BindExprMatch {
         let ai: mut i64 = 0;
         while (ai < cast<i64>(expr.arms.size())) {
             let resolved: Option<MatchArmInfo> = this.resolve_arm(expr.arms.at(cast<u64>(ai)).some, ai, scrut_type, enum_def, scope);
-            if (resolved.is_none()) { return new Option<BoundExpression>.none(); }
+            if (resolved.is_none()) { return new Option<mut BoundExpression>.none(); }
             arms.push(resolved.some);
             ai = ai + 1;
         }
 
         // 4. Exhaustiveness / reachability on the ORIGINAL arms.
         if (!this.check_exhaustiveness(expr, arms, scrut_type, enum_def)) {
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
 
         // 5. Build the if / try-bind / is / == chain as a syntax subtree.
@@ -144,47 +148,47 @@ class BindExprMatch {
         //    (runtime-unreachable by exhaustiveness) — EP's spelling of BP
         //    decision 4.
         let m_name: string = this.unique_scrut_name(scope);
-        let chain_root: Expression = this.build_chain(expr, arms, m_name);
+        let chain_root: mut Expression = this.build_chain(expr, arms, m_name);
 
         // 6. Register `$m` in a dedicated scope and bind the chain inside it.
-        let match_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<match>", scope.full_name + ".<match>", new Option<BoundScope>.some(scope));
+        let match_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<match>", scope.full_name + ".<match>", new Option<mut BoundScope>.some(scope));
         let m_sym: mut BoundVariableSymbol = new BoundVariableSymbol();
         m_sym.name = m_name;
         m_sym.full_name = match_scope.full_name + "." + m_name;
         m_sym.is_mutable = false;
         m_sym.bound_type = scrut_type;
-        m_sym.location = expr.location;
+        m_sym.location = expr.location.mutable_copy();
         match_scope.add_symbol(new BoundSymbol.variable(m_sym));
-        let bound_chain: Option<BoundExpression> = owner.bind_expression(chain_root, match_scope);
-        if (bound_chain.is_none()) { return new Option<BoundExpression>.none(); }
+        let bound_chain: mut Option<mut BoundExpression> = owner.bind_expression(chain_root, match_scope);
+        if (bound_chain.is_none()) { return new Option<mut BoundExpression>.none(); }
 
         // 7. Wrap as `{ let $m = <scrutinee>; <chain> }`: the chain is the
         //    block's trailing value so a value-context match keeps its
         //    type, while a statement-context match lowers the whole block
         //    for side effects.
-        let outer_stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+        let outer_stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         let let_stmt: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-            new Option<BoundVariableSymbol>.some(m_sym), bound_scrut, scrut_type,
-            new Option<BoundScope>.some(match_scope));
-        let_stmt.location = expr.location;
+            new Option<mut BoundVariableSymbol>.some(m_sym), bound_scrut, scrut_type,
+            new Option<mut BoundScope>.some(match_scope));
+        let_stmt.location = expr.location.mutable_copy();
         outer_stmts.push(new BoundStatement.let_decl(let_stmt));
         let chain_type: mut BoundType = bound_chain.some.get_bound_type();
         let outer: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(
-            chain_type, outer_stmts, bound_chain, new Option<BoundScope>.some(match_scope));
-        return new Option<BoundExpression>.some(new BoundExpression.code_block(outer));
+            chain_type, outer_stmts, bound_chain, new Option<mut BoundScope>.some(match_scope));
+        return new Option<mut BoundExpression>.some(new BoundExpression.code_block(outer));
     }
 
     // ───────────────────────── scrutinee helpers ─────────────────────────
 
-    fun enum_definition_of(this, bt: BoundType) -> Option<BoundEnumDefinition> {
+    fun enum_definition_of(this, bt: mut BoundType) -> mut Option<mut BoundEnumDefinition> {
         if (bt.kind is TypeKind.EnumKind) {
             if (let td := bt.type_definition.some) {
                 if (td is BoundDefinition.enum_def) {
-                    return new Option<BoundEnumDefinition>.some(td.enum_def);
+                    return new Option<mut BoundEnumDefinition>.some(td.enum_def);
                 }
             }
         }
-        return new Option<BoundEnumDefinition>.none();
+        return new Option<mut BoundEnumDefinition>.none();
     }
 
     // Resolve a full-path variant-pattern PREFIX (`Opt`, `Maybe<i64>`,
@@ -193,16 +197,16 @@ class BindExprMatch {
     // BabyPenguin's ResolveTypeNode, generic prefixes included). Speculative
     // — a failure reports the caller's pattern error, not a type-resolution
     // error.
-    fun resolve_prefix_type(mut this, text: string, scope: mut BoundScope, loc: SourceLocation) -> Option<BoundType> {
+    fun resolve_prefix_type(mut this, text: string, scope: mut BoundScope, loc: SourceLocation) -> mut Option<mut BoundType> {
         let owner: mut BindExpressionsPass = this.owner.some;
-        let ts: Option<TypeSpecifier> = this.parse_prefix_type_spec(text, loc);
-        if (ts.is_none()) { return new Option<BoundType>.none(); }
+        let ts: Option<mut TypeSpecifier> = this.parse_prefix_type_spec(text, loc);
+        if (ts.is_none()) { return new Option<mut BoundType>.none(); }
         let m: mut SemanticModel = owner.model.some;
         let saved: bool = m.speculative_window_begin();
         let bt: mut BoundType = m.resolve_type_specifier(ts.some, scope);
         m.speculative_window_end(saved);
-        if (bt.kind is TypeKind.ErrorKind) { return new Option<BoundType>.none(); }
-        return new Option<BoundType>.some(bt);
+        if (bt.kind is TypeKind.ErrorKind) { return new Option<mut BoundType>.none(); }
+        return new Option<mut BoundType>.some(bt);
     }
 
     // `Maybe<i64>` / `ns.Maybe<i64>` / `Opt` (text) -> TypeSpecifier.
@@ -211,23 +215,23 @@ class BindExprMatch {
     // recursively; a dotted base splits into qualified_parts + name exactly
     // like parse_typeSpecifier does (parts exclude the final name segment).
     // none on any malformed shape.
-    fun parse_prefix_type_spec(mut this, text: string, loc: SourceLocation) -> Option<TypeSpecifier> {
+    fun parse_prefix_type_spec(mut this, text: string, loc: SourceLocation) -> mut Option<mut TypeSpecifier> {
         let len: i64 = string_length(text);
-        if (len == 0) { return new Option<TypeSpecifier>.none(); }
+        if (len == 0) { return new Option<mut TypeSpecifier>.none(); }
         let ts: mut TypeSpecifier = new TypeSpecifier();
-        ts.location = loc;
+        ts.location = loc.mutable_copy();
         let base_text: mut string = text;
         let lt: i64 = string_find(text, "<");
         if (lt >= 0) {
-            if (string_char_code_at(text, len - 1) != 62) { return new Option<TypeSpecifier>.none(); }
+            if (string_char_code_at(text, len - 1) != 62) { return new Option<mut TypeSpecifier>.none(); }
             base_text = string_substring(text, 0, lt);
             let args_text: string = string_substring(text, lt + 1, len - lt - 2);
             if (!this.split_top_level_args(args_text, ts.generic_args, loc)) {
-                return new Option<TypeSpecifier>.none();
+                return new Option<mut TypeSpecifier>.none();
             }
-            if (cast<i64>(ts.generic_args.size()) == 0) { return new Option<TypeSpecifier>.none(); }
+            if (cast<i64>(ts.generic_args.size()) == 0) { return new Option<mut TypeSpecifier>.none(); }
         }
-        if (string_length(base_text) == 0) { return new Option<TypeSpecifier>.none(); }
+        if (string_length(base_text) == 0) { return new Option<mut TypeSpecifier>.none(); }
         if (string_find(base_text, ".") < 0) {
             ts.name = base_text;
         } else {
@@ -242,13 +246,13 @@ class BindExprMatch {
                 pos = nd + 1;
             }
         }
-        return new Option<TypeSpecifier>.some(ts);
+        return new Option<mut TypeSpecifier>.some(ts);
     }
 
     // Split `a,b<c,d>,e` at top-level commas into recursively parsed
     // TypeSpecifiers. Empty segments (leading/trailing/double comma, or an
     // empty text) are malformed — false.
-    fun split_top_level_args(mut this, text: string, out: mut _utils.List<TypeSpecifier>, loc: SourceLocation) -> bool {
+    fun split_top_level_args(mut this, text: string, out: mut _utils.List<mut TypeSpecifier>, loc: SourceLocation) -> bool {
         let len: i64 = string_length(text);
         if (len == 0) { return false; }
         let depth: mut i64 = 0;
@@ -264,7 +268,7 @@ class BindExprMatch {
             } else if (c == 44 && depth == 0) {
                 let seg: string = string_substring(text, seg_start, i - seg_start);
                 if (string_length(seg) == 0) { return false; }
-                let sub: Option<TypeSpecifier> = this.parse_prefix_type_spec(seg, loc);
+                let sub: Option<mut TypeSpecifier> = this.parse_prefix_type_spec(seg, loc);
                 if (sub.is_none()) { return false; }
                 out.push(sub.some);
                 seg_start = i + 1;
@@ -274,13 +278,13 @@ class BindExprMatch {
         if (depth != 0) { return false; }
         let tail: string = string_substring(text, seg_start, len - seg_start);
         if (string_length(tail) == 0) { return false; }
-        let sub2: Option<TypeSpecifier> = this.parse_prefix_type_spec(tail, loc);
+        let sub2: Option<mut TypeSpecifier> = this.parse_prefix_type_spec(tail, loc);
         if (sub2.is_none()) { return false; }
         out.push(sub2.some);
         return true;
     }
 
-    fun unique_scrut_name(this, scope: BoundScope) -> string {
+    fun unique_scrut_name(this, scope: mut BoundScope) -> string {
         let base: string = "__match_m";
         if (scope.lookup_symbol(base).is_none()) { return base; }
         let n: mut i64 = 2;
@@ -294,8 +298,8 @@ class BindExprMatch {
 
     // ───────────────────────── arm resolution ─────────────────────────
 
-    fun resolve_arm(mut this, arm: mut MatchArm, index: i64, scrut_type: BoundType, enum_def: Option<BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchArmInfo> {
-        let p: MatchPattern = arm.pattern;
+    fun resolve_arm(mut this, arm: mut MatchArm, index: i64, scrut_type: mut BoundType, enum_def: Option<mut BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchArmInfo> {
+        let p: mut MatchPattern = arm.pattern;
         if (p.kind is MatchPatternKind.Literal) {
             if (!this.validate_literal_pattern(p, scrut_type)) { return new Option<MatchArmInfo>.none(); }
             let info: mut MatchArmInfo = new MatchArmInfo();
@@ -329,14 +333,14 @@ class BindExprMatch {
         return new Option<MatchArmInfo>.some(info2);
     }
 
-    fun resolve_or_arm(mut this, arm: mut MatchArm, scrut_type: BoundType, enum_def: Option<BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchArmInfo> {
+    fun resolve_or_arm(mut this, arm: mut MatchArm, scrut_type: mut BoundType, enum_def: Option<mut BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchArmInfo> {
         let owner: mut BindExpressionsPass = this.owner.some;
         let variant_names: mut _utils.List<string> = new _utils.List<string>();
         let literal_texts: mut _utils.List<string> = new _utils.List<string>();
-        let p: MatchPattern = arm.pattern;
+        let p: mut MatchPattern = arm.pattern;
         let mi: mut i64 = 0;
         while (mi < cast<i64>(p.or_members.size())) {
-            let member: MatchPattern = p.or_members.at(cast<u64>(mi)).some;
+            let member: mut MatchPattern = p.or_members.at(cast<u64>(mi)).some;
             if (member.kind is MatchPatternKind.Literal) {
                 if (!this.validate_literal_pattern(member, scrut_type)) { return new Option<MatchArmInfo>.none(); }
                 literal_texts.push(member.literal_text);
@@ -380,7 +384,7 @@ class BindExprMatch {
     // Literal patterns only apply to primitive scrutinees; the kind must fit
     // (bool literal → bool scrutinee, string literal → string, numeric →
     // numeric). Char literals are rejected on BOTH compilers (V1 exclusion).
-    fun validate_literal_pattern(mut this, p: MatchPattern, scrut_type: BoundType) -> bool {
+    fun validate_literal_pattern(mut this, p: mut MatchPattern, scrut_type: mut BoundType) -> bool {
         let owner: mut BindExpressionsPass = this.owner.some;
         let lit: string = p.literal_text;
         let is_bool_lit: bool = lit == "true" || lit == "false";
@@ -412,7 +416,7 @@ class BindExprMatch {
         return true;
     }
 
-    fun resolve_name_shape(mut this, p: MatchPattern, scrut_type: BoundType, enum_def: Option<BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchNameShape> {
+    fun resolve_name_shape(mut this, p: mut MatchPattern, scrut_type: mut BoundType, enum_def: Option<mut BoundEnumDefinition>, scope: mut BoundScope) -> Option<MatchNameShape> {
         let owner: mut BindExpressionsPass = this.owner.some;
         let loc: SourceLocation = p.location;
 
@@ -462,21 +466,21 @@ class BindExprMatch {
             // scrutinee's own enum type. The prefix parses as a TYPE
             // (generic args included — `Maybe<i64>.some`, the same path a
             // type annotation takes), mirroring BabyPenguin's ResolveTypeNode.
-            let prefix_type: Option<BoundType> = this.resolve_prefix_type(p.first_segment, scope, loc);
+            let prefix_type: Option<mut BoundType> = this.resolve_prefix_type(p.first_segment, scope, loc);
             if (prefix_type.is_none() || !prefix_type.some.is_same_type(scrut_type)) {
                 owner.model.some.report_error(new ErrorCode.E_PATTERN_TYPE_MISMATCH(),
                     "variant pattern path '" + p.build_text() + "' does not name a variant of scrutinee type '" + scrut_type.display_name() + "'",
                     loc);
                 return new Option<MatchNameShape>.none();
             }
-            let prefix_enum: Option<BoundEnumDefinition> = this.enum_definition_of(prefix_type.some);
+            let prefix_enum: Option<mut BoundEnumDefinition> = this.enum_definition_of(prefix_type.some);
             if (prefix_enum.is_none()) {
                 owner.model.some.report_error(new ErrorCode.E_PATTERN_TYPE_MISMATCH(),
                     "variant pattern path '" + p.build_text() + "' does not name a variant of scrutinee type '" + scrut_type.display_name() + "'",
                     loc);
                 return new Option<MatchNameShape>.none();
             }
-            let found: Option<BoundEnumMemberDefinition> = this.find_member(prefix_enum.some, p.last_segment);
+            let found: Option<mut BoundEnumMemberDefinition> = this.find_member(prefix_enum.some, p.last_segment);
             if (found.is_none()) {
                 owner.model.some.report_error(new ErrorCode.E_PATTERN_TYPE_MISMATCH(),
                     "'" + p.last_segment + "' is not a variant of enum '" + prefix_enum.some.full_name + "'",
@@ -488,7 +492,7 @@ class BindExprMatch {
 
         // Short name: a member of the scrutinee's enum (if any) is a variant.
         if (enum_def.is_some()) {
-            let found2: Option<BoundEnumMemberDefinition> = this.find_member(enum_def.some, p.first_segment);
+            let found2: Option<mut BoundEnumMemberDefinition> = this.find_member(enum_def.some, p.first_segment);
             if (found2.is_some()) {
                 return this.variant_shape(p, found2.some, enum_def.some, binding_name, payload_mut, payload_wildcard, loc);
             }
@@ -513,19 +517,19 @@ class BindExprMatch {
         return new Option<MatchNameShape>.some(shape);
     }
 
-    fun find_member(this, e: BoundEnumDefinition, name: string) -> Option<BoundEnumMemberDefinition> {
+    fun find_member(this, e: mut BoundEnumDefinition, name: string) -> mut Option<mut BoundEnumMemberDefinition> {
         let i: mut i64 = 0;
         while (i < cast<i64>(e.members.size())) {
-            let m: BoundEnumMemberDefinition = e.members.at(cast<u64>(i)).some;
+            let m: mut BoundEnumMemberDefinition = e.members.at(cast<u64>(i)).some;
             if (m.name == name) {
-                return new Option<BoundEnumMemberDefinition>.some(m);
+                return new Option<mut BoundEnumMemberDefinition>.some(m);
             }
             i = i + 1;
         }
-        return new Option<BoundEnumMemberDefinition>.none();
+        return new Option<mut BoundEnumMemberDefinition>.none();
     }
 
-    fun variant_shape(mut this, p: MatchPattern, member: BoundEnumMemberDefinition, e: BoundEnumDefinition, binding_name: string, payload_mut: bool, payload_wildcard: bool, loc: SourceLocation) -> Option<MatchNameShape> {
+    fun variant_shape(mut this, p: mut MatchPattern, member: mut BoundEnumMemberDefinition, e: mut BoundEnumDefinition, binding_name: string, payload_mut: bool, payload_wildcard: bool, loc: SourceLocation) -> Option<MatchNameShape> {
         let owner: mut BindExpressionsPass = this.owner.some;
         // A tag-only variant stores the enum type itself as its member_type
         // (resolve_enum_types) — anything else is a real payload.
@@ -555,10 +559,10 @@ class BindExprMatch {
 
     // ───────────────── exhaustiveness & reachability ─────────────────
 
-    fun check_exhaustiveness(mut this, expr: MatchExpression, arms: _utils.List<MatchArmInfo>, scrut_type: BoundType, enum_def: Option<BoundEnumDefinition>) -> bool {
+    fun check_exhaustiveness(mut this, expr: MatchExpression, arms: _utils.List<MatchArmInfo>, scrut_type: mut BoundType, enum_def: Option<mut BoundEnumDefinition>) -> bool {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (enum_def.is_some()) {
-            let e: BoundEnumDefinition = enum_def.some;
+            let e: mut BoundEnumDefinition = enum_def.some;
             let covered: mut _utils.List<string> = new _utils.List<string>();
             let sealed_by_always_match: mut bool = false;
             let ai: mut i64 = 0;
@@ -679,7 +683,7 @@ class BindExprMatch {
         return true;
     }
 
-    fun cover_of(this, info: MatchArmInfo, e: BoundEnumDefinition) -> _utils.List<string> {
+    fun cover_of(this, info: MatchArmInfo, e: mut BoundEnumDefinition) -> _utils.List<string> {
         let out: mut _utils.List<string> = new _utils.List<string>();
         if (info.shape is MatchArmShape.VariantNoPayload) { out.push(info.variant_name); return out; }
         if (info.shape is MatchArmShape.VariantPayload) { out.push(info.variant_name); return out; }
@@ -727,13 +731,13 @@ class BindExprMatch {
 
     // ───────────────────────── chain building ─────────────────────────
 
-    fun build_chain(mut this, expr: MatchExpression, arms: _utils.List<MatchArmInfo>, m_name: string) -> Expression {
+    fun build_chain(mut this, expr: MatchExpression, arms: _utils.List<MatchArmInfo>, m_name: string) -> mut Expression {
         // The terminal else stays ABSENT: an else-less if binds to its
         // then-branch type, so a value-context chain keeps its type with no
         // dummy block (runtime-unreachable by exhaustiveness — BP decision
         // 4, EP spelling; lower_if_expr's defensive zero keeps the emitted
         // IR dominance-correct).
-        let next: mut Option<Expression> = new Option<Expression>.none();
+        let next: mut Option<mut Expression> = new Option<mut Expression>.none();
 
         let k: mut i64 = cast<i64>(arms.size()) - 1;
         while (k >= 0) {
@@ -741,9 +745,9 @@ class BindExprMatch {
             let arm_loc: SourceLocation = info.arm.location;
             let pattern_loc: SourceLocation = info.arm.pattern.location;
 
-            let cond: mut Option<Expression> = this.arm_condition(info, m_name, pattern_loc);
+            let cond: mut Option<mut Expression> = this.arm_condition(info, m_name, pattern_loc);
 
-            let stmts: mut _utils.List<Statement> = new _utils.List<Statement>();
+            let stmts: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
             this.arm_then_statements(info, m_name, pattern_loc, stmts);
 
             // Then-block trailing: the arm body, or (for guarded
@@ -752,26 +756,26 @@ class BindExprMatch {
             let trailing: mut Expression = info.arm.body.some;
             if (cond.is_none() && info.arm.guard.is_some()) {
                 let guard_if: mut IfExpression = new IfExpression();
-                guard_if.condition = new Option<Expression>.some(info.arm.guard.some);
-                guard_if.then_block = new Option<Expression>.some(this.wrap_body_block(info.arm.body.some, arm_loc));
+                guard_if.condition = new Option<mut Expression>.some(info.arm.guard.some);
+                guard_if.then_block = new Option<mut Expression>.some(this.wrap_body_block(info.arm.body.some, arm_loc));
                 guard_if.else_block = next;
                 trailing = new Expression.if_expr(guard_if);
             }
 
             let then_block: mut CodeBlockExpression = new CodeBlockExpression();
             then_block.statements = stmts;
-            then_block.trailing_expr = new Option<Expression>.some(trailing);
+            then_block.trailing_expr = new Option<mut Expression>.some(trailing);
 
             // Wrap in the arm's if (or let the always-matching block close
             // the chain).
             if (cond.is_some()) {
                 let arm_if: mut IfExpression = new IfExpression();
                 arm_if.condition = cond;
-                arm_if.then_block = new Option<Expression>.some(new Expression.code_block(then_block));
+                arm_if.then_block = new Option<mut Expression>.some(new Expression.code_block(then_block));
                 arm_if.else_block = next;
-                next = new Option<Expression>.some(new Expression.if_expr(arm_if));
+                next = new Option<mut Expression>.some(new Expression.if_expr(arm_if));
             } else {
-                next = new Option<Expression>.some(new Expression.code_block(then_block));
+                next = new Option<mut Expression>.some(new Expression.code_block(then_block));
             }
             k = k - 1;
         }
@@ -781,10 +785,10 @@ class BindExprMatch {
 
     // The arm's dispatch condition as a syntax subtree (none for the
     // always-matching wildcard / bare-binding arms).
-    fun arm_condition(mut this, info: MatchArmInfo, m_name: string, pattern_loc: SourceLocation) -> mut Option<Expression> {
-        let cond: mut Option<Expression> = new Option<Expression>.none();
+    fun arm_condition(mut this, info: MatchArmInfo, m_name: string, pattern_loc: SourceLocation) -> mut Option<mut Expression> {
+        let cond: mut Option<mut Expression> = new Option<mut Expression>.none();
         if (info.shape is MatchArmShape.VariantNoPayload) {
-            cond = new Option<Expression>.some(this.mk_is(m_name, info.variant_name, pattern_loc));
+            cond = new Option<mut Expression>.some(this.mk_is(m_name, info.variant_name, pattern_loc));
         } else if (info.shape is MatchArmShape.VariantPayload) {
             if (!info.payload_wildcard) {
                 // ANY payload binding (guarded or not) rides the try-bind
@@ -794,17 +798,17 @@ class BindExprMatch {
                 // A `mut v` binding re-binds `let mut v = v;` in the then
                 // block (the initializer binds before the shadowing symbol
                 // is registered, so it reads the try-bind's copy).
-                cond = new Option<Expression>.some(this.mk_try_bind(info.binding_name, m_name, info.variant_name, pattern_loc));
+                cond = new Option<mut Expression>.some(this.mk_try_bind(info.binding_name, m_name, info.variant_name, pattern_loc));
             } else {
                 // some(_) — no binding, plain variant check.
-                cond = new Option<Expression>.some(this.mk_is(m_name, info.variant_name, pattern_loc));
+                cond = new Option<mut Expression>.some(this.mk_is(m_name, info.variant_name, pattern_loc));
             }
         } else if (info.shape is MatchArmShape.Literal) {
-            cond = new Option<Expression>.some(this.mk_equals(m_name, info.literal_text, pattern_loc));
+            cond = new Option<mut Expression>.some(this.mk_equals(m_name, info.literal_text, pattern_loc));
         } else if (info.shape is MatchArmShape.OrVariant) {
-            cond = new Option<Expression>.some(this.mk_or_is(m_name, info.or_variant_names, pattern_loc));
+            cond = new Option<mut Expression>.some(this.mk_or_is(m_name, info.or_variant_names, pattern_loc));
         } else if (info.shape is MatchArmShape.OrLiteral) {
-            cond = new Option<Expression>.some(this.mk_or_equals(m_name, info.or_literal_texts, pattern_loc));
+            cond = new Option<mut Expression>.some(this.mk_or_equals(m_name, info.or_literal_texts, pattern_loc));
         }
         // Combine guard: `P && g`. Guarded wildcard/binding arms have no P —
         // their guard nests as an inner if in build_chain instead.
@@ -813,7 +817,7 @@ class BindExprMatch {
             bin.operands.push(cond.some);
             bin.operands.push(info.arm.guard.some);
             bin.operators.push(new BinaryOperator.LogicalAnd());
-            cond = new Option<Expression>.some(new Expression.binary(bin));
+            cond = new Option<mut Expression>.some(new Expression.binary(bin));
         }
         return cond;
     }
@@ -821,7 +825,7 @@ class BindExprMatch {
     // The arm's synthesized then-block leading statements: the bare-binding
     // arm's `let [mut] t = $m;` and the `mut` payload re-binding
     // `let mut v = v;`.
-    fun arm_then_statements(mut this, info: MatchArmInfo, m_name: string, pattern_loc: SourceLocation, stmts: mut _utils.List<Statement>) {
+    fun arm_then_statements(mut this, info: MatchArmInfo, m_name: string, pattern_loc: SourceLocation, stmts: mut _utils.List<mut Statement>) {
         if (info.shape is MatchArmShape.Binding) {
             stmts.push(this.mk_let_stmt(info.binding_mut, info.binding_name, this.mk_ident(m_name), pattern_loc));
         } else if (info.shape is MatchArmShape.VariantPayload && info.binding_mut && !info.payload_wildcard) {
@@ -831,13 +835,13 @@ class BindExprMatch {
 
     // ───────────────────────── AST builders ─────────────────────────
 
-    fun mk_ident(this, name: string) -> Expression {
+    fun mk_ident(this, name: string) -> mut Expression {
         return new Expression.identifier(new IdentifierExpression(name));
     }
 
-    fun mk_member(this, base: Expression, member: string) -> Expression {
+    fun mk_member(this, base: mut Expression, member: string) -> mut Expression {
         let ma: mut MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(base);
+        ma.base_expr = new Option<mut Expression>.some(base);
         ma.member_name = member;
         return new Expression.member_access(ma);
     }
@@ -845,7 +849,7 @@ class BindExprMatch {
     // `$m is $m.variant` — the RHS member access carries the enum member
     // symbol; the IR layer lowers it to ISENUM($m, variant_index). Using $m
     // as the RHS base avoids resolving a (possibly generic) enum type name.
-    fun mk_is(this, m_name: string, variant: string, loc: SourceLocation) -> Expression {
+    fun mk_is(this, m_name: string, variant: string, loc: SourceLocation) -> mut Expression {
         let bin: mut BinaryExpression = new BinaryExpression();
         bin.operands.push(this.mk_ident(m_name));
         bin.operands.push(this.mk_member(this.mk_ident(m_name), variant));
@@ -853,7 +857,7 @@ class BindExprMatch {
         return new Expression.binary(bin);
     }
 
-    fun mk_equals(this, m_name: string, literal_text: string, loc: SourceLocation) -> Expression {
+    fun mk_equals(this, m_name: string, literal_text: string, loc: SourceLocation) -> mut Expression {
         let bin: mut BinaryExpression = new BinaryExpression();
         bin.operands.push(this.mk_ident(m_name));
         bin.operands.push(this.mk_literal(literal_text));
@@ -861,7 +865,7 @@ class BindExprMatch {
         return new Expression.binary(bin);
     }
 
-    fun mk_or_is(this, m_name: string, variants: _utils.List<string>, loc: SourceLocation) -> Expression {
+    fun mk_or_is(this, m_name: string, variants: _utils.List<string>, loc: SourceLocation) -> mut Expression {
         let bin: mut BinaryExpression = new BinaryExpression();
         let i: mut i64 = 0;
         while (i < cast<i64>(variants.size())) {
@@ -872,7 +876,7 @@ class BindExprMatch {
         return new Expression.binary(bin);
     }
 
-    fun mk_or_equals(this, m_name: string, literals: _utils.List<string>, loc: SourceLocation) -> Expression {
+    fun mk_or_equals(this, m_name: string, literals: _utils.List<string>, loc: SourceLocation) -> mut Expression {
         let bin: mut BinaryExpression = new BinaryExpression();
         let i: mut i64 = 0;
         while (i < cast<i64>(literals.size())) {
@@ -883,7 +887,7 @@ class BindExprMatch {
         return new Expression.binary(bin);
     }
 
-    fun mk_literal(this, text: string) -> Expression {
+    fun mk_literal(this, text: string) -> mut Expression {
         if (text == "true" || text == "false") {
             let b: mut BoolLiteralExpression = new BoolLiteralExpression();
             b.value = text;
@@ -895,29 +899,29 @@ class BindExprMatch {
         return new Expression.constant(new ConstantExpression(normalize_int_literal(text)));
     }
 
-    fun mk_try_bind(this, name: string, m_name: string, variant: string, loc: SourceLocation) -> Expression {
+    fun mk_try_bind(this, name: string, m_name: string, variant: string, loc: SourceLocation) -> mut Expression {
         let tb: mut TryBindExpression = new TryBindExpression();
         tb.variable_name = name;
-        tb.type_spec = new Option<TypeSpecifier>.none();
-        tb.rhs = new Option<Expression>.some(this.mk_member(this.mk_ident(m_name), variant));
-        tb.location = loc;
+        tb.type_spec = new Option<mut TypeSpecifier>.none();
+        tb.rhs = new Option<mut Expression>.some(this.mk_member(this.mk_ident(m_name), variant));
+        tb.location = loc.mutable_copy();
         return new Expression.try_bind(tb);
     }
 
-    fun mk_let_stmt(this, is_mut: bool, name: string, init: Expression, loc: SourceLocation) -> Statement {
+    fun mk_let_stmt(this, is_mut: bool, name: string, init: mut Expression, loc: SourceLocation) -> mut Statement {
         let s: mut LetDeclarationStatement = new LetDeclarationStatement();
         s.is_mutable = is_mut;
         s.variable_name = name;
         s.variable_type = "";
-        s.type_spec = new Option<TypeSpecifier>.none();
-        s.initializer = new Option<Expression>.some(init);
-        s.location = loc;
+        s.type_spec = new Option<mut TypeSpecifier>.none();
+        s.initializer = new Option<mut Expression>.some(init);
+        s.location = loc.mutable_copy();
         return new Statement.let_decl(s);
     }
 
-    fun wrap_body_block(this, body: Expression, loc: SourceLocation) -> Expression {
+    fun wrap_body_block(this, body: mut Expression, loc: SourceLocation) -> mut Expression {
         let cb: mut CodeBlockExpression = new CodeBlockExpression();
-        cb.trailing_expr = new Option<Expression>.some(body);
+        cb.trailing_expr = new Option<mut Expression>.some(body);
         return new Expression.code_block(cb);
     }
 }

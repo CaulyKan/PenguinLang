@@ -14,7 +14,7 @@ public class BoundFunctionTest
 initial {
     let source = ""fun callee(x: i64) -> i64 { return x; } fun caller() -> i64 { return callee(42); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 
     // Check the 'callee' function return type
     let definitions = result.definitions;
@@ -43,7 +43,7 @@ callee return type: i64")]
 initial {
     let source = ""fun callee(x: i64) -> i64 { return x; } fun caller() -> i64 { return callee(42); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 
     // Get the 'caller' function
     let definitions = result.definitions;
@@ -103,7 +103,7 @@ Function call return type: i64")]
 initial {
     let source = ""fun callee(x: i64) -> i64 { return x; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 
     let definitions = result.definitions;
     if (definitions.size() > 0) {
@@ -148,7 +148,7 @@ return value is identifier")]
 initial {
     let source = ""fun callee(x: i64) -> i64 { return x; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
 
     let definitions = result.definitions;
     if (definitions.size() > 0) {

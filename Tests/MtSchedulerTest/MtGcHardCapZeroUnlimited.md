@@ -15,7 +15,7 @@ class Node {
     let rest : mut Option<Node>;
     fun new(mut this, v : i64, rest : Option<Node>) {
         this.v = v;
-        this.rest = rest;
+        this.rest = cast<mut Option<Node>>(rest);
     }
 }
 

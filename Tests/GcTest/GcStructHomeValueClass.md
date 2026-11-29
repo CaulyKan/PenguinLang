@@ -23,7 +23,7 @@ initial {
         let s: string = base + cast<string>(i);
         let o = t.mkopt(s);
         let lit = new Option<string>.some(s);
-        let r = new t.Rec(i, s);
+        let r = new t.Rec(cast<i32>(i), s);
         let h = new t.Holder(r, s);
         if (o.is_some()) { acc = acc + string_length(o.value_or("")); }
         if (lit.is_some()) { acc = acc + string_length(lit.value_or("")); }

@@ -34,6 +34,9 @@ namespace _utils {
         return dir;
     }
 
+    // interior: process-wide trace switch — written by trace_set_verbose
+    // long after initialization and read by every trace_* helper; shared
+    // mutable global state by design.
     let verbose_level: mut i64 = 0;
     fun trace_set_verbose(level: i64) {
         verbose_level = level;
@@ -73,9 +76,13 @@ namespace _utils {
     #template(T: type)
     class List {
         impl __builtin.IReferenceType;
-        buf: mut array<T>;
-        len: mut u64 = 0;
-        cap: mut u64 = 0;
+        // Fields follow the receiver (Auto): writes happen only in
+        // mut-this methods (_grow/push/set/pop/remove); the immutable
+        // readers (at/at_unchecked/size/iter and _ListIterator) work since
+        // the array read intrinsics take an immutable array (M1).
+        buf: array<T>;
+        len: u64 = 0;
+        cap: u64 = 0;
 
         fun new(mut this) {}
 
@@ -92,14 +99,19 @@ namespace _utils {
 
         fun push(mut this, value: T) {
             if (this.len == this.cap) {
-                let new_cap: u64 = if (this.cap == 0) { 8 } else { this.cap * 2 };
-                this._grow(new_cap);
+                // Double the capacity (8 for the first growth). Two calls, not
+                // `let new_cap : u64 = if (this.cap == 0) { 8 } else { this.cap
+                // * 2 }`: an if-expression takes its then-branch's type — the
+                // literal's i64 — which is not implicitly convertible to u64
+                // (BabyPenguin rejects that spelling outright: the branches'
+                // types differ).
+                if (this.cap == 0) { this._grow(8); } else { this._grow(this.cap * 2); }
             }
             __builtin.__array_set<T>(this.buf, this.len, value);
             this.len = this.len + 1;
         }
 
-        fun at(this, index: u64) -> __builtin.Option<T> {
+        fun at(this, index: u64) -> mut __builtin.Option<T> {
             if (index >= this.len) {
                 return new __builtin.Option<T>.none();
             }
@@ -120,7 +132,7 @@ namespace _utils {
             __builtin.__array_set<T>(this.buf, index, value);
         }
 
-        fun pop(mut this) -> __builtin.Option<T> {
+        fun pop(mut this) -> mut __builtin.Option<T> {
             if (this.len == 0) {
                 return new __builtin.Option<T>.none();
             }
@@ -182,12 +194,15 @@ namespace _utils {
     #template(V: type)
     class StrMap {
         impl __builtin.IReferenceType;
-        heads: mut _utils.List<i64> = new _utils.List<i64>();
-        next: mut _utils.List<i64> = new _utils.List<i64>();
-        key_list: mut _utils.List<string> = new _utils.List<string>();
-        val_list: mut _utils.List<V> = new _utils.List<V>();
-        count: mut i64 = 0;
-        mask: mut i64 = 7;
+        // Fields follow the receiver (Auto): every write happens in a
+        // mut-this method (new/set/rehash), reads (get/get_opt/hash/keys)
+        // go through the immutable view — no interior mutability needed.
+        heads: _utils.List<i64> = new _utils.List<i64>();
+        next: _utils.List<i64> = new _utils.List<i64>();
+        key_list: _utils.List<string> = new _utils.List<string>();
+        val_list: _utils.List<V> = new _utils.List<V>();
+        count: i64 = 0;
+        mask: i64 = 7;
 
         fun new(mut this) {
             let i: mut i64 = 0;
@@ -223,7 +238,7 @@ namespace _utils {
         }
 
         // miss without a default: none() when absent, some(v) when present.
-        fun get_opt(this, key: string) -> __builtin.Option<V> {
+        fun get_opt(this, key: string) -> mut __builtin.Option<V> {
             let b: i64 = this.hash(key) & this.mask;
             let i: mut i64 = this.heads.at_unchecked(cast<u64>(b));
             while (i >= 0) {
@@ -235,13 +250,16 @@ namespace _utils {
             return new __builtin.Option<V>.none();
         }
 
-        // NOTE: `this` (not `mut this`) — the buckets/key_list/val_list
-        // fields are declared `mut`, so the map updates through an
-        // immutable receiver too. The emitter's classification predicates
-        // are largely non-mut and memoize through this map; requiring a
-        // mutable receiver would cascade `mut` through the whole predicate
-        // call graph.
-        fun set(this, key: string, val: V) {
+        // Writing requires a mutable view (`mut this`): insert/update is a
+        // logical state change of the map. Readers (get/get_opt/hash/keys)
+        // stay on the immutable receiver. Memoizing callers hold the map
+        // through a `mut StrMap` FIELD on their owner (e.g. the emitter's
+        // `fcl_memo: mut StrMap<i64>`): an immutable-receiver predicate
+        // reads that mut field (the interior-mutability channel) to obtain
+        // a mutable map view, so `mut` never cascades into the predicate
+        // call graph — that mut-field-chain memoize is the canonical
+        // pattern.
+        fun set(mut this, key: string, val: V) {
             let b: mut i64 = this.hash(key) & this.mask;
             let i: mut i64 = this.heads.at_unchecked(cast<u64>(b));
             while (i >= 0) {
@@ -268,8 +286,9 @@ namespace _utils {
         // Double the bucket array and re-thread the chains (head-insert,
         // same as set). Chain order is internal — get() scans linearly and
         // exactly one entry per key exists — so re-threading never changes
-        // any observable result.
-        fun rehash(this) {
+        // any observable result. Mutating like set(): only reached from
+        // set's mut receiver.
+        fun rehash(mut this) {
             let new_cap: i64 = (this.mask + 1) * 2;
             let new_mask: i64 = new_cap - 1;
             let new_heads: mut _utils.List<i64> = new _utils.List<i64>();
@@ -315,8 +334,11 @@ namespace _utils {
     #template(T: type)
     class _ListIterator {
         impl __builtin.IReferenceType;
-        list: List<T>;
-        cursor: mut u64 = 0;
+        // The wrapped list is only ever READ here (len / buf); next() advances
+        // the cursor, never the list. The `!mut` field type states that and
+        // keeps the constructor's store legal under the store mutability rule.
+        list: !mut List<T>;
+        cursor: u64 = 0;
 
         fun new(mut this, list: List<T>) {
             this.list = list;
@@ -337,17 +359,22 @@ namespace _utils {
         }
     }
 
+    // Node fields follow the receiver (Auto): written only at enqueue time
+    // through mut locals (node/r) held by Queue's mut-this methods.
     #template(T: type)
     class _QueueNode {
-        value: mut __builtin.Option<T> = new __builtin.Option<T>.none();
-        next: mut __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
+        value: __builtin.Option<T> = new __builtin.Option<T>.none();
+        next: __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
     }
 
     #template(T: type)
     class Queue {
-        front: mut __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
-        rear: mut __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
-        count: mut u64 = 0;
+        // Fields follow the receiver (Auto): writes happen only in
+        // enqueue/dequeue (mut this); peek/size read through the
+        // immutable view.
+        front: __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
+        rear: __builtin.Option<_QueueNode<T>> = new __builtin.Option<_QueueNode<T>>.none();
+        count: u64 = 0;
 
         fun new(mut this) {}
 

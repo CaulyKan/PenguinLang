@@ -15,6 +15,15 @@ export class SourceLocation {
         return new SourceLocation(this.filename, this.line, this.col);
     }
 
+    // A MUTABLE independent copy. AST nodes store a location by value: the
+    // assigned object is a fresh record, never an alias of the source node's.
+    // (The store-site mutability rule refuses an immutable view into a
+    // `mut SourceLocation` slot; a copy is exactly the value semantics
+    // source locations have always had.)
+    fun mutable_copy(this) -> mut SourceLocation {
+        return new SourceLocation(this.filename, this.line, this.col);
+    }
+
     fun to_string(this) -> string {
         return this.filename + ":" + cast<string>(this.line) + ":" + cast<string>(this.col);
     }

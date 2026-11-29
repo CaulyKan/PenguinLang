@@ -2,33 +2,41 @@ namespace emperor {
 
 enum VariableSymbolKind { Local; Param; Field; StaticField; Temp; Global; }
 
+// Symbol data classes (M4): `full_name`/`enclosing_scope` stay mut —
+// BoundScope.add_symbol back-fills them through an immutable BoundSymbol
+// (enum payload) view right before registration, which only the mut-field
+// interior channel allows. `location` and `generic_params` follow the
+// receiver (Auto): written only on a mut local right after construction,
+// read for .line/.col/size() — plain reads.
 export class BoundVariableSymbol {
     name: string = "";
     full_name: mut string = "";
-    bound_type: BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     variable_kind: VariableSymbolKind = new VariableSymbolKind.Local();
     is_mutable: bool = false;
     parameter_index: i64 = -1;
     declaring_scope_id: u64 = 0;
-    enclosing_scope: mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    enclosing_scope: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 }
 
 export class BoundFunctionSymbol {
     name: string = "";
     full_name: mut string = "";
-    bound_type: BoundType = new BoundType();
-    parameters: mut _utils.List<BoundFunctionParameter> = new _utils.List<BoundFunctionParameter>();
-    return_type: BoundType = new BoundType();
-    resolved_return_type: Option<BoundType> = new Option<BoundType>.none();
+    bound_type: mut BoundType = new BoundType();
+    // Follows the receiver (Auto): filled after construction via
+    // sym.parameters.push / bound_func.parameters.push on mut locals/params.
+    parameters: _utils.List<mut BoundFunctionParameter> = new _utils.List<mut BoundFunctionParameter>();
+    return_type: mut BoundType = new BoundType();
+    resolved_return_type: Option<mut BoundType> = new Option<mut BoundType>.none();
     is_extern: bool = false;
     is_static: bool = false;
     is_pure: bool = false;
     is_new: bool = false;
     is_async: bool = false;
     is_meta: bool = false;
-    enclosing_scope: mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    enclosing_scope: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -39,11 +47,11 @@ export class BoundFunctionSymbol {
 class BoundTypeSymbol {
     name: string = "";
     full_name: mut string = "";
-    bound_type: BoundType = new BoundType();
-    type_definition: Option<BoundDefinition> = new Option<BoundDefinition>.none();
-    generic_params: mut _utils.List<string> = new _utils.List<string>();
-    enclosing_scope: mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    bound_type: mut BoundType = new BoundType();
+    type_definition: Option<mut BoundDefinition> = new Option<mut BoundDefinition>.none();
+    generic_params: _utils.List<string> = new _utils.List<string>();
+    enclosing_scope: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -54,11 +62,11 @@ class BoundTypeSymbol {
 class BoundEnumMemberSymbol {
     name: string = "";
     full_name: mut string = "";
-    bound_type: BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     enum_value: i64 = 0;
-    member_type: BoundType = new BoundType();
-    enclosing_scope: mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    member_type: mut BoundType = new BoundType();
+    enclosing_scope: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, name: string, full_name: string, bound_type: mut BoundType, enum_value: i64, member_type: mut BoundType) {
         this.name = name;
@@ -72,11 +80,11 @@ class BoundEnumMemberSymbol {
 class BoundNamespaceSymbol {
     name: string = "";
     full_name: mut string = "";
-    namespace_scope: Option<BoundScope> = new Option<BoundScope>.none();
-    enclosing_scope: mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    namespace_scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    enclosing_scope: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, name: string, full_name: string, namespace_scope: mut Option<BoundScope>) {
+    fun new(mut this, name: string, full_name: string, namespace_scope: mut Option<mut BoundScope>) {
         this.name = name;
         this.full_name = full_name;
         this.namespace_scope = namespace_scope;
@@ -84,10 +92,10 @@ class BoundNamespaceSymbol {
 }
 
 enum BoundSymbol {
-    variable: BoundVariableSymbol;
-    function_sym: BoundFunctionSymbol;
-    type_sym: BoundTypeSymbol;
-    enum_member: BoundEnumMemberSymbol;
+    variable: mut BoundVariableSymbol;
+    function_sym: mut BoundFunctionSymbol;
+    type_sym: mut BoundTypeSymbol;
+    enum_member: mut BoundEnumMemberSymbol;
     namespace_sym: BoundNamespaceSymbol;
 
     fun get_name(this) -> string {
@@ -108,23 +116,23 @@ enum BoundSymbol {
         return "";
     }
 
-    fun get_enclosing_scope(this) -> Option<BoundScope> {
+    fun get_enclosing_scope(this) -> mut Option<mut BoundScope> {
         if (this is BoundSymbol.variable) { return this.variable.enclosing_scope; }
         if (this is BoundSymbol.function_sym) { return this.function_sym.enclosing_scope; }
         if (this is BoundSymbol.type_sym) { return this.type_sym.enclosing_scope; }
         if (this is BoundSymbol.enum_member) { return this.enum_member.enclosing_scope; }
         if (this is BoundSymbol.namespace_sym) { return this.namespace_sym.enclosing_scope; }
-        return new Option<BoundScope>.none();
+        return new Option<mut BoundScope>.none();
     }
 }
 
 export class BoundFunctionParameter {
     name: string = "";
-    bound_type: BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     index: i64 = 0;
     is_mutable: bool = false;
     is_this: bool = false;
-    default_value: Option<BoundExpression> = new Option<BoundExpression>.none();
+    default_value: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
     fun new(mut this, name: string, index: i64, is_mutable: mut bool, is_this: mut bool) {
         this.name = name;

@@ -9,11 +9,14 @@ namespace std {
 #template(T: type)
 export class Vector {
     impl __builtin.IReferenceType;
-    // Element storage: a native array<T>. Stays null until the first push
-    // (len == 0 gates every read).
-    buf: mut array<T>;
-    len: mut u64 = 0;
-    cap: mut u64 = 0;
+    // Fields follow the receiver (Auto): writes happen only in mut-this
+    // methods (_grow/push/resize_to/set); the immutable readers
+    // (at/size/capacity/iter) work since the array read intrinsics take an
+    // immutable array (M1) — same cleanup as _utils.List in M2.
+    // buf stays null until the first push (len == 0 gates every read).
+    buf: array<T>;
+    len: u64 = 0;
+    cap: u64 = 0;
 
     fun new(mut this) {}
 
@@ -29,8 +32,13 @@ export class Vector {
 
     fun push(mut this, v: T) {
         if (this.len == this.cap) {
-            let new_cap: u64 = if (this.cap == 0) { 8 } else { this.cap * 2 };
-            this._grow(new_cap);
+            // Double the capacity (8 for the first growth). Two calls, not
+            // `let new_cap : u64 = if (this.cap == 0) { 8 } else { this.cap * 2 }`:
+            // an if-expression takes its then-branch's type — the literal's i64
+            // — which is not implicitly convertible to u64 (the checker rejects
+            // that spelling; integer literals are judged by value as arguments,
+            // but the if-expression's own type is fixed by the then branch).
+            if (this.cap == 0) { this._grow(8); } else { this._grow(this.cap * 2); }
         }
         __builtin.__array_set<T>(this.buf, this.len, v);
         this.len = this.len + 1;
@@ -75,7 +83,9 @@ export class Vector {
         return new _VectorIterator<T>(this);
     }
 
-    fun iter_mut(mut this) -> mut _VectorIterator<T> {
+    // Gated on the ELEMENT view (Vector<mut T>), not on the vector binding:
+    // the iterator only reads the vector's storage (F3-B / R4).
+    fun iter_mut(this) -> mut _VectorIterator<T> {
         return new _VectorIterator<T>(this);
     }
 }
@@ -88,8 +98,13 @@ export class Vector {
 #template(T: type)
 export class _VectorIterator {
     impl __builtin.IReferenceType;
-    vector: Vector<T>;
-    cursor: mut u64 = 0;
+    // The wrapped vector is only ever READ (len / buf); next() advances the
+    // cursor, never the vector. The `!mut` field type states that.
+    vector: !mut Vector<T>;
+    // Iterator cursor: written only by next(mut this) — the field follows the
+    // receiver (Auto), so a read-only iter() path can share the object and a
+    // mutable binding can advance it, including through the IIterator vtable.
+    cursor: u64 = 0;
 
     fun new(mut this, vector: Vector<T>) {
         this.vector = vector;
@@ -131,42 +146,50 @@ export class _VectorIterator {
         #template(R: type)
         fun reduce(mut this, init: R, f: mut fun<R, R, T>) -> R {
             let mut acc = init;
-            let mut v = this.next();
-            while (v.is_some()) {
+            while (true) {
+                let v = this.next();
+                if (v.is_none()) { break; }
                 acc = f(acc, v.some);
-                v = this.next();
             }
             return acc;
         }
         fun all(mut this, pred: mut fun<bool, T>) -> bool {
-            let mut v = this.next();
-            while (v.is_some()) {
+            while (true) {
+                let v = this.next();
+                if (v.is_none()) { break; }
                 if (!(pred(v.some))) { return false; }
-                v = this.next();
             }
             return true;
         }
         fun any(mut this, pred: mut fun<bool, T>) -> bool {
-            let mut v = this.next();
-            while (v.is_some()) {
+            while (true) {
+                let v = this.next();
+                if (v.is_none()) { break; }
                 if (pred(v.some)) { return true; }
-                v = this.next();
             }
             return false;
         }
         #template(C: type)
         fun into(mut this) -> C {
             let mut c = new C();
-            let mut v = this.next();
-            while (v.is_some()) {
+            while (true) {
+                let v = this.next();
+                if (v.is_none()) { break; }
                 c.push(v.some);
-                v = this.next();
             }
             return c;
         }
 
     fun iter(this) -> mut _VectorIterator<T> {
-        return this;
+        // The iterator is a single-use cursor object: the caller needs a
+        // MUTABLE view (next(mut this) advances it). An immutable-this method
+        // cannot hand back a writable view of itself without a cast, so build
+        // the equivalent wrapper: same backing vector, same cursor, fresh
+        // object (the for-in desugar consumes it immediately; identity of the
+        // wrapper is not observable).
+        let r: mut _VectorIterator<T> = new _VectorIterator<T>(this.vector);
+        r.cursor = this.cursor;
+        return r;
     }
 }
 

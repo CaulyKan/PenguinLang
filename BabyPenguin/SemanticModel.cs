@@ -19,17 +19,23 @@ namespace BabyPenguin
         public BasicTypeNodes BasicTypeNodes { get; }
 
         // === Native array type cache ===
-        // One ArrayTypeNode per element type node (keyed by element full
-        // name), so `i32[]` is a single node everywhere and ArrayType
-        // identity checks (same node => cast-compatible) hold.
+        // One ArrayTypeNode per (element type node, element mutability), so
+        // `array<i32>` is a single node everywhere and ArrayType identity
+        // checks (same node => cast-compatible) hold. `array<mut T>` and
+        // `array<T>` are DIFFERENT types (F3-A); the explicit `!mut T`
+        // spelling folds into the bare one (same immutable element view).
         private readonly Dictionary<string, ArrayTypeNode> _arrayTypeNodes = [];
 
         public ArrayTypeNode GetArrayTypeNode(ITypeNode elementNode)
+            => GetArrayTypeNode(elementNode, Mutability.Auto);
+
+        public ArrayTypeNode GetArrayTypeNode(ITypeNode elementNode, Mutability elementMutability)
         {
-            var key = elementNode.FullName();
+            var prefix = elementMutability == Mutability.Mutable ? "mut " : "";
+            var key = prefix + elementNode.FullName();
             if (_arrayTypeNodes.TryGetValue(key, out var existing))
                 return existing;
-            var node = new ArrayTypeNode(this, elementNode);
+            var node = new ArrayTypeNode(this, elementNode, elementMutability);
             _arrayTypeNodes[key] = node;
             return node;
         }
@@ -270,7 +276,7 @@ namespace BabyPenguin
             return null;
         }
 
-        public ISymbol? ResolveShortSymbol(string name, Predicate<ISymbol>? predicate = null, ISemanticScope? scope = null, bool isOriginName = true, bool checkImportedNamespaces = true, Mutability parentMutability = Mutability.Immutable, bool requireSymbolTypeInferred = true, uint expressionScopeId = 0, IReadOnlyCollection<ISymbol>? excludeSymbols = null)
+        public ISymbol? ResolveShortSymbol(string name, Predicate<ISymbol>? predicate = null, ISemanticScope? scope = null, bool isOriginName = true, bool checkImportedNamespaces = true, Mutability parentMutability = Mutability.Immutable, bool requireSymbolTypeInferred = true, uint expressionScopeId = 0, IReadOnlyCollection<ISymbol>? excludeSymbols = null, SourceLocation? referenceLocation = null)
         {
             ISymbol? symbol = null;
             var predicate_ = predicate ?? (s => true);
@@ -291,7 +297,8 @@ namespace BabyPenguin
                 if (scope is MergedNamespace mergedNamespace)
                 {
                     symbol = mergedNamespace.Symbols
-                        .FirstOrDefault(s => (isOriginName ? s.OriginName : s.Name) == name && predicate_(s) && !excluded(s));
+                        .Where(s => (isOriginName ? s.OriginName : s.Name) == name && predicate_(s) && !excluded(s))
+                        .FirstOrDefault(s => !IsDeclaredAfterReference(s, referenceLocation));
                 }
                 else if (scope is ISymbolContainer symbolContainer)
                 {
@@ -299,21 +306,28 @@ namespace BabyPenguin
                     // may match. Use ScopeId parent chain to find the closest visible symbol.
                     var candidates = symbolContainer.Symbols
                         .Where(s => (isOriginName ? s.OriginName : s.Name) == name && predicate_(s) && !excluded(s))
+                        // Declaration order: a local is not in scope before its own
+                        // declaration point. Skipping the later-declared candidates
+                        // lets the lookup fall through to an outer local or a
+                        // same-named free function, matching EmperorPenguin's
+                        // sequential binding order (see
+                        // Tests/BasicTest/CallBeforeLaterSameNamedLocal.md).
+                        .Where(s => !IsDeclaredAfterReference(s, referenceLocation))
                         .ToList();
 
-                    symbol = FindClosestVisibleSymbol(candidates, expressionScopeId);
+                    symbol = FindClosestVisibleSymbol(candidates, expressionScopeId, referenceLocation);
                 }
 
                 if (symbol == null && scope?.Parent != null)
                 {
-                    symbol = ResolveShortSymbol(name, predicate, scope.Parent, isOriginName, checkImportedNamespaces: checkImportedNamespaces, parentMutability: parentMutability, requireSymbolTypeInferred: requireSymbolTypeInferred, expressionScopeId: expressionScopeId, excludeSymbols: excludeSymbols);
+                    symbol = ResolveShortSymbol(name, predicate, scope.Parent, isOriginName, checkImportedNamespaces: checkImportedNamespaces, parentMutability: parentMutability, requireSymbolTypeInferred: requireSymbolTypeInferred, expressionScopeId: expressionScopeId, excludeSymbols: excludeSymbols, referenceLocation: referenceLocation);
                 }
 
                 if (symbol == null && checkImportedNamespaces)
                 {
                     foreach (var ns in scope!.GetImportedNamespaces())
                     {
-                        symbol = ResolveShortSymbol(name, predicate, ns, isOriginName, false, parentMutability: parentMutability, requireSymbolTypeInferred: requireSymbolTypeInferred, expressionScopeId: expressionScopeId, excludeSymbols: excludeSymbols);
+                        symbol = ResolveShortSymbol(name, predicate, ns, isOriginName, false, parentMutability: parentMutability, requireSymbolTypeInferred: requireSymbolTypeInferred, expressionScopeId: expressionScopeId, excludeSymbols: excludeSymbols, referenceLocation: referenceLocation);
                         if (symbol != null) break;
                     }
                 }
@@ -335,12 +349,47 @@ namespace BabyPenguin
         }
 
         /// <summary>
+        /// Whether a candidate local variable is declared strictly AFTER the
+        /// reference point in the same source file — such a local is not in
+        /// scope at the reference (its declaration has not completed yet) and
+        /// must not shadow an outer symbol. Only locals participate: class
+        /// members, parameters and globals (DeclaringScopeId == 0) keep their
+        /// whole-container visibility, and locations from different files (or
+        /// missing on either side) are never compared.
+        /// </summary>
+        private static bool IsDeclaredAfterReference(ISymbol candidate, SourceLocation? referenceLocation)
+        {
+            if (referenceLocation == null) return false;
+            if (candidate is not VariableSymbol varSymbol) return false;
+            if (varSymbol.IsTemp || varSymbol.DeclaringScopeId == 0) return false;
+            var declLocation = varSymbol.SourceLocation;
+            if (declLocation == null) return false;
+            if (!string.Equals(declLocation.FileName, referenceLocation.FileName, StringComparison.Ordinal)) return false;
+            return declLocation.RowStart > referenceLocation.RowStart
+                || (declLocation.RowStart == referenceLocation.RowStart && declLocation.ColStart > referenceLocation.ColStart);
+        }
+
+        /// <summary>
+        /// Compares two candidate symbols' declaration positions (later &gt; earlier).
+        /// Symbols from different files or without location info compare equal.
+        /// </summary>
+        private static int CompareDeclarationPosition(ISymbol left, ISymbol right)
+        {
+            var l = left.SourceLocation;
+            var r = right.SourceLocation;
+            if (l == null || r == null) return 0;
+            if (!string.Equals(l.FileName, r.FileName, StringComparison.Ordinal)) return 0;
+            var row = l.RowStart.CompareTo(r.RowStart);
+            return row != 0 ? row : l.ColStart.CompareTo(r.ColStart);
+        }
+
+        /// <summary>
         /// Finds the closest visible symbol from a list of candidates by walking up the
         /// scope parent chain from the expression's scope. This handles both visibility
         /// (excluding symbols from sibling/unrelated scopes) and shadowing (preferring
         /// symbols from closer ancestor scopes).
         /// </summary>
-        private static ISymbol? FindClosestVisibleSymbol(List<ISymbol> candidates, uint expressionScopeId)
+        private static ISymbol? FindClosestVisibleSymbol(List<ISymbol> candidates, uint expressionScopeId, SourceLocation? referenceLocation = null)
         {
             if (candidates.Count == 0) return null;
             if (candidates.Count == 1) return candidates[0];
@@ -355,13 +404,28 @@ namespace BabyPenguin
                 uint currentId = expressionScopeId;
                 while (currentId != 0)
                 {
+                    ISymbol? scopedVariableMatch = null;
                     foreach (var candidate in candidates)
                     {
                         if (candidate is VariableSymbol varSymbol && varSymbol.DeclaringScopeId == currentId)
-                            return candidate; // Found the closest scoped variable
+                        {
+                            // Sequential shadowing inside one scope: of two
+                            // same-named locals the LATER declaration wins at a
+                            // reference point that follows both (the same
+                            // OriginName keeps both as candidates — the second
+                            // is stored under a `_N` Name). Without a reference
+                            // location keep the historical first-match order.
+                            if (scopedVariableMatch == null)
+                                scopedVariableMatch = candidate;
+                            else if (referenceLocation != null
+                                && CompareDeclarationPosition(candidate, scopedVariableMatch) > 0)
+                                scopedVariableMatch = candidate;
+                        }
                         if (nonVariableMatch == null && candidate is not VariableSymbol)
                             nonVariableMatch = candidate;
                     }
+                    if (scopedVariableMatch != null)
+                        return scopedVariableMatch; // Found the closest scoped variable
 
                     if (!SyntaxWalker.ScopeParentMap.TryGetValue(currentId, out var parentId))
                         break;
@@ -441,19 +505,38 @@ namespace BabyPenguin
 
             // native array type `array<T>` (possibly nested `array<array<T>>`).
             // `array` is a reserved type-constructor name: bare use is a clear
-            // error, and element mutability is rejected — the mutability prefix
-            // on `array<...>` applies to the array reference, elements are
-            // immutable (silently normalizing `array<mut T>` would be a trap).
+            // error. ELEMENT mutability is part of the array type (F3-A):
+            // `array<mut T>` is a mutable element read view and a DIFFERENT
+            // type from `array<T>`; `array<!mut T>` is the explicit spelling
+            // of the default immutable element view (same type as a bare
+            // `array<T>`). The mutability prefix on `array<...>` itself still
+            // applies to the array REFERENCE (container view), resolved by
+            // ResolveType above this layer.
             if (name == "array")
                 throw new BabyPenguinException("array<T> requires an element type argument", null, code: ErrorCode.E_RESOLVE_TYPE);
             if (name.StartsWith("array<") && name.EndsWith(">"))
             {
-                var elemText = name["array<".Length..^1];
-                if (elemText.StartsWith("mut ") || elemText.StartsWith("!mut "))
-                    throw new BabyPenguinException($"array element mutability is not supported yet: write array<T>, not array<{elemText}> (the mutability prefix on array<...> applies to the array reference)", null, code: ErrorCode.E_RESOLVE_TYPE);
-                var elemNode = ResolveTypeNodeUncached(elemText, predicate, scope);
-                if (elemNode == null) return null;
-                var arrayNode = GetArrayTypeNode(elemNode);
+                var elemText = name["array<".Length..^1].Trim();
+                var elemMutability = Mutability.Auto;
+                if (elemText.StartsWith("mut "))
+                {
+                    elemMutability = Mutability.Mutable;
+                    elemText = elemText["mut ".Length..].Trim();
+                }
+                else if (elemText.StartsWith("!mut "))
+                {
+                    elemMutability = Mutability.Immutable;
+                    elemText = elemText["!mut ".Length..].Trim();
+                }
+                // Resolve the element as an IType (not only a node) so a
+                // generic-parameter substitution keeps its mutability: inside
+                // a specialized body, `array<T>` with T = `mut RFoo` is the
+                // same type as the written `array<mut RFoo>`.
+                var elemType = ResolveType(elemText, t => predicate_(t.TypeNode!), scope);
+                if (elemType?.TypeNode == null) return null;
+                if (elemMutability == Mutability.Auto && elemType.IsMutable == Mutability.Mutable)
+                    elemMutability = Mutability.Mutable;
+                var arrayNode = GetArrayTypeNode(elemType.TypeNode, elemMutability);
                 return predicate_(arrayNode) ? arrayNode : null;
             }
 
@@ -610,15 +693,13 @@ namespace BabyPenguin
                 }
             }
 
-            // Native arrays default MUTABLE when the spelling carried no
-            // mutability prefix (Auto): arrays are reference objects and the
-            // whole magic-method surface (at/size/iter included) takes mut
-            // receivers. The old `T[]` string path carried this via the
-            // folded "mut " name prefix; the array node restores it here so
-            // the generic immutable-default does not apply. An explicit !mut
-            // stays immutable.
-            if (typeNode is ArrayTypeNode && nameComponents.IsMutable == Mutability.Auto)
-                return typeNode.ToType(Mutability.Mutable);
+            // Native arrays follow the same immutable-by-default rule as
+            // every other type: a bare `array<T>` (Auto) folds to Immutable
+            // (above and in ArrayTypeNode.ToType). Read magic methods
+            // (at/size/iter) take immutable receivers; write paths
+            // (set/iter_mut/fill) require an explicit `mut array<T>`.
+            // ELEMENT mutability (`array<mut T>`) is orthogonal and lives on
+            // the ArrayTypeNode; it does not change the container view.
 
             return typeNode.ToType(isMutable);
         }

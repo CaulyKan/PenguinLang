@@ -7,10 +7,12 @@ namespace emperor {
 class ConstructorsPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_constructors。Batch 3.3a: per-file segment walk (same
@@ -24,8 +26,8 @@ class ConstructorsPass {
             let count: i64 = m.def_seg_counts.at(cast<u64>(s)).some;
             let k: mut i64 = 0;
             while (k < count) {
-                let def: BoundDefinition = result.definitions.at(cast<u64>(start + k)).some;
-                let updated: BoundDefinition = this.init_constructors_for_def(def, def_lookup_scope(def, result.global_scope));
+                let def: mut BoundDefinition = result.definitions.at(cast<u64>(start + k)).some;
+                let updated: mut BoundDefinition = this.init_constructors_for_def(def, def_lookup_scope(def, result.global_scope));
                 result.definitions.set(cast<u64>(start + k), updated);
                 k = k + 1;
             }
@@ -33,13 +35,13 @@ class ConstructorsPass {
         }
         let j: mut i64 = 0;
         while (j < cast<i64>(result.definitions.size())) {
-            let updated: BoundDefinition = this.process_constructors_for_def(result.definitions.at(cast<u64>(j)).some);
+            let updated: mut BoundDefinition = this.process_constructors_for_def(result.definitions.at(cast<u64>(j)).some);
             result.definitions.set(cast<u64>(j), updated);
             j = j + 1;
         }
     }
 
-    fun init_constructors_for_def(mut this, def: BoundDefinition, global_scope: mut BoundScope) -> BoundDefinition {
+    fun init_constructors_for_def(mut this, def: mut BoundDefinition, global_scope: mut BoundScope) -> mut BoundDefinition {
         _utils.trace_enter("Enter init_constructors_for_def");
         // Batch 3.3a: per-processor guard (pass 5).
         if (BoundDefinition.get_pass_index(def) >= 5) { return def; }
@@ -59,7 +61,7 @@ class ConstructorsPass {
             let ns: mut BoundNamespaceDefinition = def.namespace_def;
             let k: mut i64 = 0;
             while (k < cast<i64>(ns.children.size())) {
-                let updated: BoundDefinition = this.init_constructors_for_def(ns.children.at(cast<u64>(k)).some, global_scope);
+                let updated: mut BoundDefinition = this.init_constructors_for_def(ns.children.at(cast<u64>(k)).some, global_scope);
                 ns.children.set(cast<u64>(k), updated);
                 k = k + 1;
             }
@@ -70,13 +72,13 @@ class ConstructorsPass {
         return def;
     }
 
-    fun process_constructors_for_def(mut this, def: BoundDefinition) -> BoundDefinition {
+    fun process_constructors_for_def(mut this, def: mut BoundDefinition) -> mut BoundDefinition {
         _utils.trace_enter("Enter process_constructors_for_def");
         if (def is BoundDefinition.namespace_def) {
             let ns: mut BoundNamespaceDefinition = def.namespace_def;
             let k: mut i64 = 0;
             while (k < cast<i64>(ns.children.size())) {
-                let updated: BoundDefinition = this.process_constructors_for_def(ns.children.at(cast<u64>(k)).some);
+                let updated: mut BoundDefinition = this.process_constructors_for_def(ns.children.at(cast<u64>(k)).some);
                 ns.children.set(cast<u64>(k), updated);
                 k = k + 1;
             }
@@ -90,7 +92,7 @@ class ConstructorsPass {
         let found_idx: mut i64 = -1;
         let i: mut i64 = 0;
         while (i < cast<i64>(cls.methods.size())) {
-            let md: BoundDefinition = cls.methods.at(cast<u64>(i)).some;
+            let md: mut BoundDefinition = cls.methods.at(cast<u64>(i)).some;
             if (md is BoundDefinition.function_def) {
                 if (md.function_def.is_new) {
                     found_idx = i;
@@ -99,9 +101,9 @@ class ConstructorsPass {
             i = i + 1;
         }
         if (found_idx >= 0) {
-            let ctor_def: BoundDefinition = cls.methods.at(cast<u64>(found_idx)).some;
+            let ctor_def: mut BoundDefinition = cls.methods.at(cast<u64>(found_idx)).some;
             let ctor: mut BoundFunctionDefinition = ctor_def.function_def;
-            cls.constructor = new Option<BoundFunctionDefinition>.some(ctor);
+            cls.constructor = new Option<mut BoundFunctionDefinition>.some(ctor);
             cls.constructors.push(ctor_def);
         } else {
             let ctor_full_name: string = cls.full_name + ".new";
@@ -111,19 +113,19 @@ class ConstructorsPass {
             ctor.parameters.push(this_param);
             ctor.return_type = this.model.some.type_registry.void_type;
             let ctor_scope: mut BoundScope = new BoundScope(new ScopeKind.FunctionScope(), "new", ctor_full_name + ".<body>", cls.scope);
-            ctor.scope = new Option<BoundScope>.some(ctor_scope);
+            ctor.scope = new Option<mut BoundScope>.some(ctor_scope);
             let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol("new", ctor_full_name);
             sym.is_new = true;
-            let param_types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let param_types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             param_types.push(this_param.bound_type);
             sym.bound_type = this.model.some.type_registry.make_function_type(this.model.some.type_registry.void_type, param_types, false);
             sym.return_type = this.model.some.type_registry.void_type;
-            ctor.symbol = new Option<BoundFunctionSymbol>.some(sym);
+            ctor.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
             if (cls.scope.is_some()) {
                 let class_scope: mut BoundScope = cls.scope.some;
                 class_scope.add_symbol(new BoundSymbol.function_sym(sym));
             }
-            cls.constructor = new Option<BoundFunctionDefinition>.some(ctor);
+            cls.constructor = new Option<mut BoundFunctionDefinition>.some(ctor);
             cls.constructors.push(new BoundDefinition.function_def(ctor));
         }
         // Dyn-lib: a lib-export class's ctor is declared too (its body lives in
@@ -142,7 +144,7 @@ class ConstructorsPass {
         let found_idx: mut i64 = -1;
         let i: mut i64 = 0;
         while (i < cast<i64>(iface.methods.size())) {
-            let md: BoundDefinition = iface.methods.at(cast<u64>(i)).some;
+            let md: mut BoundDefinition = iface.methods.at(cast<u64>(i)).some;
             if (md is BoundDefinition.function_def) {
                 if (md.function_def.is_new) {
                     found_idx = i;
@@ -151,8 +153,8 @@ class ConstructorsPass {
             i = i + 1;
         }
         if (found_idx >= 0) {
-            let ctor_def: BoundDefinition = iface.methods.at(cast<u64>(found_idx)).some;
-            let ctor: BoundFunctionDefinition = ctor_def.function_def;
+            let ctor_def: mut BoundDefinition = iface.methods.at(cast<u64>(found_idx)).some;
+            let ctor: mut BoundFunctionDefinition = ctor_def.function_def;
         } else {
             let ctor_full_name: string = iface.full_name + ".new";
             let ctor: mut BoundFunctionDefinition = new BoundFunctionDefinition("new", ctor_full_name, false, false, true, false);
@@ -162,11 +164,11 @@ class ConstructorsPass {
             ctor.return_type = this.model.some.type_registry.void_type;
             let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol("new", ctor_full_name);
             sym.is_new = true;
-            let param_types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let param_types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             param_types.push(this_param.bound_type);
             sym.bound_type = this.model.some.type_registry.make_function_type(this.model.some.type_registry.void_type, param_types, false);
             sym.return_type = this.model.some.type_registry.void_type;
-            ctor.symbol = new Option<BoundFunctionSymbol>.some(sym);
+            ctor.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
             if (iface.scope.is_some()) {
                 let iface_scope: mut BoundScope = iface.scope.some;
                 iface_scope.add_symbol(new BoundSymbol.function_sym(sym));

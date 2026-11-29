@@ -7,10 +7,14 @@ class LLVMMetadata {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -567,7 +571,7 @@ class LLVMMetadata {
         return false;
     }
 
-    fun def_is_interface_type(this, def: BoundDefinition, type_id: string) -> bool {
+    fun def_is_interface_type(this, def: mut BoundDefinition, type_id: string) -> bool {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter def_is_interface_type(type_id=" + cast<string>(type_id) + ")");
  }
         if (def is BoundDefinition.interface_def) {
@@ -594,7 +598,7 @@ class LLVMMetadata {
     // template's simple name), e.g. "IIterator" for `impl IIterator<i64> for
     // ...`. The full display_name ("IIterator<i64>") would break
     // _emperor_vtable_lookup and produce invalid LLVM identifiers.
-    fun interface_map_name(this, iface_type: BoundType) -> string {
+    fun interface_map_name(this, iface_type: mut BoundType) -> string {
         _utils.trace_enter("Enter interface_map_name");
         let dn: string = iface_type.display_name();
         let pos: i64 = string_find(dn, "<");
@@ -671,7 +675,7 @@ class LLVMMetadata {
         return this.type_id_display_name(type_id);
     }
 
-    fun def_interface_simple_name(this, def: BoundDefinition, type_id: string) -> Option<string> {
+    fun def_interface_simple_name(this, def: mut BoundDefinition, type_id: string) -> Option<string> {
         _utils.trace_enter("Enter def_interface_simple_name");
         if (def is BoundDefinition.interface_def) {
             if (def.interface_def.type_symbol.is_some()) {

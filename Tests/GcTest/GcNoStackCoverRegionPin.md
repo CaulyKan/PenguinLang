@@ -20,7 +20,12 @@ class Buf {
 
     fun push(mut this, v: T) {
         if (this.len == this.cap) {
-            let new_cap: u64 = if (this.cap == 0) { 8 } else { this.cap * 2 };
+            // Two branches rather than `let new_cap : u64 = if ... { 8 } else ...`:
+            // an if-expression takes its then-branch's type (the literal's i64),
+            // which is not implicitly convertible to u64 (the compiler's
+            // assignment-compatibility check rejects that spelling).
+            let new_cap: mut u64 = 0;
+            if (this.cap == 0) { new_cap = 8; } else { new_cap = this.cap * 2; }
             let nb: mut array<T> = __builtin.__array_new<T>(new_cap);
             __builtin.__array_copy_range<T>(nb, this.buf, this.len);
             this.buf = nb;

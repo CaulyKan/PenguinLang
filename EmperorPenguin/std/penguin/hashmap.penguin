@@ -33,11 +33,15 @@ namespace std {
 #template(K: type, V: type)
 export class HashMap {
     impl __builtin.IReferenceType;
-    occupied: mut Vector<u8>;   // 0 empty, 1 used, 2 tombstone
-    keys: mut Vector<K>;
-    values: mut Vector<V>;
-    cap: mut u64 = 8;
-    count: mut u64 = 0;
+    // Fields follow the receiver (Auto): writes happen only in mut-this
+    // methods (new/_insert/_resize/put/remove); the immutable readers
+    // (_hash/_slot/_key_equals/get/contains/size/iter_keys/iter_values)
+    // go through the immutable view — no interior mutability needed.
+    occupied: Vector<u8>;   // 0 empty, 1 used, 2 tombstone
+    keys: Vector<K>;
+    values: Vector<V>;
+    cap: u64 = 8;
+    count: u64 = 0;
 
     fun new(mut this) {
         #require_ihash(#typeof(K));
@@ -202,11 +206,13 @@ export class HashMap {
 
     // The default iteration is over KeyValuePair<K,V> entries (key + value).
     // Use iter_keys() / iter_values() to iterate one side.
-    fun iter(mut this) -> KeyValuePairIterator<K, V> {
+    fun iter(this) -> KeyValuePairIterator<K, V> {
         return new KeyValuePairIterator<K, V>(this.occupied, this.keys, this.values, this.cap);
     }
 
-    fun iter_mut(mut this) -> mut KeyValuePairIterator<K, V> {
+    // Gated on the VALUE type argument (HashMap<K, mut V>), not on the map
+    // binding: the iterator only reads the map's storage (F3-B / R4).
+    fun iter_mut(this) -> mut KeyValuePairIterator<K, V> {
         return new KeyValuePairIterator<K, V>(this.occupied, this.keys, this.values, this.cap);
     }
 
@@ -230,10 +236,14 @@ export class HashMap {
 #template(V: type)
 export class _HashMapIterator {
     impl __builtin.IReferenceType;
-    occupied: mut Vector<u8>;
-    values: mut Vector<V>;
+    // Field writes happen only in the constructor; next() only READS the
+    // Vectors (at()), so the fields follow the receiver (Auto).
+    occupied: !mut Vector<u8>;
+    values: !mut Vector<V>;
     cap: u64;
-    cursor: mut u64 = 0;
+    // Iterator cursor: written only by next(mut this) — the field follows the
+    // receiver (Auto).
+    cursor: u64 = 0;
 
     fun new(mut this, occupied: Vector<u8>, values: Vector<V>, cap: u64) {
         this.occupied = occupied;
@@ -266,10 +276,14 @@ export class _HashMapIterator {
 #template(K: type)
 class _HashMapKeyIterator {
     impl __builtin.IReferenceType;
-    occupied: mut Vector<u8>;
-    keys: mut Vector<K>;
+    // Field writes happen only in the constructor; next() only READS the
+    // Vectors (at()), so the fields follow the receiver (Auto).
+    occupied: !mut Vector<u8>;
+    keys: !mut Vector<K>;
     cap: u64;
-    cursor: mut u64 = 0;
+    // Iterator cursor: written only by next(mut this) — the field follows the
+    // receiver (Auto).
+    cursor: u64 = 0;
 
     fun new(mut this, occupied: Vector<u8>, keys: Vector<K>, cap: u64) {
         this.occupied = occupied;
@@ -296,17 +310,39 @@ class _HashMapKeyIterator {
     }
 }
 
-// A key/value entry yielded by KeyValuePairIterator. Its own class (with mutable
-// fields) rather than __builtin.Pair, whose generic fields are immutable.
+// A key/value entry yielded by KeyValuePairIterator. Its own class rather than
+// __builtin.Pair, whose generic fields are immutable.
 #template(K: type, V: type)
 class KeyValuePair {
     impl __builtin.IReferenceType;
-    key: mut K;
-    value: mut V;
+    // The KEY is read-only by design (F3-B / R4): iterating a map must never
+    // let the consumer rewrite the index it is iterating over. The VALUE
+    // follows the map's value type argument — HashMap<K, mut V> yields pairs
+    // whose `value` is a writable view, HashMap<K, V> an immutable one.
+    key: !mut K;
+    // Following the type argument (NOT a hard `mut V`): a pair built from an
+    // immutable V must not expose a writable view of it, while
+    // HashMap<K, mut V> instantiates V = `mut V` and yields the writable view.
+    value: V;
 
     fun new(mut this, key: K, value: V) {
         this.key = key;
-        this.value = value;
+        // `value: V` follows the type argument: HashMap<K, mut V> instantiates
+        // V = `mut V`, so the pair naturally exposes the same writable view the
+        // map holds; for an immutable V the slot is read-only.
+        //
+        // The mutable-view assertion is needed because a bare type argument
+        // resolves to its canonical type symbol, whose BoundType carries the
+        // Immutable default: for a RECURSIVE type argument (`enum E { child:
+        // HashMap<string, E>; }`, then HashMap<string, E>.iter()) the ctor's
+        // `value: V` parameter comes back explicitly immutable and the plain
+        // store is rejected. Minimal repro / root cause:
+        // `pass4 --disable-std vector.penguin hashmap.penguin probe.penguin`
+        // with `enum E { ea; child: HashMap<string, E>; }` + `let m: mut
+        // HashMap<string, E>; m.iter();` → E_MUTABILITY in KeyValuePair.new.
+        // Remove this cast once the monomorphizer normalizes bare type
+        // arguments to Auto (see the progress notes).
+        this.value = cast<mut V>(value);
     }
 }
 
@@ -316,11 +352,15 @@ class KeyValuePair {
 #template(K: type, V: type)
 class KeyValuePairIterator {
     impl __builtin.IReferenceType;
-    occupied: mut Vector<u8>;
-    keys: mut Vector<K>;
-    values: mut Vector<V>;
+    // Field writes happen only in the constructor; next() only READS the
+    // Vectors (at()), so the fields follow the receiver (Auto).
+    occupied: !mut Vector<u8>;
+    keys: !mut Vector<K>;
+    values: !mut Vector<V>;
     cap: u64;
-    cursor: mut u64 = 0;
+    // Iterator cursor: written only by next(mut this) — the field follows the
+    // receiver (Auto).
+    cursor: u64 = 0;
 
     fun new(mut this, occupied: Vector<u8>, keys: Vector<K>, values: Vector<V>, cap: u64) {
         this.occupied = occupied;

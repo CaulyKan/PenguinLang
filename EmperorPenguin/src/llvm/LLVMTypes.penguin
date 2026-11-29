@@ -7,10 +7,14 @@ class LLVMTypes {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -40,13 +44,13 @@ class LLVMTypes {
         _utils.trace_enter("Enter build_layout_tables");
         let di: mut i64 = 0;
         while (di < cast<i64>(unit.definitions.size())) {
-            let def: BoundDefinition = unit.definitions.at(cast<u64>(di)).some;
+            let def: mut BoundDefinition = unit.definitions.at(cast<u64>(di)).some;
             this.build_layouts_for_def(def);
             di = di + 1;
         }
     }
 
-    fun build_layouts_for_def(mut this, def: BoundDefinition) {
+    fun build_layouts_for_def(mut this, def: mut BoundDefinition) {
         if (def is BoundDefinition.enum_def) {
             if (cast<i64>(def.enum_def.generic_params.size()) == 0) {
                 this.ensure_enum_layout(def.enum_def);
@@ -58,7 +62,7 @@ class LLVMTypes {
             }
         }
         if (def is BoundDefinition.namespace_def) {
-            let ns: BoundNamespaceDefinition = def.namespace_def;
+            let ns: mut BoundNamespaceDefinition = def.namespace_def;
             let i: mut i64 = 0;
             while (i < cast<i64>(ns.children.size())) {
                 this.build_layouts_for_def(ns.children.at(cast<u64>(i)).some);
@@ -84,7 +88,7 @@ class LLVMTypes {
         __builtin.exit(1);
     }
 
-    fun ensure_class_layout(mut this, cls: BoundClassDefinition) -> Option<ClassLayout> {
+    fun ensure_class_layout(mut this, cls: mut BoundClassDefinition) -> Option<ClassLayout> {
         let em: mut LLVMEmitter = this.emitter.some;
         _utils.trace_enter("Enter ensure_class_layout");
         // Layout name must match the IR type references (`ref<X>`): a SPECIALIZED
@@ -121,9 +125,9 @@ class LLVMTypes {
         let field_idx: mut i64 = 1;
         let fi: mut i64 = 0;
         while (fi < cast<i64>(cls.fields.size())) {
-            let fdef: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+            let fdef: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
             if (fdef is BoundDefinition.class_field) {
-                let cf: BoundClassFieldDefinition = fdef.class_field;
+                let cf: mut BoundClassFieldDefinition = fdef.class_field;
                 let field_llvm_type: string = this.field_type_to_llvm(cf.bound_type);
                 // void-as-unit: a void-typed field (a `T` field with T=void)
                 // has no storage — skip it from the layout entirely. Its
@@ -135,7 +139,7 @@ class LLVMTypes {
                 let field_align: i64 = this.llvm_type_align(field_llvm_type);
                 let aligned_offset: i64 = this.align_up(offset, field_align);
                 let fl: mut FieldLayout = new FieldLayout(cf.name, field_llvm_type, aligned_offset, field_idx);
-                fl.bound_type = new Option<BoundType>.some(cf.bound_type);
+                fl.bound_type = new Option<mut BoundType>.some(cf.bound_type);
                 layout.fields.push(fl);
                 offset = aligned_offset + field_size;
                 field_idx = field_idx + 1;
@@ -171,7 +175,7 @@ class LLVMTypes {
             let call_name: mut string = "";
             let cmi: mut i64 = 0;
             while (cmi < cast<i64>(cls.methods.size())) {
-                let md: BoundDefinition = cls.methods.at(cast<u64>(cmi)).some;
+                let md: mut BoundDefinition = cls.methods.at(cast<u64>(cmi)).some;
                 if (md is BoundDefinition.function_def) {
                     if (md.function_def.name == "__call") {
                         call_name = em.globals.llvm_func_name(md.function_def.full_name);
@@ -195,7 +199,7 @@ class LLVMTypes {
         return new Option<ClassLayout>.some(layout);
     }
 
-    fun ensure_enum_layout(mut this, enum_def: BoundEnumDefinition) -> Option<EnumLayout> {
+    fun ensure_enum_layout(mut this, enum_def: mut BoundEnumDefinition) -> Option<EnumLayout> {
         let em: mut LLVMEmitter = this.emitter.some;
         _utils.trace_enter("Enter ensure_enum_layout");
         // Layout name must match IR type references (`enum<X>`); specialized
@@ -222,8 +226,8 @@ class LLVMTypes {
 
         let mi: mut i64 = 0;
         while (mi < cast<i64>(enum_def.members.size())) {
-            let member: BoundEnumMemberDefinition = enum_def.members.at(cast<u64>(mi)).some;
-            let mt: BoundType = member.member_type;
+            let member: mut BoundEnumMemberDefinition = enum_def.members.at(cast<u64>(mi)).some;
+            let mt: mut BoundType = member.member_type;
             let is_void: bool = mt.kind is TypeKind.PrimitiveKind
                 && mt.primitive is PrimitiveType.VoidType;
             // Tag-only sentinel: member_type == the enum's own type (set by
@@ -241,7 +245,7 @@ class LLVMTypes {
             } else {
                 let member_llvm_type: string = this.field_type_to_llvm(mt);
                 let variant: EnumVariantLayout = new EnumVariantLayout(member.name, member.value, member_llvm_type);
-                variant.payload_bound_type = new Option<BoundType>.some(mt);
+                variant.payload_bound_type = new Option<mut BoundType>.some(mt);
                 layout.variants.push(variant);
                 has_payload = true;
                 if (payload_type == "" || this.llvm_type_size(member_llvm_type) > this.llvm_type_size(payload_type)) {
@@ -284,7 +288,7 @@ class LLVMTypes {
     // (recursively), so a value-type class payload/field nests inline instead
     // of silently degrading to "ptr" when its layout has not been built yet.
     // Outside layout building use bound_type_to_llvm_type (query-only).
-    fun field_type_to_llvm(mut this, bt: BoundType) -> string {
+    fun field_type_to_llvm(mut this, bt: mut BoundType) -> string {
         // Storage layout is MUTABILITY-INDEPENDENT (mut is a compile-time
         // permission only): a value-class field/payload nests the struct
         // INLINE whether bound mut or immutable; reference classes and
@@ -294,11 +298,11 @@ class LLVMTypes {
         // write-chain pre-scan (scan_write_chains).
         if (bt.kind is TypeKind.ClassKind) {
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.class_def) {
-                let cls: BoundClassDefinition = bt.type_definition.some.class_def;
+                let cls: mut BoundClassDefinition = bt.type_definition.some.class_def;
                 if (cls.is_generic_template && cast<i64>(bt.generic_args.size()) > 0) {
                     // Unspecialized reference (template def + generic args):
                     // resolve the specialized def via the unified mangle.
-                    let spec_cls: Option<BoundClassDefinition> = this.lookup_specialized_class(this.resolve_type_layout_name(bt));
+                    let spec_cls: Option<mut BoundClassDefinition> = this.lookup_specialized_class(this.resolve_type_layout_name(bt));
                     if (spec_cls.is_some()) {
                         return this.class_def_field_llvm(spec_cls.some);
                     }
@@ -314,9 +318,9 @@ class LLVMTypes {
             // E_SIZE_CYCLE by the layout builder; use a reference class or
             // Box<T> for deliberate indirection.
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.enum_def) {
-                let e: BoundEnumDefinition = bt.type_definition.some.enum_def;
+                let e: mut BoundEnumDefinition = bt.type_definition.some.enum_def;
                 if (cast<i64>(e.generic_params.size()) > 0 && cast<i64>(bt.generic_args.size()) > 0) {
-                    let spec_e: Option<BoundEnumDefinition> = this.lookup_specialized_enum(this.resolve_type_layout_name(bt));
+                    let spec_e: Option<mut BoundEnumDefinition> = this.lookup_specialized_enum(this.resolve_type_layout_name(bt));
                     if (spec_e.is_some()) {
                         return this.enum_def_field_llvm(spec_e.some);
                     }
@@ -329,7 +333,7 @@ class LLVMTypes {
         return this.bound_type_to_llvm_type(bt);
     }
 
-    fun class_def_field_llvm(mut this, cls: BoundClassDefinition) -> string {
+    fun class_def_field_llvm(mut this, cls: mut BoundClassDefinition) -> string {
         if (cls.is_generic_template) { return "ptr"; }
         // A REFERENCE class field is a pointer — type it WITHOUT ensuring the
         // class layout: a ref class may legally contain itself through an enum
@@ -353,7 +357,7 @@ class LLVMTypes {
     // is_value_class is none). Resolve the classification through the unit tree
     // def registered under the same name before falling back to value (the
     // historical default).
-    fun effective_class_value(this, cls: BoundClassDefinition) -> bool {
+    fun effective_class_value(this, cls: mut BoundClassDefinition) -> bool {
         let em: mut LLVMEmitter = this.emitter.some;
         if (cls.is_value_class.is_some()) { return cls.is_value_class.some; }
         if (em.current_unit.is_some()) {
@@ -373,12 +377,12 @@ class LLVMTypes {
     // diverge from the emitted struct layouts (buffer overflow).
     // A SPECIALIZED def is identified by its mangled NAME (full_name still
     // names the template), so match those by name.
-    fun find_classified_value_in_unit(this, defs: _utils.List<BoundDefinition>, cls: BoundClassDefinition) -> Option<bool> {
+    fun find_classified_value_in_unit(this, defs: _utils.List<mut BoundDefinition>, cls: mut BoundClassDefinition) -> Option<bool> {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.class_def) {
-                let d: BoundClassDefinition = def.class_def;
+                let d: mut BoundClassDefinition = def.class_def;
                 let matches: bool = if (cls.is_specialized) {
                     d.is_specialized && d.name == cls.name
                 } else {
@@ -397,25 +401,25 @@ class LLVMTypes {
         return new Option<bool>.none();
     }
 
-    fun find_class_def_in_unit(this, defs: _utils.List<BoundDefinition>, full_name: string) -> Option<BoundClassDefinition> {
+    fun find_class_def_in_unit(this, defs: _utils.List<mut BoundDefinition>, full_name: string) -> mut Option<mut BoundClassDefinition> {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.class_def) {
                 if (def.class_def.full_name == full_name) {
-                    return new Option<BoundClassDefinition>.some(def.class_def);
+                    return new Option<mut BoundClassDefinition>.some(def.class_def);
                 }
             }
             if (def is BoundDefinition.namespace_def) {
-                let nested: Option<BoundClassDefinition> = this.find_class_def_in_unit(def.namespace_def.children, full_name);
+                let nested: mut Option<mut BoundClassDefinition> = this.find_class_def_in_unit(def.namespace_def.children, full_name);
                 if (nested.is_some()) { return nested; }
             }
             i = i + 1;
         }
-        return new Option<BoundClassDefinition>.none();
+        return new Option<mut BoundClassDefinition>.none();
     }
 
-    fun enum_def_field_llvm(mut this, e: BoundEnumDefinition) -> string {
+    fun enum_def_field_llvm(mut this, e: mut BoundEnumDefinition) -> string {
         if (cast<i64>(e.generic_params.size()) == 0) {
             let ensured: Option<EnumLayout> = this.ensure_enum_layout(e);
             if (ensured.is_some()) {
@@ -428,32 +432,32 @@ class LLVMTypes {
 
     // Resolve a specialized class def by its layout name (the unified mangle)
     // via the compilation unit's global scope.
-    fun lookup_specialized_class(this, layout_name: string) -> Option<BoundClassDefinition> {
+    fun lookup_specialized_class(this, layout_name: string) -> mut Option<mut BoundClassDefinition> {
         let em: mut LLVMEmitter = this.emitter.some;
-        if (em.current_unit.is_none()) { return new Option<BoundClassDefinition>.none(); }
-        let sym: Option<BoundSymbol> = em.current_unit.some.global_scope.lookup_type_in_scope(layout_name);
+        if (em.current_unit.is_none()) { return new Option<mut BoundClassDefinition>.none(); }
+        let sym: Option<mut BoundSymbol> = em.current_unit.some.global_scope.lookup_type_in_scope(layout_name);
         if (sym.is_some() && sym.some is BoundSymbol.type_sym) {
-            let bt: BoundType = sym.some.type_sym.bound_type;
+            let bt: mut BoundType = sym.some.type_sym.bound_type;
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.class_def) {
-                return new Option<BoundClassDefinition>.some(bt.type_definition.some.class_def);
+                return new Option<mut BoundClassDefinition>.some(bt.type_definition.some.class_def);
             }
         }
-        return new Option<BoundClassDefinition>.none();
+        return new Option<mut BoundClassDefinition>.none();
     }
 
     // Resolve a specialized enum def by its layout name (the unified mangle)
     // via the compilation unit's global scope.
-    fun lookup_specialized_enum(this, layout_name: string) -> Option<BoundEnumDefinition> {
+    fun lookup_specialized_enum(this, layout_name: string) -> mut Option<mut BoundEnumDefinition> {
         let em: mut LLVMEmitter = this.emitter.some;
-        if (em.current_unit.is_none()) { return new Option<BoundEnumDefinition>.none(); }
-        let sym: Option<BoundSymbol> = em.current_unit.some.global_scope.lookup_type_in_scope(layout_name);
+        if (em.current_unit.is_none()) { return new Option<mut BoundEnumDefinition>.none(); }
+        let sym: Option<mut BoundSymbol> = em.current_unit.some.global_scope.lookup_type_in_scope(layout_name);
         if (sym.is_some() && sym.some is BoundSymbol.type_sym) {
-            let bt: BoundType = sym.some.type_sym.bound_type;
+            let bt: mut BoundType = sym.some.type_sym.bound_type;
             if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.enum_def) {
-                return new Option<BoundEnumDefinition>.some(bt.type_definition.some.enum_def);
+                return new Option<mut BoundEnumDefinition>.some(bt.type_definition.some.enum_def);
             }
         }
-        return new Option<BoundEnumDefinition>.none();
+        return new Option<mut BoundEnumDefinition>.none();
     }
 
     fun find_class_layout(this, type_name: string) -> Option<ClassLayout> {
@@ -722,7 +726,7 @@ class LLVMTypes {
 
     // --- BoundType to LLVM type ---
 
-    fun bound_type_to_llvm_type(this, bt: BoundType) -> string {
+    fun bound_type_to_llvm_type(this, bt: mut BoundType) -> string {
         _utils.trace_enter("Enter bound_type_to_llvm_type");
         if (bt.kind is TypeKind.PrimitiveKind) {
             return this.primitive_to_llvm(bt.primitive);
@@ -748,12 +752,12 @@ class LLVMTypes {
         return "ptr";
     }
 
-    fun resolve_type_layout_name(this, bt: BoundType) -> string {
+    fun resolve_type_layout_name(this, bt: mut BoundType) -> string {
         let em: mut LLVMEmitter = this.emitter.some;
         _utils.trace_enter("Enter resolve_type_layout_name");
         if (let def := bt.type_definition.some) {
             if (def is BoundDefinition.class_def) {
-                let cls: BoundClassDefinition = def.class_def;
+                let cls: mut BoundClassDefinition = def.class_def;
                 if (cast<i64>(bt.generic_args.size()) > 0 && cast<i64>(cls.generic_params.size()) > 0) {
                     // Full base feeds the mangle (encodes the qualified name).
                     return this.compute_mangled_name(cls.full_name, bt);
@@ -761,7 +765,7 @@ class LLVMTypes {
                 return em.globals.strip_global_prefix(cls.full_name);
             }
             if (def is BoundDefinition.enum_def) {
-                let e: BoundEnumDefinition = def.enum_def;
+                let e: mut BoundEnumDefinition = def.enum_def;
                 if (cast<i64>(bt.generic_args.size()) > 0 && cast<i64>(e.generic_params.size()) > 0) {
                     return this.compute_mangled_name(e.full_name, bt);
                 }
@@ -771,7 +775,7 @@ class LLVMTypes {
         return bt.display_name();
     }
 
-    fun compute_mangled_name(this, base_name: string, bt: BoundType) -> string {
+    fun compute_mangled_name(this, base_name: string, bt: mut BoundType) -> string {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter compute_mangled_name(base_name=" + cast<string>(base_name) + ")");
  }
         // The unified mangle (BoundType.penguin mangle_specialization) — must
@@ -779,7 +783,7 @@ class LLVMTypes {
         return mangle_specialization(base_name, bt.generic_args);
     }
 
-    fun class_type_to_llvm(this, bt: BoundType) -> string {
+    fun class_type_to_llvm(this, bt: mut BoundType) -> string {
         _utils.trace_enter("Enter class_type_to_llvm");
         let name: string = this.resolve_type_layout_name(bt);
         let found: Option<ClassLayout> = this.find_class_layout(name);

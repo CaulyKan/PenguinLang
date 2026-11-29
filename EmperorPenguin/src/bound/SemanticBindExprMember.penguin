@@ -9,17 +9,18 @@ class BindExprMember {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1
     // LLVMEmitter split): all shared binding state stays on
     // BindExpressionsPass (whose own model field is reached via owner).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
-    fun get_field_mutability_from_class(this, cls: BoundClassDefinition, field_name: string) -> Mutability {
+    fun get_field_mutability_from_class(this, cls: mut BoundClassDefinition, field_name: string) -> Mutability {
         _utils.trace_enter("Enter get_field_mutability_from_class");
         let fi: mut i64 = 0;
         while (fi < cast<i64>(cls.fields.size())) {
-            let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+            let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
             if (fd is BoundDefinition.class_field) {
                 if (fd.class_field.name == field_name) {
                     return fd.class_field.mutability;
@@ -35,14 +36,14 @@ class BindExprMember {
     // (e.g. `a: T` in `#template(T: type) class A`). Such fields are implicitly
     // immutable — you can't know whether T is a value or reference type, so
     // BabyPenguin treats the substituted arg as immutable (`A<!mut i32>.a`).
-    fun field_is_generic_param(this, cls: BoundClassDefinition, field_name: string) -> bool {
+    fun field_is_generic_param(this, cls: mut BoundClassDefinition, field_name: string) -> bool {
         _utils.trace_enter("Enter field_is_generic_param");
         if (let ast_def := cls.ast_source.some) {
             if (ast_def is Definition.class_def) {
-                let ast_cls: ClassDefinition = ast_def.class_def;
+                let ast_cls: mut ClassDefinition = ast_def.class_def;
                 let mi: mut i64 = 0;
                 while (mi < cast<i64>(ast_cls.members.size())) {
-                    let member: Definition = ast_cls.members.at(cast<u64>(mi)).some;
+                    let member: mut Definition = ast_cls.members.at(cast<u64>(mi)).some;
                     if (member is Definition.class_field) {
                         if (member.class_field.name == field_name) {
                             if (let ts := member.class_field.type_spec.some) {
@@ -66,20 +67,20 @@ class BindExprMember {
         }
         return false;
     }
-    fun resolve_field_type_from_class(this, base_type: BoundType, cls: BoundClassDefinition, field_name: string, scope: BoundScope) -> mut BoundType {
+    fun resolve_field_type_from_class(this, base_type: mut BoundType, cls: mut BoundClassDefinition, field_name: string, scope: mut BoundScope) -> mut BoundType {
         _utils.trace_enter("Enter resolve_field_type_from_class");
         // If base type has generic args, look up the field in the specialized class
         if (cast<i64>(base_type.generic_args.size()) > 0) {
             let mangled: string = MonomorphizePass.mangle_generic_name(cls.full_name, base_type.generic_args);
-            let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(mangled);
+            let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(mangled);
             if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-                let spec_bt: BoundType = spec_sym.some.type_sym.bound_type;
+                let spec_bt: mut BoundType = spec_sym.some.type_sym.bound_type;
                 if (let spec_td := spec_bt.type_definition.some) {
                     if (spec_td is BoundDefinition.class_def) {
-                        let spec_cls: BoundClassDefinition = spec_td.class_def;
+                        let spec_cls: mut BoundClassDefinition = spec_td.class_def;
                         let fi: mut i64 = 0;
                         while (fi < cast<i64>(spec_cls.fields.size())) {
-                            let fd: BoundDefinition = spec_cls.fields.at(cast<u64>(fi)).some;
+                            let fd: mut BoundDefinition = spec_cls.fields.at(cast<u64>(fi)).some;
                             if (fd is BoundDefinition.class_field) {
                                 if (fd.class_field.name == field_name) {
                                     return fd.class_field.bound_type;
@@ -94,7 +95,7 @@ class BindExprMember {
         // Fallback: search in generic class fields
         let fi: mut i64 = 0;
         while (fi < cast<i64>(cls.fields.size())) {
-            let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+            let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
             if (fd is BoundDefinition.class_field) {
                 if (fd.class_field.name == field_name) {
                     return fd.class_field.bound_type;
@@ -111,21 +112,21 @@ class BindExprMember {
     // def's vtables (which include #specializing-injected impls that the template
     // does not carry). Returns the template def unchanged when the base is
     // non-generic, or none when no specialized def exists yet.
-    fun resolve_specialized_container_def(this, base_type: BoundType, scope: BoundScope) -> Option<BoundDefinition> {
+    fun resolve_specialized_container_def(this, base_type: mut BoundType, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         if (cast<i64>(base_type.generic_args.size()) == 0) { return base_type.type_definition; }
-        if (base_type.type_definition.is_none()) { return new Option<BoundDefinition>.none(); }
-        let td: BoundDefinition = base_type.type_definition.some;
+        if (base_type.type_definition.is_none()) { return new Option<mut BoundDefinition>.none(); }
+        let td: mut BoundDefinition = base_type.type_definition.some;
         let name: mut string = "";
         if (td is BoundDefinition.class_def) { name = td.class_def.full_name; }
         if (td is BoundDefinition.enum_def) { name = td.enum_def.full_name; }
         if (td is BoundDefinition.interface_def) { name = td.interface_def.full_name; }
-        if (string_length(name) == 0) { return new Option<BoundDefinition>.none(); }
+        if (string_length(name) == 0) { return new Option<mut BoundDefinition>.none(); }
         let mangled: string = MonomorphizePass.mangle_generic_name(name, base_type.generic_args);
-        let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(mangled);
+        let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(mangled);
         if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
             return spec_sym.some.type_sym.bound_type.type_definition;
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
 
 
@@ -140,39 +141,39 @@ class BindExprMember {
     // lookup still takes the generic-base (specialized-def) search paths.
     // Returns none when the member isn't a type or an arg fails to resolve —
     // callers then fall through to the plain namespace lookup.
-    fun bind_namespaced_generic_type_member(mut this, ns_scope: BoundScope, expr: MemberAccessExpression, bound_base: Option<BoundExpression>, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_namespaced_generic_type_member(mut this, ns_scope: mut BoundScope, expr: mut MemberAccessExpression, bound_base: Option<mut BoundExpression>, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
-        let found: Option<BoundSymbol> = ns_scope.lookup_symbol(expr.member_name);
-        if (found.is_none()) { return new Option<BoundExpression>.none(); }
-        if (!(found.some is BoundSymbol.type_sym)) { return new Option<BoundExpression>.none(); }
-        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let found: Option<mut BoundSymbol> = ns_scope.lookup_symbol(expr.member_name);
+        if (found.is_none()) { return new Option<mut BoundExpression>.none(); }
+        if (!(found.some is BoundSymbol.type_sym)) { return new Option<mut BoundExpression>.none(); }
+        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let gi: mut i64 = 0;
         while (gi < cast<i64>(expr.generic_args.size())) {
-            let arg_bt: BoundType = owner.model.some.resolve_type_specifier(expr.generic_args.at(cast<u64>(gi)).some, scope);
-            if (arg_bt.kind is TypeKind.ErrorKind) { return new Option<BoundExpression>.none(); }
+            let arg_bt: mut BoundType = owner.model.some.resolve_type_specifier(expr.generic_args.at(cast<u64>(gi)).some, scope);
+            if (arg_bt.kind is TypeKind.ErrorKind) { return new Option<mut BoundExpression>.none(); }
             resolved_args.push(make_type_arg(arg_bt));
             gi = gi + 1;
         }
-        let tmpl_bt: BoundType = found.some.type_sym.bound_type;
+        let tmpl_bt: mut BoundType = found.some.type_sym.bound_type;
         if (tmpl_bt.type_definition.is_some()) {
-            let td: BoundDefinition = tmpl_bt.type_definition.some;
+            let td: mut BoundDefinition = tmpl_bt.type_definition.some;
             let base_full: mut string = "";
             if (td is BoundDefinition.class_def) { base_full = td.class_def.full_name; }
             if (td is BoundDefinition.enum_def) { base_full = td.enum_def.full_name; }
             if (td is BoundDefinition.interface_def) { base_full = td.interface_def.full_name; }
             if (string_length(base_full) > 0) {
                 let mangled: string = MonomorphizePass.mangle_generic_name(base_full, resolved_args);
-                let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(mangled);
+                let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(mangled);
                 if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-                    let bt: BoundType = spec_sym.some.type_sym.bound_type;
+                    let bt: mut BoundType = spec_sym.some.type_sym.bound_type;
                     let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, spec_sym);
-                    return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                    return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                 }
             }
         }
         let tmpl_with_args: mut BoundType = tmpl_bt.with_generic_args(resolved_args);
         let result2: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(tmpl_with_args, bound_base, expr.member_name, found);
-        return new Option<BoundExpression>.some(new BoundExpression.member_access(result2));
+        return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result2));
     }
 
 
@@ -180,7 +181,7 @@ class BindExprMember {
     // type (e.g. Option<i64> → Option__i64). #specializing-injected impl methods are
     // registered in the specialized scope, not the template's. Returns none when the
     // base is non-generic or the member isn't found there.
-    fun lookup_specialized_scope_member(this, base_type: BoundType, member_name: string, scope: BoundScope) -> Option<BoundSymbol> {
+    fun lookup_specialized_scope_member(this, base_type: mut BoundType, member_name: string, scope: mut BoundScope) -> mut Option<mut BoundSymbol> {
         if (let spec_def := this.resolve_specialized_container_def(base_type, scope).some) {
             if (spec_def is BoundDefinition.class_def) {
                 if (spec_def.class_def.scope.is_some()) {
@@ -193,7 +194,7 @@ class BindExprMember {
                 }
             }
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
 
@@ -201,7 +202,7 @@ class BindExprMember {
     // class/enum def's vtables when the base is generic (Option<i64>), else the
     // template's vtables. #specializing-injected impl vtables live on the
     // specialized def, not the template.
-    fun resolve_container_vtables(this, base_type: BoundType, template_vtables: _utils.List<BoundVTable>, scope: BoundScope) -> _utils.List<BoundVTable> {
+    fun resolve_container_vtables(this, base_type: mut BoundType, template_vtables: _utils.List<BoundVTable>, scope: mut BoundScope) -> _utils.List<BoundVTable> {
         if (let spec_def := this.resolve_specialized_container_def(base_type, scope).some) {
             if (spec_def is BoundDefinition.class_def) {
                 return spec_def.class_def.vtables;
@@ -220,16 +221,16 @@ class BindExprMember {
     // The virtual call sites (cast<ISink<T>>(port).write) resolve their
     // signatures through the specialized def; without it the template's
     // unresolved T-shaped returns poison the call ABI.
-    fun ensure_generic_iface_spec(mut this, iface_short: string, payload: BoundType, scope: mut BoundScope) {
+    fun ensure_generic_iface_spec(mut this, iface_short: string, payload: mut BoundType, scope: mut BoundScope) {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (owner.model.some.current_unit.is_none()) { return; }
         let ts: mut TypeSpecifier = new TypeSpecifier();
         ts.qualified_parts.push("__builtin");
         ts.name = iface_short;
-        ts.generic_args.push(owner.coroutine.spawn_type_spec(payload));
-        let bt: BoundType = owner.model.some.resolve_type_specifier(ts, scope);
+        ts.generic_args.push(owner.coroutine.spawn_type_spec_ex(payload, false));
+        let bt: mut BoundType = owner.model.some.resolve_type_specifier(ts, scope);
         if (bt.type_definition.is_none()) { return; }
-        let td: BoundDefinition = bt.type_definition.some;
+        let td: mut BoundDefinition = bt.type_definition.some;
         let full_base: mut string = "";
         let is_generic_iface: mut bool = false;
         if (td is BoundDefinition.interface_def) {
@@ -240,16 +241,16 @@ class BindExprMember {
         let mangled: string = MonomorphizePass.mangle_generic_name(full_base, bt.generic_args);
         if (owner.model.some.global_scope.lookup_type_in_scope(mangled).is_some()) { return; }
         owner.model.some.monomorphize_pass.b1_site = "member-iface";
-        let spec: Option<BoundDefinition> = owner.model.some.monomorphize_pass.ensure_specialized_def(bt, owner.model.some.global_scope);
+        let spec: Option<mut BoundDefinition> = owner.model.some.monomorphize_pass.ensure_specialized_def(bt, owner.model.some.global_scope);
         if (spec.is_none()) { return; }
-        let ast_spec: Option<Definition> = owner.model.some.monomorphize_pass.find_ast_def_by_name(owner.model.some.ast_definitions, iface_short);
+        let ast_spec: Option<mut Definition> = owner.model.some.monomorphize_pass.find_ast_def_by_name(owner.model.some.ast_definitions, iface_short);
         // Sequence the new def through resolve + the signature-level catch-up.
         // Batch 3.3a: resolve_pair stamps the monomorphize-protocol index 3 by
         // itself and the catch-up guards are per-processor constants — no
         // pass-pointer lowering needed; vtables/classification still run.
         let m1: mut SemanticModel = owner.model.some;
         if (ast_spec.is_some()) {
-            let resolved_def1: BoundDefinition = owner.model.some.resolve_types_pass.resolve_pair(ast_spec.some, spec.some, this.spec_resolve_scope(spec.some));
+            let resolved_def1: mut BoundDefinition = owner.model.some.resolve_types_pass.resolve_pair(ast_spec.some, spec.some, this.spec_resolve_scope(spec.some));
             m1.a5_pass.bind_def_signature_before_bodies(resolved_def1, owner.model.some.current_unit.some);
             owner.model.some.current_unit.some.definitions.push(resolved_def1);
         } else {
@@ -260,7 +261,7 @@ class BindExprMember {
 
     // Bind a member access's base: RAW (port sugar suppressed) when the base
     // is itself a member access onto a port field (a channel-object receiver).
-    fun bind_member_base(mut this, base: Expression, base_is_port: Option<PortAccessInfo>, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_member_base(mut this, base: mut Expression, base_is_port: Option<PortAccessInfo>, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (base_is_port.is_some()) {
             return owner.coroutine.bind_expr_no_port_sugar(base, scope);
@@ -273,10 +274,10 @@ class BindExprMember {
     // method reference).
     fun member_base_is_value(mut this, ma: BoundMemberAccessExpression) -> bool {
         if (ma.base_expr.is_none()) { return false; }
-        let b: BoundExpression = ma.base_expr.some;
+        let b: mut BoundExpression = ma.base_expr.some;
         if (b is BoundExpression.identifier) {
             if (b.identifier.symbol.is_some()) {
-                let s: BoundSymbol = b.identifier.symbol.some;
+                let s: mut BoundSymbol = b.identifier.symbol.some;
                 if (s is BoundSymbol.type_sym) { return false; }
                 if (s is BoundSymbol.namespace_sym) { return false; }
             }
@@ -285,7 +286,7 @@ class BindExprMember {
         if (b is BoundExpression.member_access) {
             let inner: BoundMemberAccessExpression = b.member_access;
             if (inner.member_symbol.is_some()) {
-                let s2: BoundSymbol = inner.member_symbol.some;
+                let s2: mut BoundSymbol = inner.member_symbol.some;
                 if (s2 is BoundSymbol.type_sym) { return false; }
                 if (s2 is BoundSymbol.namespace_sym) { return false; }
             }
@@ -303,23 +304,23 @@ class BindExprMember {
     // (fun<Ret, Temp, Params...>; h(a, x) ≡ Temp.b(a, x)). Call positions are
     // unaffected: bind_function_call dispatches on member_symbol, not on this
     // type.
-    fun adjust_method_ref_type(mut this, ma: BoundMemberAccessExpression) -> BoundExpression {
+    fun adjust_method_ref_type(mut this, ma: BoundMemberAccessExpression) -> mut BoundExpression {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (ma.member_symbol.is_none()) { return new BoundExpression.member_access(ma); }
-        let sym: BoundSymbol = ma.member_symbol.some;
+        let sym: mut BoundSymbol = ma.member_symbol.some;
         if (!(sym is BoundSymbol.function_sym)) { return new BoundExpression.member_access(ma); }
-        let fsym: BoundFunctionSymbol = sym.function_sym;
+        let fsym: mut BoundFunctionSymbol = sym.function_sym;
         if (!owner.call.function_is_method(fsym)) { return new BoundExpression.member_access(ma); }
-        let bt: BoundType = ma.get_bound_type();
+        let bt: mut BoundType = ma.get_bound_type();
         if (!(bt.kind is TypeKind.FunctionKind)) { return new BoundExpression.member_access(ma); }
         if (cast<i64>(bt.generic_args.size()) < 2) { return new BoundExpression.member_access(ma); }
         if (this.member_base_is_value(ma)) {
             // Receiver mutability: a `mut this` method referenced on an
             // immutable binding must fail (same rule as calling it).
             if (cast<i64>(fsym.parameters.size()) > 0) {
-                let this_param: BoundFunctionParameter = fsym.parameters.at(cast<u64>(0)).some;
+                let this_param: mut BoundFunctionParameter = fsym.parameters.at(cast<u64>(0)).some;
                 if (this_param.is_mutable && ma.base_expr.is_some()) {
-                    let base_type: BoundType = ma.base_expr.some.get_bound_type();
+                    let base_type: mut BoundType = ma.base_expr.some.get_bound_type();
                     if (base_type.mutability is Mutability.Immutable) {
                         owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                             "Cannot bind method '" + fsym.name + "' with 'mut this' on an immutable binding",
@@ -327,14 +328,14 @@ class BindExprMember {
                     }
                 }
             }
-            let ret: BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
-            let params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let ret: mut BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
+            let params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             let i: mut i64 = 2;
             while (i < cast<i64>(bt.generic_args.size())) {
                 params.push(arg_as_bound_type(bt.generic_args.at(cast<u64>(i)).some));
                 i = i + 1;
             }
-            let stripped: BoundType = owner.model.some.type_registry.make_function_type(ret, params, bt.is_async_function);
+            let stripped: mut BoundType = owner.model.some.type_registry.make_function_type(ret, params, bt.is_async_function);
             let replacement: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(stripped, ma.base_expr, ma.member_name, ma.member_symbol);
             return new BoundExpression.member_access(replacement);
         }
@@ -347,7 +348,7 @@ class BindExprMember {
     // Uses the SAME resolution path as bind_cast (resolve_type_specifier with
     // its anywhere fallbacks) so the two never disagree; failures resolve to
     // the error type, which is not InterfaceKind, so the rewrite declines.
-    fun bind_member_access(mut this, expr: MemberAccessExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_member_access(mut this, expr: mut MemberAccessExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_member_access");        if (expr.base_expr.is_some()) {
             // Interface-cast immediate-call exception (primitive interfaces
@@ -360,8 +361,8 @@ class BindExprMember {
             // the rewritten AST drops the cast node entirely, so bind_cast's
             // E_TYPE_MISMATCH for every other position stays in force.
             if (expr.base_expr.some is Expression.cast_expr) {
-                let rce: CastExpression = expr.base_expr.some.cast_expr;
-                let target_iface: Option<BoundType> = if (rce.target_type.is_some()) {
+                let rce: mut CastExpression = expr.base_expr.some.cast_expr;
+                let target_iface: Option<mut BoundType> = if (rce.target_type.is_some()) {
                     owner.castnew.probe_cast_target_iface(rce.target_type.some, scope)
                 } else {
                     owner.castnew.probe_cast_target_iface_anywhere(rce.type_name)
@@ -374,7 +375,7 @@ class BindExprMember {
                     if (let idef := target_iface.some.type_definition.some) {
                         if (idef is BoundDefinition.interface_def) {
                             if (idef.interface_def.scope.is_some()) {
-                                let msym: Option<BoundSymbol> = idef.interface_def.scope.some.lookup_symbol(expr.member_name);
+                                let msym: Option<mut BoundSymbol> = idef.interface_def.scope.some.lookup_symbol(expr.member_name);
                                 if (msym.is_some() && msym.some is BoundSymbol.function_sym) {
                                     iface_declares = true;
                                 }
@@ -393,10 +394,10 @@ class BindExprMember {
                         // error.
                         let wm: mut SemanticModel = owner.model.some;
                         let saved: bool = wm.speculative_window_begin();
-                        let inner_bound: Option<BoundExpression> = owner.coroutine.bind_expr_no_port_sugar(rce.inner.some, scope);
+                        let inner_bound: Option<mut BoundExpression> = owner.coroutine.bind_expr_no_port_sugar(rce.inner.some, scope);
                         wm.speculative_window_end(saved);
                         if (inner_bound.is_some()) {
-                            let ibt: BoundType = inner_bound.some.get_bound_type();
+                            let ibt: mut BoundType = inner_bound.some.get_bound_type();
                             if (ibt.kind is TypeKind.PrimitiveKind) {
                                 let rew: mut MemberAccessExpression = new MemberAccessExpression();
                                 rew.base_expr = rce.inner;
@@ -413,25 +414,25 @@ class BindExprMember {
             // `this.y.write(v)` / `f.x.close()`) — bind the base RAW, without
             // the bare-read payload conversion.
             let base_is_port: Option<PortAccessInfo> = owner.coroutine.resolve_port_access_for_base(expr.base_expr.some, scope);
-            let bound_base: Option<BoundExpression> = this.bind_member_base(expr.base_expr.some, base_is_port, scope);
+            let bound_base: Option<mut BoundExpression> = this.bind_member_base(expr.base_expr.some, base_is_port, scope);
             if (bound_base.is_some()) {
-                let base_type: BoundType = bound_base.some.get_bound_type();
+                let base_type: mut BoundType = bound_base.some.get_bound_type();
                 // Ownership payload privacy (design doc §9.3): the wrapper's
                 // internal slots must not be reachable — a direct read of
                 // __payload leaks the payload without consuming the wrapper
                 // (exclusivity void); a direct write forges state. .move()
                 // is the only way out, .is_owned() the only introspection.
                 if (expr.member_name == "__payload" || expr.member_name == "__state") {
-                    let td: Option<BoundDefinition> = base_type.type_definition;
+                    let td: Option<mut BoundDefinition> = base_type.type_definition;
                     if (td.is_some()) {
-                        let d: BoundDefinition = td.some;
+                        let d: mut BoundDefinition = td.some;
                         if (d is BoundDefinition.class_def) {
                             if (d.class_def.name == "Ownership") {
                                 owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                     "Ownership internals are private: use .move() to take the payload (or .is_owned() to inspect state); direct '"
                                     + expr.member_name + "' access would bypass the exclusivity guarantee (design doc §9)",
                                     new SourceLocation("", 0, 0));
-                                return new Option<BoundExpression>.none();
+                                return new Option<mut BoundExpression>.none();
                             }
                         }
                     }
@@ -449,13 +450,13 @@ class BindExprMember {
                             owner.model.some.report_error(new ErrorCode.E_EVENT_INVALID(),
                                 "Cannot read port '" + expr.member_name + "' inside a construct block - a port read is a settle point (it waits for the current time to settle), and construct bodies must not wait",
                                 new SourceLocation("", 0, 0));
-                            return new Option<BoundExpression>.none();
+                            return new Option<mut BoundExpression>.none();
                         }
                         if (info.is_input && !info.base_is_this) {
                             owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                 "Cannot read input port '" + expr.member_name + "' of another module - inputs are only visible inside their module",
                                 new SourceLocation("", 0, 0));
-                            return new Option<BoundExpression>.none();
+                            return new Option<mut BoundExpression>.none();
                         }
                         // The full `X.p` member access AST (the read's channel
                         // operand), rebuilt fresh — the generated code embeds
@@ -489,31 +490,31 @@ class BindExprMember {
                                             owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                                 "Cannot write input port '" + winfo.field_sym.name + "' - inputs are wired exclusively through connect",
                                                 new SourceLocation("", 0, 0));
-                                            return new Option<BoundExpression>.none();
+                                            return new Option<mut BoundExpression>.none();
                                         }
                                         if (!winfo.base_is_this) {
                                             owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                                 "Cannot drive output port '" + winfo.field_sym.name + "' of another module from outside '" + winfo.class_full_name + "'",
                                                 new SourceLocation("", 0, 0));
-                                            return new Option<BoundExpression>.none();
+                                            return new Option<mut BoundExpression>.none();
                                         }
                                         owner.coroutine.register_body_driver(winfo, scope);
                                     }
                                 }
                                 let iface_name: string = if (expr.member_name == "write" || expr.member_name == "try_write") { "ISink" } else { "ISource" };
-                                let payload: BoundType = arg_as_bound_type(base_type.generic_args.at(cast<u64>(0)).some);
+                                let payload: mut BoundType = arg_as_bound_type(base_type.generic_args.at(cast<u64>(0)).some);
                                 this.ensure_generic_iface_spec(iface_name, payload, scope);
                                 let iface_ts: mut TypeSpecifier = new TypeSpecifier();
                                 iface_ts.qualified_parts.push("__builtin");
                                 iface_ts.name = iface_name;
-                                iface_ts.generic_args.push(owner.coroutine.spawn_type_spec(payload));
+                                iface_ts.generic_args.push(owner.coroutine.spawn_type_spec_ex(payload, false));
                                 iface_ts.is_mutable = true;
                                 let cast_node: mut CastExpression = new CastExpression();
-                                cast_node.target_type = new Option<TypeSpecifier>.some(iface_ts);
+                                cast_node.target_type = new Option<mut TypeSpecifier>.some(iface_ts);
                                 cast_node.type_name = iface_name;
-                                cast_node.inner = new Option<Expression>.some(expr.base_expr.some);
+                                cast_node.inner = new Option<mut Expression>.some(expr.base_expr.some);
                                 let rew: mut MemberAccessExpression = new MemberAccessExpression();
-                                rew.base_expr = new Option<Expression>.some(new Expression.cast_expr(cast_node));
+                                rew.base_expr = new Option<mut Expression>.some(new Expression.cast_expr(cast_node));
                                 rew.member_name = expr.member_name;
                                 return this.bind_member_access(rew, scope);
                             }
@@ -533,17 +534,17 @@ class BindExprMember {
                             && owner.model.some.primitive_impl_method_name.at(cast<u64>(pi2)).some == expr.member_name) {
                             let impl_sym: mut BoundFunctionSymbol = owner.model.some.primitive_impl_method_sym.at(cast<u64>(pi2)).some;
                             let bt: mut BoundType = owner.call.find_function_return_type(impl_sym);
-                            let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, new Option<BoundSymbol>.some(new BoundSymbol.function_sym(impl_sym)));
-                            return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                            let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, new Option<mut BoundSymbol>.some(new BoundSymbol.function_sym(impl_sym)));
+                            return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                         }
                         pi2 = pi2 + 1;
                     }
                 }
                 if (let td := base_type.type_definition.some) {
                     if (td is BoundDefinition.class_def) {
-                        let cls: BoundClassDefinition = td.class_def;
+                        let cls: mut BoundClassDefinition = td.class_def;
                         if (cls.scope.is_some()) {
-                            let found: Option<BoundSymbol> = cls.scope.some.lookup_symbol(expr.member_name);
+                            let found: Option<mut BoundSymbol> = cls.scope.some.lookup_symbol(expr.member_name);
                             if (found.is_some()) {
                                 let bt: mut BoundType = owner.literal.resolve_symbol_type(found.some);
                                 // For fields, look up the field definition for accurate type
@@ -576,17 +577,17 @@ class BindExprMember {
                                     }
                                 }
                                 let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, found);
-                                return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                             }
                             // For a generic base (Box<i64>), the #specializing-injected impl
                             // methods live in the SPECIALIZED scope (not the template's), so
                             // resolve them there — they lower to a direct call on the
                             // specialized impl (matching how normal `impl` methods resolve).
-                            let spec_scope_found: Option<BoundSymbol> = this.lookup_specialized_scope_member(base_type, expr.member_name, scope);
+                            let spec_scope_found: Option<mut BoundSymbol> = this.lookup_specialized_scope_member(base_type, expr.member_name, scope);
                             if (spec_scope_found.is_some()) {
-                                let bt: BoundType = owner.literal.resolve_symbol_type(spec_scope_found.some);
+                                let bt: mut BoundType = owner.literal.resolve_symbol_type(spec_scope_found.some);
                                 let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, spec_scope_found);
-                                return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                             }
                             // Fallback: search implemented interface scopes for default methods.
                             // Detect ambiguity: if two or more implemented interfaces each
@@ -601,12 +602,12 @@ class BindExprMember {
                             let match_iface_names: mut _utils.List<string> = new _utils.List<string>();
                             while (vi < cast<i64>(vtables_src.size())) {
                                 let vtable: BoundVTable = vtables_src.at(cast<u64>(vi)).some;
-                                let iface_type: BoundType = vtable.interface_type;
+                                let iface_type: mut BoundType = vtable.interface_type;
                                 if (let iface_def := iface_type.type_definition.some) {
                                     if (iface_def is BoundDefinition.interface_def) {
-                                        let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                                        let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                                         if (iface.scope.is_some()) {
-                                            let iface_found: Option<BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
+                                            let iface_found: Option<mut BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
                                             if (iface_found.is_some()) {
                                                 match_iface_names.push(iface.name);
                                             }
@@ -622,24 +623,24 @@ class BindExprMember {
                                     match_iface_names.at(cast<u64>(0)).some + "', '" +
                                     match_iface_names.at(cast<u64>(1)).some + "')",
                                     new SourceLocation("", 0, 0));
-                                let ambig_result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(owner.model.some.type_registry.make_error_type(), bound_base, expr.member_name, new Option<BoundSymbol>.none());
-                                return new Option<BoundExpression>.some(new BoundExpression.member_access(ambig_result));
+                                let ambig_result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(owner.model.some.type_registry.make_error_type(), bound_base, expr.member_name, new Option<mut BoundSymbol>.none());
+                                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(ambig_result));
                             }
                             if (cast<i64>(match_iface_names.size()) == 1) {
                                 // Exactly one interface provides the member — resolve it.
                                 let vi2: mut i64 = 0;
                                 while (vi2 < cast<i64>(vtables_src.size())) {
                                     let vtable: BoundVTable = vtables_src.at(cast<u64>(vi2)).some;
-                                    let iface_type: BoundType = vtable.interface_type;
+                                    let iface_type: mut BoundType = vtable.interface_type;
                                     if (let iface_def := iface_type.type_definition.some) {
                                         if (iface_def is BoundDefinition.interface_def) {
-                                            let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                                            let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                                             if (iface.scope.is_some()) {
-                                                let iface_found: Option<BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
+                                                let iface_found: Option<mut BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
                                                 if (iface_found.is_some()) {
-                                                    let bt: BoundType = owner.literal.resolve_symbol_type(iface_found.some);
+                                                    let bt: mut BoundType = owner.literal.resolve_symbol_type(iface_found.some);
                                                     let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, iface_found);
-                                                    return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                                    return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                                                 }
                                             }
                                         }
@@ -650,9 +651,9 @@ class BindExprMember {
                         }
                     }
                     if (td is BoundDefinition.enum_def) {
-                        let e: BoundEnumDefinition = td.enum_def;
+                        let e: mut BoundEnumDefinition = td.enum_def;
                         if (e.scope.is_some()) {
-                            let found: Option<BoundSymbol> = e.scope.some.lookup_symbol(expr.member_name);
+                            let found: Option<mut BoundSymbol> = e.scope.some.lookup_symbol(expr.member_name);
                             if (let sym := found.some) {
                                 let bt: mut BoundType = owner.literal.resolve_symbol_type(sym);
                                 if (sym is BoundSymbol.enum_member) {
@@ -663,24 +664,51 @@ class BindExprMember {
                                     // there does not propagate the mutation.
                                     bt = sym.enum_member.member_type;
                                     let midx: i64 = sym.enum_member.enum_value;
+                                    let have_decl: mut bool = false;
+                                    let decl_mut: mut Mutability = new Mutability.Auto();
+                                    let from_type_arg: mut bool = false;
                                     if (midx >= 0 && midx < cast<i64>(e.members.size())) {
-                                        bt = e.members.at(cast<u64>(midx)).some.member_type;
+                                        let md: mut BoundEnumMemberDefinition = e.members.at(cast<u64>(midx)).some;
+                                        bt = md.member_type;
+                                        have_decl = true;
+                                        decl_mut = md.mutability;
+                                        from_type_arg = md.payload_is_generic_param;
                                     }
                                     bt = owner.model.some.substitute_generic_args(bt, base_type, new BoundDefinition.enum_def(e));
+                                    // Payload view mutability — the enum counterpart of the
+                                    // Auto field rule (see the class-field branch above):
+                                    //   some: T      (no marker)  follows the enum VALUE's view
+                                    //                              (base_type.mutability);
+                                    //   some: mut T              always mutable;
+                                    //   some: !mut T             never mutable;
+                                    //   some: TParam             the view comes from the type
+                                    //                              ARGUMENT (already carried by bt).
+                                    // A tag-only variant stores the enum's own type as its
+                                    // payload sentinel — nothing to re-view, left alone. The
+                                    // view follows the bound TYPE of the enum value, never the
+                                    // binding flag: the for-loop desugar holds `__opt` in a
+                                    // reassignable binding, yet its elements stay immutable.
+                                    if (have_decl && !base_type.is_same_enum_def(bt) && !from_type_arg) {
+                                        if (decl_mut is Mutability.Auto) {
+                                            bt = bt.with_mutability(base_type.mutability);
+                                        } else {
+                                            bt = bt.with_mutability(decl_mut);
+                                        }
+                                    }
                                 }
                                 let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, found);
-                                return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                             }
                         }
                         // For a generic base (Option<i64>), the #specializing-injected
                         // impl methods live in the SPECIALIZED scope (not the template's),
                         // so resolve them there — they lower to a direct call on the
                         // specialized impl (matching how normal `impl` methods resolve).
-                        let spec_scope_found: Option<BoundSymbol> = this.lookup_specialized_scope_member(base_type, expr.member_name, scope);
+                        let spec_scope_found: Option<mut BoundSymbol> = this.lookup_specialized_scope_member(base_type, expr.member_name, scope);
                         if (spec_scope_found.is_some()) {
-                            let bt: BoundType = owner.literal.resolve_symbol_type(spec_scope_found.some);
+                            let bt: mut BoundType = owner.literal.resolve_symbol_type(spec_scope_found.some);
                             let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, spec_scope_found);
-                            return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                            return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                         }
                         // Fallback: search implemented interface scopes for methods.
                         // For a generic base (Option<i64>), search the SPECIALIZED def's
@@ -690,16 +718,16 @@ class BindExprMember {
                         let vi: mut i64 = 0;
                         while (vi < cast<i64>(vtables_src.size())) {
                             let vtable: BoundVTable = vtables_src.at(cast<u64>(vi)).some;
-                            let iface_type: BoundType = vtable.interface_type;
+                            let iface_type: mut BoundType = vtable.interface_type;
                             if (let iface_def := iface_type.type_definition.some) {
                                 if (iface_def is BoundDefinition.interface_def) {
-                                    let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                                    let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                                     if (iface.scope.is_some()) {
-                                        let iface_found: Option<BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
+                                        let iface_found: Option<mut BoundSymbol> = iface.scope.some.lookup_symbol(expr.member_name);
                                         if (iface_found.is_some()) {
-                                            let bt: BoundType = owner.literal.resolve_symbol_type(iface_found.some);
+                                            let bt: mut BoundType = owner.literal.resolve_symbol_type(iface_found.some);
                                             let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, iface_found);
-                                            return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                            return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                                         }
                                     }
                                 }
@@ -708,19 +736,19 @@ class BindExprMember {
                         }
                     }
                     if (td is BoundDefinition.interface_def) {
-                        let iface: BoundInterfaceDefinition = td.interface_def;
+                        let iface: mut BoundInterfaceDefinition = td.interface_def;
                         // For a generic interface base (e.g. f.bar() where f: IFoo<u8>),
                         // resolve through the specialized def (IFoo__u8) so method
                         // signatures use concrete types (T -> u8) and the symbol points
                         // to the specialized method (ns.IFoo__u8.bar). Falls back to
                         // the template scope for non-generic interfaces.
-                        let search_scope: Option<BoundScope> = owner.castnew.specialized_interface_scope(iface, base_type, scope);
+                        let search_scope: Option<mut BoundScope> = owner.castnew.specialized_interface_scope(iface, base_type, scope);
                         if (search_scope.is_some()) {
-                            let found: Option<BoundSymbol> = search_scope.some.lookup_symbol(expr.member_name);
+                            let found: Option<mut BoundSymbol> = search_scope.some.lookup_symbol(expr.member_name);
                             if (found.is_some()) {
-                                let bt: BoundType = owner.literal.resolve_symbol_type(found.some);
+                                let bt: mut BoundType = owner.literal.resolve_symbol_type(found.some);
                                 let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, found);
-                                return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                             }
                         }
                     }
@@ -730,22 +758,22 @@ class BindExprMember {
                     let base_id: BoundIdentifierExpression = bound_base.some.identifier;
                     if (let base_sym := base_id.symbol.some) {
                         if (base_sym is BoundSymbol.namespace_sym) {
-                            let ns_scope: Option<BoundScope> = base_sym.namespace_sym.namespace_scope;
+                            let ns_scope: Option<mut BoundScope> = base_sym.namespace_sym.namespace_scope;
                             if (ns_scope.is_some()) {
                                 // Generic args on the namespaced member (`__builtin.Option<i64>.member`):
                                 // resolve through the specialized def — see
                                 // bind_namespaced_generic_type_member.
                                 if (cast<i64>(expr.generic_args.size()) > 0) {
-                                    let gen: Option<BoundExpression> = this.bind_namespaced_generic_type_member(ns_scope.some, expr, bound_base, scope);
+                                    let gen: mut Option<mut BoundExpression> = this.bind_namespaced_generic_type_member(ns_scope.some, expr, bound_base, scope);
                                     if (gen.is_some()) { return gen; }
                                 }
-                                let found: Option<BoundSymbol> = ns_scope.some.lookup_symbol(expr.member_name);
+                                let found: Option<mut BoundSymbol> = ns_scope.some.lookup_symbol(expr.member_name);
                                 if (found.is_some()) {
                                     // Batch 3.1: users index (namespace-qualified hit).
                                     owner.model.some.index_note_user(found.some);
-                                    let bt: BoundType = owner.literal.resolve_symbol_type(found.some);
+                                    let bt: mut BoundType = owner.literal.resolve_symbol_type(found.some);
                                     let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, found);
-                                    return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                                 }
                             }
                         }
@@ -761,22 +789,22 @@ class BindExprMember {
                     let inner_ma: BoundMemberAccessExpression = bound_base.some.member_access;
                     if (let inner_sym := inner_ma.member_symbol.some) {
                         if (inner_sym is BoundSymbol.namespace_sym) {
-                            let inner_ns_scope: Option<BoundScope> = inner_sym.namespace_sym.namespace_scope;
+                            let inner_ns_scope: Option<mut BoundScope> = inner_sym.namespace_sym.namespace_scope;
                             if (inner_ns_scope.is_some()) {
                                 // Generic args on the chained namespaced member
                                 // (`std.ns.Enum<T>.member`): same specialized-def
                                 // resolution as the single-namespace case above.
                                 if (cast<i64>(expr.generic_args.size()) > 0) {
-                                    let gen: Option<BoundExpression> = this.bind_namespaced_generic_type_member(inner_ns_scope.some, expr, bound_base, scope);
+                                    let gen: mut Option<mut BoundExpression> = this.bind_namespaced_generic_type_member(inner_ns_scope.some, expr, bound_base, scope);
                                     if (gen.is_some()) { return gen; }
                                 }
-                                let found: Option<BoundSymbol> = inner_ns_scope.some.lookup_symbol(expr.member_name);
+                                let found: Option<mut BoundSymbol> = inner_ns_scope.some.lookup_symbol(expr.member_name);
                                 if (found.is_some()) {
                                     // Batch 3.1: users index (chained namespace-qualified hit).
                                     owner.model.some.index_note_user(found.some);
-                                    let bt: BoundType = owner.literal.resolve_symbol_type(found.some);
+                                    let bt: mut BoundType = owner.literal.resolve_symbol_type(found.some);
                                     let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(bt, bound_base, expr.member_name, found);
-                                    return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
                                 }
                             }
                         }
@@ -789,7 +817,7 @@ class BindExprMember {
                 // by bind_function_call, so don't report it here.
                 let is_value_copy: bool = expr.member_name == "copy" && owner.model.some.classify_value_types_pass.base_type_has_icopy(base_type);
                 if (base_type.type_definition.is_some() && !is_value_copy) {
-                    let td: BoundDefinition = base_type.type_definition.some;
+                    let td: mut BoundDefinition = base_type.type_definition.some;
                     if (td is BoundDefinition.class_def || td is BoundDefinition.enum_def) {
                         let tname: mut string = "?";
                         if (td is BoundDefinition.class_def) { tname = td.class_def.name; }
@@ -799,12 +827,12 @@ class BindExprMember {
                             new SourceLocation("", 0, 0));
                     }
                 }
-                let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(new BoundType(), bound_base, expr.member_name, new Option<BoundSymbol>.none());
-                return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+                let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(new BoundType(), bound_base, expr.member_name, new Option<mut BoundSymbol>.none());
+                return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
             }
         }
-        let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(new BoundType(), new Option<BoundExpression>.none(), expr.member_name, new Option<BoundSymbol>.none());
-        return new Option<BoundExpression>.some(new BoundExpression.member_access(result));
+        let result: mut BoundMemberAccessExpression = new BoundMemberAccessExpression(new BoundType(), new Option<mut BoundExpression>.none(), expr.member_name, new Option<mut BoundSymbol>.none());
+        return new Option<mut BoundExpression>.some(new BoundExpression.member_access(result));
     }
 
 
@@ -812,37 +840,37 @@ class BindExprMember {
     // class's method symbol when the receiver is a generic instance (the
     // member symbol itself resolved from the TEMPLATE scope — specializing
     // that def leaves `this` as the template type), else the fallback symbol.
-    fun ensure_receiver_class_spec(mut this, recv_bt: BoundType, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun ensure_receiver_class_spec(mut this, recv_bt: mut BoundType, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         let owner: mut BindExpressionsPass = this.owner.some;
-        if (owner.model.some.current_unit.is_none()) { return new Option<BoundDefinition>.none(); }
-        let td: BoundDefinition = recv_bt.type_definition.some;
+        if (owner.model.some.current_unit.is_none()) { return new Option<mut BoundDefinition>.none(); }
+        let td: mut BoundDefinition = recv_bt.type_definition.some;
         let full_base: mut string = "";
         let tmpl_short: mut string = "";
         if (td is BoundDefinition.class_def) { full_base = td.class_def.full_name; tmpl_short = td.class_def.name; }
         if (td is BoundDefinition.enum_def) { full_base = td.enum_def.full_name; tmpl_short = td.enum_def.name; }
-        if (string_length(full_base) == 0) { return new Option<BoundDefinition>.none(); }
+        if (string_length(full_base) == 0) { return new Option<mut BoundDefinition>.none(); }
         let mangled: string = MonomorphizePass.mangle_generic_name(full_base, recv_bt.generic_args);
-        let existing: Option<BoundSymbol> = owner.model.some.global_scope.lookup_type_in_scope(mangled);
+        let existing: Option<mut BoundSymbol> = owner.model.some.global_scope.lookup_type_in_scope(mangled);
         if (existing.is_some() && existing.some is BoundSymbol.type_sym) {
             if (existing.some.type_sym.bound_type.type_definition.is_some()) {
                 return existing.some.type_sym.bound_type.type_definition;
             }
         }
         owner.model.some.monomorphize_pass.b1_site = "member-callee";
-        let spec: Option<BoundDefinition> = owner.model.some.monomorphize_pass.ensure_specialized_def(recv_bt, owner.model.some.global_scope);
-        if (spec.is_none()) { return new Option<BoundDefinition>.none(); }
-        let ast_spec: Option<Definition> = owner.model.some.monomorphize_pass.find_ast_def_by_name(owner.model.some.ast_definitions, tmpl_short);
+        let spec: Option<mut BoundDefinition> = owner.model.some.monomorphize_pass.ensure_specialized_def(recv_bt, owner.model.some.global_scope);
+        if (spec.is_none()) { return new Option<mut BoundDefinition>.none(); }
+        let ast_spec: Option<mut Definition> = owner.model.some.monomorphize_pass.find_ast_def_by_name(owner.model.some.ast_definitions, tmpl_short);
         // Batch 3.3a: resolve_pair stamps the protocol index itself.
         let m1: mut SemanticModel = owner.model.some;
         if (ast_spec.is_some()) {
-            let to_register: BoundDefinition = m1.resolve_types_pass.resolve_pair(ast_spec.some, spec.some, this.spec_resolve_scope(spec.some));
+            let to_register: mut BoundDefinition = m1.resolve_types_pass.resolve_pair(ast_spec.some, spec.some, this.spec_resolve_scope(spec.some));
             m1.a5_pass.bind_def_signature_before_bodies(to_register, m1.current_unit.some);
             m1.current_unit.some.definitions.push(to_register);
-            return new Option<BoundDefinition>.some(to_register);
+            return new Option<mut BoundDefinition>.some(to_register);
         }
         m1.a5_pass.bind_def_signature_before_bodies(spec.some, m1.current_unit.some);
         m1.current_unit.some.definitions.push(spec.some);
-        return new Option<BoundDefinition>.some(spec.some);
+        return new Option<mut BoundDefinition>.some(spec.some);
     }
 
     // Substitute a template CLASS's type params inside `bt` — the template
@@ -851,7 +879,7 @@ class BindExprMember {
     // the member-call return-type refresh when the specialized def doesn't
     // exist yet (see the refresh site); display-name param matching mirrors
     // substitute_generic_args.
-    fun spec_resolve_scope(this, def: BoundDefinition) -> BoundScope {
+    fun spec_resolve_scope(this, def: mut BoundDefinition) -> mut BoundScope {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (def is BoundDefinition.function_def && def.function_def.scope.is_some()) {
             return def.function_def.scope.some;

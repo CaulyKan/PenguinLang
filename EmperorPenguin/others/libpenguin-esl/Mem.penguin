@@ -94,7 +94,7 @@ namespace esl {
                 i = i + 1;
             }
             this.word_count = words;
-            clk.attach(cast<IReg>(this));
+            clk.attach(cast<mut IReg>(this));
         }
 
         fun word_at(this, idx: u64) -> u32 {

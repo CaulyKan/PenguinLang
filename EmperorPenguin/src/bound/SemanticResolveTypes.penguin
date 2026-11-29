@@ -9,10 +9,12 @@ namespace emperor {
 class ResolveTypesPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_resolve_types
@@ -37,8 +39,8 @@ class ResolveTypesPass {
                 continue;
             }
             let ai: i64 = this.model.some.libmeta_ast_index(i);
-            let ast_def: Definition = unit.definitions.at(cast<u64>(ai)).some;
-            let bound_def: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+            let ast_def: mut Definition = unit.definitions.at(cast<u64>(ai)).some;
+            let bound_def: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
             if (this.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Semantic]   Resolving " + this.model.some.def_display_name(bound_def)); }
             // Pair against the scope the def was bound into (file namespace for
             // top-level defs, global for namespaces) so sibling file-local types
@@ -48,13 +50,13 @@ class ResolveTypesPass {
             } else {
                 top_level_def_scope(ast_def, result.global_scope)
             };
-            let updated: BoundDefinition = this.resolve_pair(ast_def, bound_def, pair_scope);
+            let updated: mut BoundDefinition = this.resolve_pair(ast_def, bound_def, pair_scope);
             result.definitions.set(cast<u64>(i), updated);
             i = i + 1;
         }
     }
 
-    fun resolve_pair(mut this, ast_def: Definition, bound_def: BoundDefinition, scope: BoundScope) -> BoundDefinition {
+    fun resolve_pair(mut this, ast_def: mut Definition, bound_def: mut BoundDefinition, scope: mut BoundScope) -> mut BoundDefinition {
         _utils.trace_enter("Enter resolve_pair");
         // Batch 3.3a: per-processor guard (resolve = protocol index 3). The def's
         // pass_index records "resolved through the monomorphize protocol"; callers
@@ -97,16 +99,16 @@ class ResolveTypesPass {
         // `impl ICopy<float> for float;` name non-types and are left as-is.
         if (bound_def is BoundDefinition.impl_for_def && ast_def is Definition.impl_for_def) {
             let impl_for: mut BoundInterfaceForImplementation = bound_def.impl_for_def;
-            let ast_impl: InterfaceForImplementation = ast_def.impl_for_def;
-            let for_type_opt: Option<BoundType> = this.model.some.type_registry.resolve_type(ast_impl.for_type_name);
+            let ast_impl: mut InterfaceForImplementation = ast_def.impl_for_def;
+            let for_type_opt: Option<mut BoundType> = this.model.some.type_registry.resolve_type(ast_impl.for_type_name);
             if (let ft := for_type_opt.some) {
                 if (ft.kind is TypeKind.PrimitiveKind && !(ft.primitive is PrimitiveType.VoidType)) {
                     let mi: mut i64 = 0;
                     while (mi < cast<i64>(impl_for.methods.size())) {
-                        let md: BoundDefinition = impl_for.methods.at(cast<u64>(mi)).some;
+                        let md: mut BoundDefinition = impl_for.methods.at(cast<u64>(mi)).some;
                         if (md is BoundDefinition.function_def) {
                             if (mi < cast<i64>(ast_impl.functions.size())) {
-                                let ast_func: Definition = ast_impl.functions.at(cast<u64>(mi)).some;
+                                let ast_func: mut Definition = ast_impl.functions.at(cast<u64>(mi)).some;
                                 if (ast_func is Definition.function_def) {
                                     this.resolve_impl_for_method(ast_func.function_def, md.function_def, ft, scope);
                                 }
@@ -125,8 +127,8 @@ class ResolveTypesPass {
             if (init.scope.is_some() && init.symbol.is_some()) {
                 let sym: mut BoundFunctionSymbol = init.symbol.some;
                 sym.bound_type = this.model.some.type_registry.make_function_type(
-                    this.model.some.type_registry.void_type, new _utils.List<BoundType>(), false);
-                init.symbol = new Option<BoundFunctionSymbol>.some(sym);
+                    this.model.some.type_registry.void_type, new _utils.List<mut BoundType>(), false);
+                init.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
             }
             BoundDefinition.set_pass_index(bound_def, 3);
             return new BoundDefinition.initial_routine(init);
@@ -138,7 +140,7 @@ class ResolveTypesPass {
                 if (gv.variable_symbol.is_some()) {
                     let sym: mut BoundVariableSymbol = gv.variable_symbol.some;
                     sym.bound_type = gv.bound_type;
-                    gv.variable_symbol = new Option<BoundVariableSymbol>.some(sym);
+                    gv.variable_symbol = new Option<mut BoundVariableSymbol>.some(sym);
                 }
             }
             BoundDefinition.set_pass_index(bound_def, 3);
@@ -153,7 +155,7 @@ class ResolveTypesPass {
                 alias_t.generic_args.push(
                     make_type_arg(this.model.some.resolve_type_specifier(ast_def.type_ref_def.type_spec.some, scope)));
                 tsym.bound_type = alias_t;
-                tr.type_symbol = new Option<BoundTypeSymbol>.some(tsym);
+                tr.type_symbol = new Option<mut BoundTypeSymbol>.some(tsym);
             }
             BoundDefinition.set_pass_index(bound_def, 3);
             return new BoundDefinition.type_ref_def(tr);
@@ -162,12 +164,12 @@ class ResolveTypesPass {
         return bound_def;
     }
 
-    fun resolve_function_pair(mut this, ast_func: FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: BoundScope) {
+    fun resolve_function_pair(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: mut BoundScope) {
         _utils.trace_enter("Enter resolve_function_pair");
         let sym: mut BoundFunctionSymbol = bound_func.symbol.some;
         let ret: mut BoundType = this.model.some.type_registry.void_type;
         // For generic functions, use the function's own scope (has template params registered)
-        let resolve_scope: BoundScope = if (bound_func.is_generic_template && bound_func.scope.is_some()) {
+        let resolve_scope: mut BoundScope = if (bound_func.is_generic_template && bound_func.scope.is_some()) {
             bound_func.scope.some
         } else {
             scope
@@ -177,7 +179,7 @@ class ResolveTypesPass {
         }
         sym.return_type = ret;
         bound_func.return_type = ret;
-        let func_type_params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let func_type_params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ast_func.parameters.size())) {
             let p: Parameter = ast_func.parameters.at(cast<u64>(pi)).some;
@@ -195,13 +197,13 @@ class ResolveTypesPass {
         let is_async: bool = ast_func.is_async;
         sym.bound_type = this.model.some.type_registry.make_function_type(ret, func_type_params, is_async);
         sym.is_async = is_async;
-        bound_func.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        bound_func.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
     }
 
     // Resolve an `impl <iface> for <primitive>` method's parameter/return types
     // (pass 2). `this` without an explicit type spec gets the primitive target
     // type, mirroring resolve_class_method_pair's class-`this` handling.
-    fun resolve_impl_for_method(mut this, ast_func: FunctionDefinition, bound_func: mut BoundFunctionDefinition, for_type: BoundType, scope: BoundScope) {
+    fun resolve_impl_for_method(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, for_type: mut BoundType, scope: mut BoundScope) {
         _utils.trace_enter("Enter resolve_impl_for_method");
         let sym: mut BoundFunctionSymbol = bound_func.symbol.some;
         let ret: mut BoundType = this.model.some.type_registry.void_type;
@@ -210,7 +212,7 @@ class ResolveTypesPass {
         }
         sym.return_type = ret;
         bound_func.return_type = ret;
-        let func_type_params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let func_type_params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ast_func.parameters.size())) {
             let p: Parameter = ast_func.parameters.at(cast<u64>(pi)).some;
@@ -237,15 +239,15 @@ class ResolveTypesPass {
             pi = pi + 1;
         }
         sym.bound_type = this.model.some.type_registry.make_function_type(ret, func_type_params, false);
-        bound_func.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        bound_func.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
     }
 
-    fun resolve_class_method_pair(mut this, ast_func: FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: BoundScope, cls: mut BoundClassDefinition) {
+    fun resolve_class_method_pair(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: mut BoundScope, cls: mut BoundClassDefinition) {
         _utils.trace_enter("Enter resolve_class_method_pair");
         let sym: mut BoundFunctionSymbol = bound_func.symbol.some;
         let ret: mut BoundType = this.model.some.type_registry.void_type;
         // For generic methods, use the method's own scope (has its own template params registered)
-        let resolve_scope: BoundScope = if (bound_func.is_generic_template && bound_func.scope.is_some()) {
+        let resolve_scope: mut BoundScope = if (bound_func.is_generic_template && bound_func.scope.is_some()) {
             bound_func.scope.some
         } else {
             scope
@@ -255,7 +257,7 @@ class ResolveTypesPass {
         }
         sym.return_type = ret;
         bound_func.return_type = ret;
-        let func_type_params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let func_type_params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ast_func.parameters.size())) {
             let p: Parameter = ast_func.parameters.at(cast<u64>(pi)).some;
@@ -283,17 +285,17 @@ class ResolveTypesPass {
 
         // Note: p.is_this check was removed because p is scoped inside the while loop.
         // The fix-up for generic methods happens via fix_this_param_type below.
-        bound_func.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        bound_func.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
     }
 
-    fun resolve_class_pair(mut this, ast_cls: ClassDefinition, bound_cls: mut BoundClassDefinition, scope: BoundScope) {
+    fun resolve_class_pair(mut this, ast_cls: mut ClassDefinition, bound_cls: mut BoundClassDefinition, scope: mut BoundScope) {
         _utils.trace_enter("Enter resolve_class_pair");
-        let class_scope: BoundScope = bound_cls.scope.some;
+        let class_scope: mut BoundScope = bound_cls.scope.some;
         for (let ast_member in ast_cls.members) {
             if (ast_member is Definition.class_field) {
                 let field_idx: mut i64 = 0;
                 while (field_idx < cast<i64>(bound_cls.fields.size())) {
-                    let bd: BoundDefinition = bound_cls.fields.at(cast<u64>(field_idx)).some;
+                    let bd: mut BoundDefinition = bound_cls.fields.at(cast<u64>(field_idx)).some;
                     if (bd is BoundDefinition.class_field && bd.class_field.name == ast_member.class_field.name) {
                         let field: mut BoundClassFieldDefinition = bd.class_field;
                         if (ast_member.class_field.type_spec.is_some()) {
@@ -323,7 +325,7 @@ class ResolveTypesPass {
                             // here: their type resolution never depends on pass
                             // 2's still-in-flight resolution of other defs, and a
                             // generic new would push specialized defs mid-walk.
-                            let inferred: Option<BoundType> = this.infer_untyped_field_type(ast_member.class_field.initializer, class_scope);
+                            let inferred: mut Option<mut BoundType> = this.infer_untyped_field_type(ast_member.class_field.initializer, class_scope);
                             if (inferred.is_some()) {
                                 let ft: mut BoundType = inferred.some;
                                 field.bound_type = ft;
@@ -340,7 +342,7 @@ class ResolveTypesPass {
                         if (field.field_symbol.is_some()) {
                             let fsym: mut BoundVariableSymbol = field.field_symbol.some;
                             fsym.bound_type = field.bound_type;
-                            field.field_symbol = new Option<BoundVariableSymbol>.some(fsym);
+                            field.field_symbol = new Option<mut BoundVariableSymbol>.some(fsym);
                         }
                         bound_cls.fields.set(cast<u64>(field_idx), new BoundDefinition.class_field(field));
                     }
@@ -350,7 +352,7 @@ class ResolveTypesPass {
             if (ast_member is Definition.function_def) {
                 let j: mut i64 = 0;
                 while (j < cast<i64>(bound_cls.methods.size())) {
-                    let md: BoundDefinition = bound_cls.methods.at(cast<u64>(j)).some;
+                    let md: mut BoundDefinition = bound_cls.methods.at(cast<u64>(j)).some;
                     if (md is BoundDefinition.function_def && md.function_def.name == ast_member.function_def.name) {
                         let mf: mut BoundFunctionDefinition = md.function_def;
                         this.resolve_class_method_pair(ast_member.function_def, mf, class_scope, bound_cls);
@@ -360,19 +362,19 @@ class ResolveTypesPass {
                 }
             }
             if (ast_member is Definition.impl_def) {
-                let ast_impl: InterfaceImplementation = ast_member.impl_def;
+                let ast_impl: mut InterfaceImplementation = ast_member.impl_def;
                 let k: mut i64 = 0;
                 while (k < cast<i64>(bound_cls.interface_impls.size())) {
-                    let bd_impl: BoundDefinition = bound_cls.interface_impls.at(cast<u64>(k)).some;
+                    let bd_impl: mut BoundDefinition = bound_cls.interface_impls.at(cast<u64>(k)).some;
                     if (bd_impl is BoundDefinition.impl_def) {
                         let bound_iface_impl: mut BoundInterfaceImplementation = bd_impl.impl_def;
                         let fi: mut i64 = 0;
                         while (fi < cast<i64>(ast_impl.functions.size())) {
-                            let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+                            let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
                             if (ast_func_def is Definition.function_def) {
                                 let mi: mut i64 = 0;
                                 while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                    let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                    let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                     if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                         let bm: mut BoundFunctionDefinition = bound_method.function_def;
                                         this.resolve_class_method_pair(ast_func_def.function_def, bm, class_scope, bound_cls);
@@ -400,39 +402,39 @@ class ResolveTypesPass {
     // for any other initializer shape: those depend on pass-2's in-flight
     // resolution of other definitions (function signatures, generic
     // specializations) and require an explicit annotation instead.
-    fun infer_untyped_field_type(mut this, init: Option<Expression>, class_scope: mut BoundScope) -> Option<BoundType> {
-        if (init.is_none()) { return new Option<BoundType>.none(); }
-        let e: Expression = init.some;
+    fun infer_untyped_field_type(mut this, init: Option<mut Expression>, class_scope: mut BoundScope) -> mut Option<mut BoundType> {
+        if (init.is_none()) { return new Option<mut BoundType>.none(); }
+        let e: mut Expression = init.some;
         if (!(e is Expression.constant) && !(e is Expression.string_literal)
             && !(e is Expression.bool_literal) && !(e is Expression.new_expr)) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         // A generic new (`new Box<T>()`) routes through the on-demand
         // specialization path, which pushes defs mid-walk — not safe during
         // pass 2. Refuse (the caller reports the annotation requirement).
         if (e is Expression.new_expr) {
             if (cast<i64>(e.new_expr.generic_args.size()) > 0) {
-                return new Option<BoundType>.none();
+                return new Option<mut BoundType>.none();
             }
         }
-        let bound: Option<BoundExpression> = this.model.some.bind_expressions_pass.bind_expression(e, class_scope);
-        if (bound.is_none()) { return new Option<BoundType>.none(); }
-        let bt: BoundType = bound.some.get_bound_type();
+        let bound: Option<mut BoundExpression> = this.model.some.bind_expressions_pass.bind_expression(e, class_scope);
+        if (bound.is_none()) { return new Option<mut BoundType>.none(); }
+        let bt: mut BoundType = bound.some.get_bound_type();
         if (bt.kind is TypeKind.ErrorKind) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
-        return new Option<BoundType>.some(bt.with_mutability(new Mutability.Immutable()));
+        return new Option<mut BoundType>.some(bt.with_mutability(new Mutability.Immutable()));
     }
 
-    fun resolve_enum_types(mut this, e: mut BoundEnumDefinition, scope: BoundScope, ast_enum: EnumDefinition) {
+    fun resolve_enum_types(mut this, e: mut BoundEnumDefinition, scope: mut BoundScope, ast_enum: mut EnumDefinition) {
         _utils.trace_enter("Enter resolve_enum_types");
-        let enum_scope: BoundScope = e.scope.some;
+        let enum_scope: mut BoundScope = e.scope.some;
         // Resolve enum member payload types (deferred from pass 1 to allow
         // forward references: e.g. enum B { a: A } where class A follows B).
         let mi: mut i64 = 0;
         let ai: mut i64 = 0;
         while (ai < cast<i64>(ast_enum.members.size())) {
-            let ast_member: Definition = ast_enum.members.at(cast<u64>(ai)).some;
+            let ast_member: mut Definition = ast_enum.members.at(cast<u64>(ai)).some;
             if (ast_member is Definition.enum_member) {
                 let member: mut BoundEnumMemberDefinition = e.members.at(cast<u64>(mi)).some;
                 if (ast_member.enum_member.type_spec.is_some()) {
@@ -448,7 +450,7 @@ class ResolveTypesPass {
                     if (member.member_symbol.is_some()) {
                         let msym: mut BoundEnumMemberSymbol = member.member_symbol.some;
                         msym.member_type = resolved;
-                        member.member_symbol = new Option<BoundEnumMemberSymbol>.some(msym);
+                        member.member_symbol = new Option<mut BoundEnumMemberSymbol>.some(msym);
                     }
                 } else {
                     // No type spec: this is a tag-only variant (like `none`)
@@ -456,7 +458,7 @@ class ResolveTypesPass {
                     if (member.member_symbol.is_some()) {
                         let msym: mut BoundEnumMemberSymbol = member.member_symbol.some;
                         msym.member_type = e.bound_type;
-                        member.member_symbol = new Option<BoundEnumMemberSymbol>.some(msym);
+                        member.member_symbol = new Option<mut BoundEnumMemberSymbol>.some(msym);
                     }
                 }
                 e.members.set(cast<u64>(mi), member);
@@ -467,21 +469,21 @@ class ResolveTypesPass {
         // Resolve interface implementation method types
         let ai2: mut i64 = 0;
         while (ai2 < cast<i64>(ast_enum.members.size())) {
-            let ast_member: Definition = ast_enum.members.at(cast<u64>(ai2)).some;
+            let ast_member: mut Definition = ast_enum.members.at(cast<u64>(ai2)).some;
             if (ast_member is Definition.impl_def) {
-                let ast_impl: InterfaceImplementation = ast_member.impl_def;
+                let ast_impl: mut InterfaceImplementation = ast_member.impl_def;
                 let k: mut i64 = 0;
                 while (k < cast<i64>(e.interface_impls.size())) {
-                    let bd_impl: BoundDefinition = e.interface_impls.at(cast<u64>(k)).some;
+                    let bd_impl: mut BoundDefinition = e.interface_impls.at(cast<u64>(k)).some;
                     if (bd_impl is BoundDefinition.impl_def) {
                         let bound_iface_impl: mut BoundInterfaceImplementation = bd_impl.impl_def;
                         let fi: mut i64 = 0;
                         while (fi < cast<i64>(ast_impl.functions.size())) {
-                            let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+                            let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
                             if (ast_func_def is Definition.function_def) {
                                 let mi: mut i64 = 0;
                                 while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                    let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                    let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                     if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                         let bm: mut BoundFunctionDefinition = bound_method.function_def;
                                         this.resolve_enum_method_pair(ast_func_def.function_def, bm, enum_scope, e);
@@ -502,11 +504,11 @@ class ResolveTypesPass {
         // Resolve direct enum method types
         let di: mut i64 = 0;
         while (di < cast<i64>(e.methods.size())) {
-            let md: BoundDefinition = e.methods.at(cast<u64>(di)).some;
+            let md: mut BoundDefinition = e.methods.at(cast<u64>(di)).some;
             if (md is BoundDefinition.function_def) {
                 let mi: mut i64 = 0;
                 while (mi < cast<i64>(ast_enum.members.size())) {
-                    let ast_member: Definition = ast_enum.members.at(cast<u64>(mi)).some;
+                    let ast_member: mut Definition = ast_enum.members.at(cast<u64>(mi)).some;
                     if (ast_member is Definition.function_def) {
                         if (ast_member.function_def.name == md.function_def.name) {
                             let bm: mut BoundFunctionDefinition = md.function_def;
@@ -521,7 +523,7 @@ class ResolveTypesPass {
         }
     }
 
-    fun resolve_enum_method_pair(mut this, ast_func: FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: BoundScope, e: mut BoundEnumDefinition) {
+    fun resolve_enum_method_pair(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: mut BoundScope, e: mut BoundEnumDefinition) {
         _utils.trace_enter("Enter resolve_enum_method_pair");
         let sym: mut BoundFunctionSymbol = bound_func.symbol.some;
         let ret: mut BoundType = this.model.some.type_registry.void_type;
@@ -530,7 +532,7 @@ class ResolveTypesPass {
         }
         sym.return_type = ret;
         bound_func.return_type = ret;
-        let func_type_params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let func_type_params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         // Skip parameter resolution if already done (e.g. during specialize_enum_def)
         if (cast<i64>(bound_func.parameters.size()) == 0) {
             let pi: mut i64 = 0;
@@ -556,17 +558,17 @@ class ResolveTypesPass {
         let is_async: bool = ast_func.is_async;
         sym.bound_type = this.model.some.type_registry.make_function_type(ret, func_type_params, is_async);
         sym.is_async = is_async;
-        bound_func.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        bound_func.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
     }
 
-    fun resolve_interface_pair(mut this, ast_iface: InterfaceDefinition, bound_iface: mut BoundInterfaceDefinition, scope: BoundScope) {
+    fun resolve_interface_pair(mut this, ast_iface: mut InterfaceDefinition, bound_iface: mut BoundInterfaceDefinition, scope: mut BoundScope) {
         _utils.trace_enter("Enter resolve_interface_pair");
-        let iface_scope: BoundScope = bound_iface.scope.some;
+        let iface_scope: mut BoundScope = bound_iface.scope.some;
         for (let ast_member in ast_iface.members) {
             if (ast_member is Definition.function_def) {
                 let j: mut i64 = 0;
                 while (j < cast<i64>(bound_iface.methods.size())) {
-                    let md: BoundDefinition = bound_iface.methods.at(cast<u64>(j)).some;
+                    let md: mut BoundDefinition = bound_iface.methods.at(cast<u64>(j)).some;
                     if (md is BoundDefinition.function_def && md.function_def.name == ast_member.function_def.name) {
                         let mf: mut BoundFunctionDefinition = md.function_def;
                         this.resolve_interface_method_pair(ast_member.function_def, mf, iface_scope, bound_iface);
@@ -578,7 +580,7 @@ class ResolveTypesPass {
         }
     }
 
-    fun resolve_interface_method_pair(mut this, ast_func: FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: BoundScope, iface: mut BoundInterfaceDefinition) {
+    fun resolve_interface_method_pair(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, scope: mut BoundScope, iface: mut BoundInterfaceDefinition) {
         _utils.trace_enter("Enter resolve_interface_method_pair");
         let sym: mut BoundFunctionSymbol = bound_func.symbol.some;
         let ret: mut BoundType = this.model.some.type_registry.void_type;
@@ -591,8 +593,8 @@ class ResolveTypesPass {
         // ordinary pass-2 resolve AND from specialize_interface_def for specialized
         // interfaces' default methods; the latter may re-run on an already-populated
         // bound method, which would otherwise duplicate e.g. `%this`).
-        bound_func.parameters = new _utils.List<BoundFunctionParameter>();
-        let func_type_params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        bound_func.parameters = new _utils.List<mut BoundFunctionParameter>();
+        let func_type_params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ast_func.parameters.size())) {
             let p: Parameter = ast_func.parameters.at(cast<u64>(pi)).some;
@@ -609,18 +611,18 @@ class ResolveTypesPass {
         let is_async: bool = ast_func.is_async;
         sym.bound_type = this.model.some.type_registry.make_function_type(ret, func_type_params, is_async);
         sym.is_async = is_async;
-        bound_func.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        bound_func.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
     }
 
-    fun resolve_namespace_pair(mut this, ast_ns: NamespaceDefinition, bound_ns: mut BoundNamespaceDefinition, scope: BoundScope) {
+    fun resolve_namespace_pair(mut this, ast_ns: mut NamespaceDefinition, bound_ns: mut BoundNamespaceDefinition, scope: mut BoundScope) {
         _utils.trace_enter("Enter resolve_namespace_pair");
-        let ns_scope: BoundScope = bound_ns.scope.some;
+        let ns_scope: mut BoundScope = bound_ns.scope.some;
         let i: mut i64 = 0;
         while (i < cast<i64>(ast_ns.children.size())) {
-            let ast_child: Definition = ast_ns.children.at(cast<u64>(i)).some;
+            let ast_child: mut Definition = ast_ns.children.at(cast<u64>(i)).some;
             let j: mut i64 = 0;
             while (j < cast<i64>(bound_ns.children.size())) {
-                let bound_child: BoundDefinition = bound_ns.children.at(cast<u64>(j)).some;
+                let bound_child: mut BoundDefinition = bound_ns.children.at(cast<u64>(j)).some;
                 if (ast_child is Definition.function_def && bound_child is BoundDefinition.function_def) {
                     if (ast_child.function_def.name == bound_child.function_def.name) {
                         bound_ns.children.set(cast<u64>(j), this.resolve_pair(ast_child, bound_child, ns_scope));
@@ -670,27 +672,27 @@ class ResolveTypesPass {
     // volume is tiny so no OOM gate), and type arg (recursively resolved). All
     // generic-arg resolution sites route through here so the forms behave
     // uniformly (field types, new positions, impl interfaces, fixpoint collection).
-    fun resolve_single_generic_arg(this, arg_ts: TypeSpecifier, scope: BoundScope) -> BoundTypeArg {
+    fun resolve_single_generic_arg(this, arg_ts: mut TypeSpecifier, scope: mut BoundScope) -> mut BoundTypeArg {
         if (arg_ts.is_value_arg) {
             return make_int_value_arg(string_to_int(arg_ts.value_arg_text));
         }
         if (arg_ts.meta_call.is_some()) {
-            let mv: Option<BoundTypeArg> = this.model.some.bind_meta_calls_pass.try_eval_meta_value_arg(arg_ts, scope);
+            let mv: Option<mut BoundTypeArg> = this.model.some.bind_meta_calls_pass.try_eval_meta_value_arg(arg_ts, scope);
             if (mv.is_some()) { return mv.some; }
         }
         return make_type_arg(this.model.some.resolve_type_specifier(arg_ts, scope));
     }
 
-    fun resolve_generic_args(this, type_spec: TypeSpecifier, scope: BoundScope) -> mut _utils.List<BoundTypeArg> {
+    fun resolve_generic_args(this, type_spec: mut TypeSpecifier, scope: mut BoundScope) -> mut _utils.List<mut BoundTypeArg> {
         _utils.trace_enter("Enter resolve_generic_args");
-        let args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         for (let ga in type_spec.generic_args) {
             args.push(this.resolve_single_generic_arg(ga, scope));
         }
         return args;
     }
 
-    fun apply_mutability(this, bt: BoundType, is_mutable: bool) -> mut BoundType {
+    fun apply_mutability(this, bt: mut BoundType, is_mutable: bool) -> mut BoundType {
         _utils.trace_enter("Enter apply_mutability");
         if (is_mutable) {
             return bt.with_mutability(new Mutability.Mutable());
@@ -702,7 +704,7 @@ class ResolveTypesPass {
     // constant values (5) inside an expression. Used when binding the members of
     // a specialized value-template class so `foo: i32 = N` becomes `= 5`. Returns
     // a new expression; the original (shared template) AST is not mutated.
-    fun substitute_value_params(mut this, expr: Expression, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> Expression {
+    fun substitute_value_params(mut this, expr: mut Expression, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> mut Expression {
         if (cast<i64>(names.size()) == 0) { return expr; }
         if (expr is Expression.identifier) {
             let id: IdentifierExpression = expr.identifier;
@@ -716,29 +718,29 @@ class ResolveTypesPass {
             return expr;
         }
         if (expr is Expression.binary) {
-            let b: BinaryExpression = expr.binary;
+            let b: mut BinaryExpression = expr.binary;
             let r: mut BinaryExpression = new BinaryExpression();
             for (let op in b.operators) { r.operators.push(op); }
             for (let opd in b.operands) { r.operands.push(this.substitute_value_params(opd, names, values, texts, kinds)); }
             return new Expression.binary(r);
         }
         if (expr is Expression.unary) {
-            let u: UnaryExpression = expr.unary;
+            let u: mut UnaryExpression = expr.unary;
             let r: mut UnaryExpression = new UnaryExpression();
             r.operator_value = u.operator_value;
-            if (let un_operand := u.operand.some) { r.operand = new Option<Expression>.some(this.substitute_value_params(un_operand, names, values, texts, kinds)); }
+            if (let un_operand := u.operand.some) { r.operand = new Option<mut Expression>.some(this.substitute_value_params(un_operand, names, values, texts, kinds)); }
             return new Expression.unary(r);
         }
         if (expr is Expression.parenthesized) {
-            let e: ParenthesizedExpression = expr.parenthesized;
+            let e: mut ParenthesizedExpression = expr.parenthesized;
             let r: mut ParenthesizedExpression = new ParenthesizedExpression();
-            if (let par_inner := e.inner.some) { r.inner = new Option<Expression>.some(this.substitute_value_params(par_inner, names, values, texts, kinds)); }
+            if (let par_inner := e.inner.some) { r.inner = new Option<mut Expression>.some(this.substitute_value_params(par_inner, names, values, texts, kinds)); }
             return new Expression.parenthesized(r);
         }
         if (expr is Expression.function_call) {
-            let f: FunctionCallExpression = expr.function_call;
+            let f: mut FunctionCallExpression = expr.function_call;
             let r: mut FunctionCallExpression = new FunctionCallExpression();
-            if (let fc_callee := f.callee.some) { r.callee = new Option<Expression>.some(this.substitute_value_params(fc_callee, names, values, texts, kinds)); }
+            if (let fc_callee := f.callee.some) { r.callee = new Option<mut Expression>.some(this.substitute_value_params(fc_callee, names, values, texts, kinds)); }
             // f.arguments is a FunctionCallArguments wrapper (no iter()), so the
             // index loop matches the original walk of its .at(i) accessor.
             let ai: mut i64 = 0;
@@ -746,48 +748,48 @@ class ResolveTypesPass {
             return new Expression.function_call(r);
         }
         if (expr is Expression.member_access) {
-            let m: MemberAccessExpression = expr.member_access;
+            let m: mut MemberAccessExpression = expr.member_access;
             let r: mut MemberAccessExpression = new MemberAccessExpression();
-            if (let ma_base := m.base_expr.some) { r.base_expr = new Option<Expression>.some(this.substitute_value_params(ma_base, names, values, texts, kinds)); }
+            if (let ma_base := m.base_expr.some) { r.base_expr = new Option<mut Expression>.some(this.substitute_value_params(ma_base, names, values, texts, kinds)); }
             r.member_name = m.member_name;
             return new Expression.member_access(r);
         }
         if (expr is Expression.if_expr) {
-            let e: IfExpression = expr.if_expr;
+            let e: mut IfExpression = expr.if_expr;
             let r: mut IfExpression = new IfExpression();
-            if (let if_cond := e.condition.some) { r.condition = new Option<Expression>.some(this.substitute_value_params(if_cond, names, values, texts, kinds)); }
-            if (let if_then := e.then_block.some) { r.then_block = new Option<Expression>.some(this.substitute_value_params(if_then, names, values, texts, kinds)); }
-            if (let if_else := e.else_block.some) { r.else_block = new Option<Expression>.some(this.substitute_value_params(if_else, names, values, texts, kinds)); }
+            if (let if_cond := e.condition.some) { r.condition = new Option<mut Expression>.some(this.substitute_value_params(if_cond, names, values, texts, kinds)); }
+            if (let if_then := e.then_block.some) { r.then_block = new Option<mut Expression>.some(this.substitute_value_params(if_then, names, values, texts, kinds)); }
+            if (let if_else := e.else_block.some) { r.else_block = new Option<mut Expression>.some(this.substitute_value_params(if_else, names, values, texts, kinds)); }
             return new Expression.if_expr(r);
         }
         if (expr is Expression.while_expr) {
-            let e: WhileExpression = expr.while_expr;
+            let e: mut WhileExpression = expr.while_expr;
             let r: mut WhileExpression = new WhileExpression();
-            if (let wh_cond := e.condition.some) { r.condition = new Option<Expression>.some(this.substitute_value_params(wh_cond, names, values, texts, kinds)); }
-            if (let wh_body := e.body.some) { r.body = new Option<Expression>.some(this.substitute_value_params(wh_body, names, values, texts, kinds)); }
+            if (let wh_cond := e.condition.some) { r.condition = new Option<mut Expression>.some(this.substitute_value_params(wh_cond, names, values, texts, kinds)); }
+            if (let wh_body := e.body.some) { r.body = new Option<mut Expression>.some(this.substitute_value_params(wh_body, names, values, texts, kinds)); }
             return new Expression.while_expr(r);
         }
         if (expr is Expression.cast_expr) {
-            let c: CastExpression = expr.cast_expr;
+            let c: mut CastExpression = expr.cast_expr;
             let r: mut CastExpression = new CastExpression();
             r.type_name = c.type_name;
             r.target_type = c.target_type;
-            r.location = c.location;
-            if (let cast_inner := c.inner.some) { r.inner = new Option<Expression>.some(this.substitute_value_params(cast_inner, names, values, texts, kinds)); }
+            r.location = c.location.mutable_copy();
+            if (let cast_inner := c.inner.some) { r.inner = new Option<mut Expression>.some(this.substitute_value_params(cast_inner, names, values, texts, kinds)); }
             return new Expression.cast_expr(r);
         }
         if (expr is Expression.meta_call) {
-            let mc: MetaCallExpression = expr.meta_call;
+            let mc: mut MetaCallExpression = expr.meta_call;
             let r: mut MetaCallExpression = new MetaCallExpression();
             r.func_name = mc.func_name;
             r.trailing_block_raw = mc.trailing_block_raw;
             r.trailing_definition = mc.trailing_definition;
-            r.location = mc.location;
+            r.location = mc.location.mutable_copy();
             for (let marg in mc.arguments) { r.arguments.push(this.substitute_value_params(marg, names, values, texts, kinds)); }
             return new Expression.meta_call(r);
         }
         if (expr is Expression.new_expr) {
-            let n: NewExpression = expr.new_expr;
+            let n: mut NewExpression = expr.new_expr;
             let r: mut NewExpression = new NewExpression();
             r.type_name = n.type_name;
             for (let garg in n.generic_args) { r.generic_args.push(garg); }
@@ -795,13 +797,13 @@ class ResolveTypesPass {
             return new Expression.new_expr(r);
         }
         if (expr is Expression.code_block) {
-            let cb: CodeBlockExpression = expr.code_block;
+            let cb: mut CodeBlockExpression = expr.code_block;
             let r: mut CodeBlockExpression = new CodeBlockExpression();
             for (let st in cb.statements) {
                 r.statements.push(this.substitute_value_params_in_statement(st, names, values, texts, kinds));
             }
             if (let cb_trailing := cb.trailing_expr.some) {
-                r.trailing_expr = new Option<Expression>.some(this.substitute_value_params(cb_trailing, names, values, texts, kinds));
+                r.trailing_expr = new Option<mut Expression>.some(this.substitute_value_params(cb_trailing, names, values, texts, kinds));
             }
             return new Expression.code_block(r);
         }
@@ -813,76 +815,76 @@ class ResolveTypesPass {
     // walker above; recurses into the statement's contained expressions and nested
     // statements (if/while/for bodies). Statements with no expression payload
     // (break/continue/emit/…) are returned unchanged.
-    fun substitute_value_params_in_statement(mut this, stmt: Statement, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> Statement {
+    fun substitute_value_params_in_statement(mut this, stmt: mut Statement, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> mut Statement {
         if (cast<i64>(names.size()) == 0) { return stmt; }
         if (stmt is Statement.return_stmt) {
-            let s: ReturnStatement = stmt.return_stmt;
+            let s: mut ReturnStatement = stmt.return_stmt;
             let r: mut ReturnStatement = new ReturnStatement();
-            if (let ret_value := s.value.some) { r.value = new Option<Expression>.some(this.substitute_value_params(ret_value, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let ret_value := s.value.some) { r.value = new Option<mut Expression>.some(this.substitute_value_params(ret_value, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.return_stmt(r);
         }
         if (stmt is Statement.expression) {
-            let s: ExpressionStatement = stmt.expression;
+            let s: mut ExpressionStatement = stmt.expression;
             let r: mut ExpressionStatement = new ExpressionStatement();
-            if (let expr_stmt := s.expression.some) { r.expression = new Option<Expression>.some(this.substitute_value_params(expr_stmt, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let expr_stmt := s.expression.some) { r.expression = new Option<mut Expression>.some(this.substitute_value_params(expr_stmt, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.expression(r);
         }
         if (stmt is Statement.block_expr) {
-            let s: BlockExpressionStatement = stmt.block_expr;
+            let s: mut BlockExpressionStatement = stmt.block_expr;
             let r: mut BlockExpressionStatement = new BlockExpressionStatement();
-            if (let blk_expr := s.expression.some) { r.expression = new Option<Expression>.some(this.substitute_value_params(blk_expr, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let blk_expr := s.expression.some) { r.expression = new Option<mut Expression>.some(this.substitute_value_params(blk_expr, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.block_expr(r);
         }
         if (stmt is Statement.assignment) {
-            let s: AssignmentStatement = stmt.assignment;
+            let s: mut AssignmentStatement = stmt.assignment;
             let r: mut AssignmentStatement = new AssignmentStatement();
-            if (let asg_target := s.target.some) { r.target = new Option<Expression>.some(this.substitute_value_params(asg_target, names, values, texts, kinds)); }
+            if (let asg_target := s.target.some) { r.target = new Option<mut Expression>.some(this.substitute_value_params(asg_target, names, values, texts, kinds)); }
             r.operator_value = s.operator_value;
-            if (let asg_value := s.value.some) { r.value = new Option<Expression>.some(this.substitute_value_params(asg_value, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let asg_value := s.value.some) { r.value = new Option<mut Expression>.some(this.substitute_value_params(asg_value, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.assignment(r);
         }
         if (stmt is Statement.let_decl) {
-            let s: LetDeclarationStatement = stmt.let_decl;
+            let s: mut LetDeclarationStatement = stmt.let_decl;
             let r: mut LetDeclarationStatement = new LetDeclarationStatement();
             r.is_mutable = s.is_mutable;
             r.variable_name = s.variable_name;
             r.variable_type = s.variable_type;
             r.type_spec = s.type_spec;
-            if (let let_init := s.initializer.some) { r.initializer = new Option<Expression>.some(this.substitute_value_params(let_init, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let let_init := s.initializer.some) { r.initializer = new Option<mut Expression>.some(this.substitute_value_params(let_init, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.let_decl(r);
         }
         if (stmt is Statement.if_stmt) {
-            let s: IfStatement = stmt.if_stmt;
+            let s: mut IfStatement = stmt.if_stmt;
             let r: mut IfStatement = new IfStatement();
-            if (let if_cond := s.condition.some) { r.condition = new Option<Expression>.some(this.substitute_value_params(if_cond, names, values, texts, kinds)); }
-            if (let if_then := s.then_statement.some) { r.then_statement = new Option<Statement>.some(this.substitute_value_params_in_statement(if_then, names, values, texts, kinds)); }
-            if (let if_else := s.else_statement.some) { r.else_statement = new Option<Statement>.some(this.substitute_value_params_in_statement(if_else, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let if_cond := s.condition.some) { r.condition = new Option<mut Expression>.some(this.substitute_value_params(if_cond, names, values, texts, kinds)); }
+            if (let if_then := s.then_statement.some) { r.then_statement = new Option<mut Statement>.some(this.substitute_value_params_in_statement(if_then, names, values, texts, kinds)); }
+            if (let if_else := s.else_statement.some) { r.else_statement = new Option<mut Statement>.some(this.substitute_value_params_in_statement(if_else, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.if_stmt(r);
         }
         if (stmt is Statement.while_stmt) {
-            let s: WhileStatement = stmt.while_stmt;
+            let s: mut WhileStatement = stmt.while_stmt;
             let r: mut WhileStatement = new WhileStatement();
-            if (let wh_cond := s.condition.some) { r.condition = new Option<Expression>.some(this.substitute_value_params(wh_cond, names, values, texts, kinds)); }
-            if (let wh_body := s.body.some) { r.body = new Option<Statement>.some(this.substitute_value_params_in_statement(wh_body, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let wh_cond := s.condition.some) { r.condition = new Option<mut Expression>.some(this.substitute_value_params(wh_cond, names, values, texts, kinds)); }
+            if (let wh_body := s.body.some) { r.body = new Option<mut Statement>.some(this.substitute_value_params_in_statement(wh_body, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.while_stmt(r);
         }
         if (stmt is Statement.for_stmt) {
-            let s: ForStatement = stmt.for_stmt;
+            let s: mut ForStatement = stmt.for_stmt;
             let r: mut ForStatement = new ForStatement();
             r.variable_name = s.variable_name;
             r.variable_type = s.variable_type;
             r.type_spec = s.type_spec;
             r.is_mutable = s.is_mutable;
-            if (let for_iter := s.iterable.some) { r.iterable = new Option<Expression>.some(this.substitute_value_params(for_iter, names, values, texts, kinds)); }
-            if (let for_body := s.body.some) { r.body = new Option<Statement>.some(this.substitute_value_params_in_statement(for_body, names, values, texts, kinds)); }
-            r.location = s.location;
+            if (let for_iter := s.iterable.some) { r.iterable = new Option<mut Expression>.some(this.substitute_value_params(for_iter, names, values, texts, kinds)); }
+            if (let for_body := s.body.some) { r.body = new Option<mut Statement>.some(this.substitute_value_params_in_statement(for_body, names, values, texts, kinds)); }
+            r.location = s.location.mutable_copy();
             return new Statement.for_stmt(r);
         }
         return stmt;
@@ -897,7 +899,7 @@ class ResolveTypesPass {
     // mutated — a fresh FunctionDefinition is returned. With no value params, the
     // original definition is returned unchanged (so non-value-template classes are
     // unaffected).
-    fun substitute_function_body_value_params(mut this, fdef: FunctionDefinition, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> Definition {
+    fun substitute_function_body_value_params(mut this, fdef: mut FunctionDefinition, names: _utils.List<string>, values: _utils.List<i64>, texts: _utils.List<string>, kinds: _utils.List<string>) -> mut Definition {
         if (cast<i64>(names.size()) == 0) { return new Definition.function_def(fdef); }
         if (fdef.body.is_none()) { return new Definition.function_def(fdef); }
         let r: mut FunctionDefinition = new FunctionDefinition(fdef.name);
@@ -905,7 +907,7 @@ class ResolveTypesPass {
             r.parameters.push(param);
         }
         r.return_type = fdef.return_type;
-        r.body = new Option<Expression>.some(this.substitute_value_params(fdef.body.some, names, values, texts, kinds));
+        r.body = new Option<mut Expression>.some(this.substitute_value_params(fdef.body.some, names, values, texts, kinds));
         r.is_extern = fdef.is_extern;
         r.is_pure = fdef.is_pure;
         r.is_not_pure = fdef.is_not_pure;
@@ -913,7 +915,7 @@ class ResolveTypesPass {
         r.is_not_async = fdef.is_not_async;
         r.is_new = fdef.is_new;
         r.template_decl = fdef.template_decl;
-        r.location = fdef.location;
+        r.location = fdef.location.mutable_copy();
         return new Definition.function_def(r);
     }
 
@@ -921,15 +923,15 @@ class ResolveTypesPass {
     // the #fun (it returns a type token as i64) and resolve the token to a
     // BoundType via MetaEngine. Returns none when type_spec is not a meta-call
     // type so the caller falls through to normal resolution.
-    fun try_resolve_meta_type_specifier(this, type_spec: TypeSpecifier, scope: BoundScope) -> Option<BoundType> {
+    fun try_resolve_meta_type_specifier(this, type_spec: mut TypeSpecifier, scope: mut BoundScope) -> mut Option<mut BoundType> {
         if (type_spec.meta_call.is_none()) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
-        let mc: MetaCallExpression = type_spec.meta_call.some;
+        let mc: mut MetaCallExpression = type_spec.meta_call.some;
         let bmf_opt: Option<BoundMetaFunctionDefinition> = this.model.some.bind_meta_calls_pass.find_meta_function(mc.func_name);
         if (bmf_opt.is_none()) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta type call '#" + mc.func_name + "' is not a #fun", mc.location);
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         let bmf: BoundMetaFunctionDefinition = bmf_opt.some;
         // meta_engine is a `mut` field seeded once in bind(); its JIT methods
@@ -938,7 +940,7 @@ class ResolveTypesPass {
         // bind_expression path, so this stays callable from immutable type resolution.
         let args_opt: Option<_utils.List<i64>> = this.eval_meta_type_call_args(mc, bmf, scope);
         if (args_opt.is_none()) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         let args: _utils.List<i64> = args_opt.some;
         // Phase 5: `#fun -> type` returns a real BoundType; the caller-stub stored
@@ -946,17 +948,17 @@ class ResolveTypesPass {
         // arity-0 trampoline). Read it back here. (The host can't recover a non-i64
         // reference from the trampoline return, hence the global return channel.)
         let _ignored: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args);
-        let bt: BoundType = penguin_meta_get_type_result();
+        let bt: mut BoundType = penguin_meta_get_type_result();
         if (bt.type_definition.is_none() && (bt.kind is TypeKind.PrimitiveKind) && (bt.primitive is PrimitiveType.VoidType)) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + mc.func_name + "' did not return a known type", mc.location);
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
-        return new Option<BoundType>.some(bt);
+        return new Option<mut BoundType>.some(bt);
     }
 
     // Immutable-`this` argument evaluation for a type-position meta call (see
     // try_resolve_meta_type_specifier). Handles type/ast/integer-literal args.
-    fun eval_meta_type_call_args(this, mc: MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: BoundScope) -> Option<_utils.List<i64>> {
+    fun eval_meta_type_call_args(this, mc: mut MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: mut BoundScope) -> Option<_utils.List<i64>> {
         let result: mut _utils.List<i64> = new _utils.List<i64>();
         let nparams: i64 = cast<i64>(bmf.parameters.size());
         let nargs: i64 = cast<i64>(mc.arguments.size());
@@ -967,7 +969,7 @@ class ResolveTypesPass {
                 return new Option<_utils.List<i64>>.none();
             }
             let kind: string = bmf.parameters.at(cast<u64>(pi)).some.kind;
-            let arg: Expression = mc.arguments.at(cast<u64>(pi)).some;
+            let arg: mut Expression = mc.arguments.at(cast<u64>(pi)).some;
             let v: Option<i64> = this.eval_meta_arg_i64(arg, kind, mc.location);
             if (v.is_none()) {
                 return new Option<_utils.List<i64>>.none();
@@ -978,11 +980,11 @@ class ResolveTypesPass {
         return new Option<_utils.List<i64>>.some(result);
     }
 
-    fun eval_meta_arg_i64(this, arg: Expression, kind: string, loc: SourceLocation) -> Option<i64> {
+    fun eval_meta_arg_i64(this, arg: mut Expression, kind: string, loc: SourceLocation) -> Option<i64> {
         if (kind == "type") {
             if (arg is Expression.identifier) {
                 let type_name: string = arg.identifier.name;
-                let bt_opt: Option<BoundType> = this.model.some.type_registry.resolve_type(type_name);
+                let bt_opt: Option<mut BoundType> = this.model.some.type_registry.resolve_type(type_name);
                 if (bt_opt.is_some()) {
                     let token: u64 = this.model.some.meta_engine.get_or_assign_type_token(type_name);
                     return new Option<i64>.some(cast<i64>(token));

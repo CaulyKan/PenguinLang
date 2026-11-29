@@ -45,10 +45,12 @@ namespace emperor {
 class BindA5Pass {
     // 共享编译状态（M-pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // ---- Stage entries (called from SemanticModel.bind) ----
@@ -97,7 +99,7 @@ class BindA5Pass {
     // stages pick the def up later); from the pass-8 window on, everything
     // including the body runs. This is the historical catch_up_def, with the
     // processors' per-constant guards making the ordered replay sufficient.
-    fun bind_def_complete(mut this, def: BoundDefinition, result: BoundCompilationUnit) {
+    fun bind_def_complete(mut this, def: mut BoundDefinition, result: BoundCompilationUnit) {
         _utils.trace_enter("Enter a5_bind_def_complete");
         let m: mut SemanticModel = this.model.some;
         let saved: i64 = m.current_pass_index;
@@ -123,7 +125,7 @@ class BindA5Pass {
     // (its >=8 guard is exactly what "signature replay ends at stamp 7"
     // leaves pending). During the pass-3 window (stage 3) nothing runs — the
     // global stages own the def. Historical catch_up_def_before_bodies.
-    fun bind_def_signature_before_bodies(mut this, def: BoundDefinition, result: BoundCompilationUnit) {
+    fun bind_def_signature_before_bodies(mut this, def: mut BoundDefinition, result: BoundCompilationUnit) {
         _utils.trace_enter("Enter a5_bind_def_signature_before_bodies");
         let m: mut SemanticModel = this.model.some;
         let saved: i64 = m.current_pass_index;
@@ -151,7 +153,7 @@ class BindA5Pass {
     // class (E_SIZE_CYCLE on recursive shapes like _ChanNode.next:
     // Option<_ChanNode>). Historical catch_up_signature_passes (which in
     // turn replaced catch_up_def_before_bodies_as_pass8).
-    fun bind_def_signature(mut this, def: BoundDefinition, result: BoundCompilationUnit) {
+    fun bind_def_signature(mut this, def: mut BoundDefinition, result: BoundCompilationUnit) {
         _utils.trace_enter("Enter a5_bind_def_signature");
         let m: mut SemanticModel = this.model.some;
         let def_scope: mut BoundScope = def_lookup_scope(def, result.global_scope);

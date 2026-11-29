@@ -1,6 +1,6 @@
 # MultiInputIterateSources
 ## Description
-Custom strategy via source iteration: the MultiInput itself is iterable — a module can walk its source views and try_poll each one (non-blocking probe) instead of waiting, e.g. to drain everything currently pending.
+Custom strategy via source iteration: the MultiInput itself is iterable — a module can walk its source views and try_poll each one (non-blocking probe) instead of waiting, e.g. to drain everything currently pending. The registered sources are stored as mutable element views (`mut ISource<T>`, F3-B / R4), so the mutable loop variable over them is legal without any cast.
 
 ## Apply To
 * BabyPenguin

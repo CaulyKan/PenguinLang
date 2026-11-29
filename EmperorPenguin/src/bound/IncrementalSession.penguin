@@ -109,9 +109,9 @@ fun session_text_has_meta(text: string) -> bool {
 // GlobalIndex.walk_def): field types, enum payloads and method signatures
 // all fold in here.
 
-fun session_type_sig(ts: Option<TypeSpecifier>) -> string {
+fun session_type_sig(ts: Option<mut TypeSpecifier>) -> string {
     if (ts.is_none()) { return "?"; }
-    let t: TypeSpecifier = ts.some;
+    let t: mut TypeSpecifier = ts.some;
     let s: mut string = t.name;
     let i: mut i64 = 0;
     while (i < cast<i64>(t.qualified_parts.size())) {
@@ -123,7 +123,7 @@ fun session_type_sig(ts: Option<TypeSpecifier>) -> string {
         let g: mut i64 = 0;
         while (g < cast<i64>(t.generic_args.size())) {
             if (g > 0) { s = s + ","; }
-            s = s + session_type_sig(new Option<TypeSpecifier>.some(t.generic_args.at(cast<u64>(g)).some));
+            s = s + session_type_sig(new Option<mut TypeSpecifier>.some(t.generic_args.at(cast<u64>(g)).some));
             g = g + 1;
         }
         s = s + ">";
@@ -143,9 +143,9 @@ fun session_param_sig(p: Parameter) -> string {
     return s;
 }
 
-fun session_template_sig(td: Option<TemplateDeclaration>) -> string {
+fun session_template_sig(td: Option<mut TemplateDeclaration>) -> string {
     if (td.is_none()) { return ""; }
-    let t: TemplateDeclaration = td.some;
+    let t: mut TemplateDeclaration = td.some;
     let s: mut string = "#tpl(";
     let i: mut i64 = 0;
     while (i < cast<i64>(t.parameters.size())) {
@@ -159,9 +159,9 @@ fun session_template_sig(td: Option<TemplateDeclaration>) -> string {
 }
 
 // Append one def's signature (recursing into members) — bodies excluded.
-fun session_def_sig(def: Definition, sb: mut StringBuilder) {
+fun session_def_sig(def: mut Definition, sb: mut StringBuilder) {
     if (def is Definition.function_def) {
-        let f: FunctionDefinition = def.function_def;
+        let f: mut FunctionDefinition = def.function_def;
         sb.append("fun ");
         if (f.is_extern) { sb.append("extern "); }
         if (f.is_pure) { sb.append("pure "); }
@@ -183,7 +183,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.class_def) {
-        let c: ClassDefinition = def.class_def;
+        let c: mut ClassDefinition = def.class_def;
         sb.append("class ");
         sb.append(session_template_sig(c.template_decl));
         sb.append(c.name);
@@ -197,7 +197,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.enum_def) {
-        let e: EnumDefinition = def.enum_def;
+        let e: mut EnumDefinition = def.enum_def;
         sb.append("enum ");
         sb.append(session_template_sig(e.template_decl));
         sb.append(e.name);
@@ -211,7 +211,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.interface_def) {
-        let d: InterfaceDefinition = def.interface_def;
+        let d: mut InterfaceDefinition = def.interface_def;
         sb.append("interface ");
         sb.append(session_template_sig(d.template_decl));
         sb.append(d.name);
@@ -225,7 +225,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.namespace_def) {
-        let ns: NamespaceDefinition = def.namespace_def;
+        let ns: mut NamespaceDefinition = def.namespace_def;
         sb.append("ns ");
         sb.append(ns.name);
         sb.append("{");
@@ -238,7 +238,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.impl_def) {
-        let im: InterfaceImplementation = def.impl_def;
+        let im: mut InterfaceImplementation = def.impl_def;
         sb.append("impl ");
         sb.append(session_type_sig(im.type_spec));
         sb.append("{");
@@ -251,7 +251,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.impl_for_def) {
-        let iff: InterfaceForImplementation = def.impl_for_def;
+        let iff: mut InterfaceForImplementation = def.impl_for_def;
         sb.append("implfor ");
         sb.append(session_type_sig(iff.type_spec));
         sb.append(" for ");
@@ -280,7 +280,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.port_def) {
-        let p: PortDefinition = def.port_def;
+        let p: mut PortDefinition = def.port_def;
         sb.append("port ");
         sb.append(p.name);
         sb.append(":");
@@ -289,7 +289,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.type_ref_def) {
-        let t: TypeReferenceDefinition = def.type_ref_def;
+        let t: mut TypeReferenceDefinition = def.type_ref_def;
         sb.append("type ");
         sb.append(t.name);
         sb.append("=");
@@ -307,7 +307,7 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
         return;
     }
     if (def is Definition.global_var) {
-        let g: GlobalVariableDefinition = def.global_var;
+        let g: mut GlobalVariableDefinition = def.global_var;
         sb.append("gvar ");
         if (g.is_mutable) { sb.append("mut "); }
         sb.append(g.name);
@@ -338,25 +338,25 @@ fun session_def_sig(def: Definition, sb: mut StringBuilder) {
 // statement vocabulary; conservative (an edit inside a non-connect
 // statement's nested expression changes nothing here only when the
 // statement KIND matches — connect-shape edits are always caught).
-fun construct_sig_text(def: Definition) -> string {
+fun construct_sig_text(def: mut Definition) -> string {
     let sb: mut StringBuilder = new StringBuilder();
-    let cd: ConstructDefinition = def.construct_def;
+    let cd: mut ConstructDefinition = def.construct_def;
     if (cd.body.is_some()) {
-        let body: Expression = cd.body.some;
+        let body: mut Expression = cd.body.some;
         if (body is Expression.code_block) {
-            let blk: CodeBlockExpression = body.code_block;
+            let blk: mut CodeBlockExpression = body.code_block;
             let i: mut i64 = 0;
             while (i < cast<i64>(blk.statements.size())) {
-                let s: Statement = blk.statements.at(cast<u64>(i)).some;
+                let s: mut Statement = blk.statements.at(cast<u64>(i)).some;
                 if (s is Statement.let_decl) {
-                    let ld: LetDeclarationStatement = s.let_decl;
+                    let ld: mut LetDeclarationStatement = s.let_decl;
                     sb.append("let ");
                     sb.append(ld.variable_name);
                     sb.append(":");
                     sb.append(session_type_sig(ld.type_spec));
                     sb.append(";");
                 } else if (s is Statement.connect_stmt) {
-                    let cn: ConnectStatement = s.connect_stmt;
+                    let cn: mut ConnectStatement = s.connect_stmt;
                     sb.append("connect(");
                     sb.append(expr_sig_text(cn.source));
                     sb.append(",");
@@ -374,14 +374,14 @@ fun construct_sig_text(def: Definition) -> string {
 
 // Symbolic sub-shape of a connect endpoint expression (identifier chains
 // and member paths; anything else renders opaquely).
-fun expr_sig_text(e: Option<Expression>) -> string {
+fun expr_sig_text(e: Option<mut Expression>) -> string {
     if (e.is_none()) { return "?"; }
-    let x: Expression = e.some;
+    let x: mut Expression = e.some;
     if (x is Expression.identifier) {
         return x.identifier.name;
     }
     if (x is Expression.member_access) {
-        let ma: MemberAccessExpression = x.member_access;
+        let ma: mut MemberAccessExpression = x.member_access;
         return expr_sig_text(ma.base_expr) + "." + ma.member_name;
     }
     return "<expr>";
@@ -389,7 +389,7 @@ fun expr_sig_text(e: Option<Expression>) -> string {
 
 // The AST-signature fingerprint of one file's defs (post-prepass shapes —
 // what the parse cache holds). Fold order = def order (deterministic).
-fun session_ast_fingerprint(defs: _utils.List<Definition>) -> i64 {
+fun session_ast_fingerprint(defs: _utils.List<mut Definition>) -> i64 {
     let sb: mut StringBuilder = new StringBuilder();
     let i: mut i64 = 0;
     while (i < cast<i64>(defs.size())) {
@@ -440,7 +440,7 @@ export class FileSnapshot {
 
 // The full name of a bound def (the GlobalIndex key space). Empty for
 // container shapes that carry none.
-fun bound_def_full_name(def: BoundDefinition) -> string {
+fun bound_def_full_name(def: mut BoundDefinition) -> string {
     if (def is BoundDefinition.function_def) { return def.function_def.full_name; }
     if (def is BoundDefinition.class_def) { return def.class_def.full_name; }
     if (def is BoundDefinition.enum_def) { return def.enum_def.full_name; }
@@ -460,17 +460,17 @@ fun bound_def_full_name(def: BoundDefinition) -> string {
 // defs replay their template body through replay_find_ast_def(ast_source),
 // which returns the carried reference VERBATIM — a stale reference would
 // silently replay the OLD body into future specializations.
-fun session_swap_ast(def: BoundDefinition, new_ast: Definition, stamp: i64) {
+fun session_swap_ast(def: mut BoundDefinition, new_ast: mut Definition, stamp: i64) {
     BoundDefinition.set_pass_index(def, stamp);
     if (def is BoundDefinition.function_def) {
-        def.function_def.ast_source = new Option<Definition>.some(new_ast);
+        def.function_def.ast_source = new Option<mut Definition>.some(new_ast);
         return;
     }
     if (def is BoundDefinition.class_def) {
         let cls: mut BoundClassDefinition = def.class_def;
-        cls.ast_source = new Option<Definition>.some(new_ast);
+        cls.ast_source = new Option<mut Definition>.some(new_ast);
         if (new_ast is Definition.class_def) {
-            let ac: ClassDefinition = new_ast.class_def;
+            let ac: mut ClassDefinition = new_ast.class_def;
             // positional member pairing is safe: the fingerprint gate
             // guarantees an identical member list in the same order
             let mi: mut i64 = 0;
@@ -483,9 +483,9 @@ fun session_swap_ast(def: BoundDefinition, new_ast: Definition, stamp: i64) {
     }
     if (def is BoundDefinition.enum_def) {
         let en: mut BoundEnumDefinition = def.enum_def;
-        en.ast_source = new Option<Definition>.some(new_ast);
+        en.ast_source = new Option<mut Definition>.some(new_ast);
         if (new_ast is Definition.enum_def) {
-            let ae: EnumDefinition = new_ast.enum_def;
+            let ae: mut EnumDefinition = new_ast.enum_def;
             let mi: mut i64 = 0;
             while (mi < cast<i64>(en.methods.size()) && mi < cast<i64>(ae.members.size())) {
                 session_swap_member(en.methods.at(cast<u64>(mi)).some, ae.members.at(cast<u64>(mi)).some, stamp);
@@ -496,7 +496,7 @@ fun session_swap_ast(def: BoundDefinition, new_ast: Definition, stamp: i64) {
     }
     if (def is BoundDefinition.interface_def) {
         let iface: mut BoundInterfaceDefinition = def.interface_def;
-        iface.ast_source = new Option<Definition>.some(new_ast);
+        iface.ast_source = new Option<mut Definition>.some(new_ast);
         return;
     }
     if (def is BoundDefinition.namespace_def) {
@@ -504,10 +504,10 @@ fun session_swap_ast(def: BoundDefinition, new_ast: Definition, stamp: i64) {
         // BoundNamespaceDefinition has no ast_source field; children are
         // matched BY NAME against the new AST children (the pass-8 protocol).
         if (new_ast is Definition.namespace_def) {
-            let an: NamespaceDefinition = new_ast.namespace_def;
+            let an: mut NamespaceDefinition = new_ast.namespace_def;
             let ci: mut i64 = 0;
             while (ci < cast<i64>(ns.children.size())) {
-                let child: BoundDefinition = ns.children.at(cast<u64>(ci)).some;
+                let child: mut BoundDefinition = ns.children.at(cast<u64>(ci)).some;
                 let cname: string = BoundDefinition.get_name(child);
                 let ai: mut i64 = 0;
                 while (ai < cast<i64>(an.children.size())) {
@@ -529,19 +529,19 @@ fun session_swap_ast(def: BoundDefinition, new_ast: Definition, stamp: i64) {
         return;
     }
     if (def is BoundDefinition.global_var_def) {
-        let gv: mut BoundGlobalVariableDefinition = cast<mut BoundGlobalVariableDefinition>(def.global_var_def);
-        gv.ast_source = new Option<Definition>.some(new_ast);
+        let gv: mut BoundGlobalVariableDefinition = def.global_var_def;
+        gv.ast_source = new Option<mut Definition>.some(new_ast);
         return;
     }
 }
 
 // Member-shape dispatch for session_swap_ast (methods inside classes/enums).
-fun session_swap_member(def: BoundDefinition, new_ast: Definition, stamp: i64) {
+fun session_swap_member(def: mut BoundDefinition, new_ast: mut Definition, stamp: i64) {
     session_swap_ast(def, new_ast, stamp);
 }
 
 // The bare name of an AST def (name matching for namespace children).
-fun ast_def_name(def: Definition) -> string {
+fun ast_def_name(def: mut Definition) -> string {
     if (def is Definition.function_def) { return def.function_def.name; }
     if (def is Definition.class_def) { return def.class_def.name; }
     if (def is Definition.enum_def) { return def.enum_def.name; }
@@ -570,16 +570,16 @@ fun session_text_has_rtl(text: string) -> bool {
 // Does the def list contain RTL surface (ports / constructs)? Post-parse
 // shape probe (the fast lane parses the changed file's NEW text before the
 // desugar would eliminate the shapes).
-fun session_defs_have_rtl(defs: _utils.List<Definition>) -> bool {
+fun session_defs_have_rtl(defs: _utils.List<mut Definition>) -> bool {
     let i: mut i64 = 0;
     while (i < cast<i64>(defs.size())) {
-        let def: Definition = defs.at(cast<u64>(i)).some;
+        let def: mut Definition = defs.at(cast<u64>(i)).some;
         if (def is Definition.construct_def) { return true; }
         if (def is Definition.port_def) { return true; }
         if (def is Definition.namespace_def) {
             let ci: mut i64 = 0;
             while (ci < cast<i64>(def.namespace_def.children.size())) {
-                let child: Definition = def.namespace_def.children.at(cast<u64>(ci)).some;
+                let child: mut Definition = def.namespace_def.children.at(cast<u64>(ci)).some;
                 if (child is Definition.construct_def) { return true; }
                 if (child is Definition.port_def) { return true; }
                 ci = ci + 1;
@@ -604,7 +604,12 @@ fun session_defs_have_rtl(defs: _utils.List<Definition>) -> bool {
 // fresh pair — epoch counting the boundaries). The FAST lane (4.2) is the
 // one exception: it RETAINS the model/result across a boundary and updates
 // them surgically (see the file header).
-export class IncrementalSession {
+export // M4 mutability note: the incremental session is a cache/snapshot machine —
+// every mut field (snapshot lists, replay buffers, libmeta bookkeeping,
+// cursor scalars) is written through member-call chains and immutable-view
+// helpers (session_swap_ast and friends write through enum payloads); all
+// deliberate interior mutability, keep mut.
+class IncrementalSession {
     // configuration mirror (what compile_sources needs)
     verbose: mut i64 = 0;
     enable_coroutine: bool = false;
@@ -625,13 +630,13 @@ export class IncrementalSession {
     input_is_decl_slot: mut _utils.List<bool> = new _utils.List<bool>();
     // per-input post-parse AST defs of the CURRENT state (null entry = not
     // parsed yet in this session — every entry is filled after a compile)
-    input_ast_cache: mut _utils.List<_utils.List<Definition>> = new _utils.List<_utils.List<Definition>>();
+    input_ast_cache: mut _utils.List<_utils.List<mut Definition>> = new _utils.List<_utils.List<mut Definition>>();
 
     // session state
     epoch: mut i64 = 0;
     defines_fp: mut i64 = 0;
     snapshots: mut _utils.List<FileSnapshot> = new _utils.List<FileSnapshot>();
-    last_result: mut Option<BoundCompilationUnit> = new Option<BoundCompilationUnit>.none();
+    last_result: mut Option<mut BoundCompilationUnit> = new Option<mut BoundCompilationUnit>.none();
     last_errors: mut _utils.List<SemanticError> = new _utils.List<SemanticError>();
     last_index_summary: mut string = "";
     has_compiled: mut bool = false;
@@ -750,7 +755,7 @@ export class IncrementalSession {
                 if (old_hash != new_hash) {
                     // text changed: the AST cache slot is stale until the
                     // next compile refills it
-                    this.input_ast_cache.set(cast<u64>(i), new _utils.List<Definition>());
+                    this.input_ast_cache.set(cast<u64>(i), new _utils.List<mut Definition>());
                 }
                 return old_hash != new_hash;
             }
@@ -824,7 +829,7 @@ export class IncrementalSession {
             // handful of meta files pay a parse.
             if (use_parse_cache && !session_text_has_meta(src)
                 && cast<i64>(this.input_ast_cache.at(cast<u64>(i)).some.size()) > 0) {
-                si.preparsed_defs = new Option<_utils.List<Definition>>.some(this.input_ast_cache.at(cast<u64>(i)).some);
+                si.preparsed_defs = new Option<_utils.List<mut Definition>>.some(this.input_ast_cache.at(cast<u64>(i)).some);
                 this.stat_parse_cache_hits = this.stat_parse_cache_hits + 1;
             } else {
                 this.stat_parse_cache_misses = this.stat_parse_cache_misses + 1;
@@ -857,7 +862,7 @@ export class IncrementalSession {
         }
         let t_pipeline: mut i64 = 0;
         if (this.timing_enabled) { t_inputs = __builtin.now_ms() - t_total; }
-        let result: BoundCompilationUnit = compiler.compile_sources(inputs);
+        let result: mut BoundCompilationUnit = compiler.compile_sources(inputs);
         let t_snap0: mut i64 = 0;
         if (this.timing_enabled) {
             t_pipeline = __builtin.now_ms() - t_total - t_inputs;
@@ -866,7 +871,7 @@ export class IncrementalSession {
         this.last_compiler = new Option<EmperorPenguinCompiler>.some(compiler);
         // harvest the parse cache (per-input post-parse defs — includes
         // the just-parsed texts of the misses)
-        this.input_ast_cache = new _utils.List<_utils.List<Definition>>();
+        this.input_ast_cache = new _utils.List<_utils.List<mut Definition>>();
         let pc: mut i64 = 0;
         while (pc < cast<i64>(compiler.parse_cache_defs.size())) {
             this.input_ast_cache.push(compiler.parse_cache_defs.at(cast<u64>(pc)).some);
@@ -876,7 +881,7 @@ export class IncrementalSession {
         // segments + the result's errors
         this.build_snapshots(compiler, result);
         this.build_pending_ledgers(compiler.last_model.some);
-        this.last_result = new Option<BoundCompilationUnit>.some(result);
+        this.last_result = new Option<mut BoundCompilationUnit>.some(result);
         this.last_errors = result.errors;
         this.last_index_summary = compiler.index_summary;
         this.epoch = this.epoch + 1;
@@ -944,7 +949,7 @@ export class IncrementalSession {
         this.input_sources = new _utils.List<string>();
         this.input_is_lib = new _utils.List<bool>();
         this.input_is_decl_slot = new _utils.List<bool>();
-        this.input_ast_cache = new _utils.List<_utils.List<Definition>>();
+        this.input_ast_cache = new _utils.List<_utils.List<mut Definition>>();
         let i: mut i64 = 0;
         while (i < cast<i64>(inputs.size())) {
             let si: SourceInput = inputs.at(cast<u64>(i)).some;
@@ -952,7 +957,7 @@ export class IncrementalSession {
             this.input_sources.push(si.source);
             this.input_is_lib.push(si.is_lib);
             this.input_is_decl_slot.push(si.is_lib_decl_slot);
-            this.input_ast_cache.push(new _utils.List<Definition>());
+            this.input_ast_cache.push(new _utils.List<mut Definition>());
             i = i + 1;
         }
         return this.compile(false);
@@ -1005,7 +1010,7 @@ export class IncrementalSession {
         // adjudicated, conservative otherwise — and parked on the session)
         let t_adj0: mut i64 = 0;
         if (this.timing_enabled) { t_adj0 = __builtin.now_ms(); }
-        let fast_defs: mut _utils.List<_utils.List<Definition>> = new _utils.List<_utils.List<Definition>>();
+        let fast_defs: mut _utils.List<_utils.List<mut Definition>> = new _utils.List<_utils.List<mut Definition>>();
         let fast_ok: bool = (!this.snapshot_has_rtl && !this.snapshot_has_suspension && !this.enable_mt_scheduler)
             && this.try_adjudicate_fast(changed, fast_defs);
         if (fast_ok) {
@@ -1026,7 +1031,7 @@ export class IncrementalSession {
     // fast lane's parse products are handed back through fast_defs; on
     // failure the parsed defs are stored into the parse-cache slots so the
     // slow lane does not parse them again).
-    fun try_adjudicate_fast(mut this, changed: _utils.List<i64>, fast_defs: mut _utils.List<_utils.List<Definition>>) -> bool {
+    fun try_adjudicate_fast(mut this, changed: _utils.List<i64>, fast_defs: mut _utils.List<_utils.List<mut Definition>>) -> bool {
         let ci: mut i64 = 0;
         while (ci < cast<i64>(changed.size())) {
             let idx: i64 = changed.at(cast<u64>(ci)).some;
@@ -1047,7 +1052,7 @@ export class IncrementalSession {
                 // re-reports them through the standard path
                 return false;
             }
-            let defs: _utils.List<Definition> = unit.definitions;
+            let defs: _utils.List<mut Definition> = unit.definitions;
             // RTL surface in the new text — refuse the SESSION (the probe
             // is also recorded for future rounds via snapshot rebuild; a
             // construct edit means the fingerprint changed anyway, this is
@@ -1096,7 +1101,7 @@ export class IncrementalSession {
     //      entries, ordered by (pass_idx, file order, intra-file order))
     //      and the users pending ledger (clean files replayed from their
     //      snapshots in file order); rebuild the GlobalIndex; snapshot.
-    fun recompute_fast(mut this, changed: _utils.List<i64>, fast_defs: _utils.List<_utils.List<Definition>>) -> BoundCompilationUnit {
+    fun recompute_fast(mut this, changed: _utils.List<i64>, fast_defs: _utils.List<_utils.List<mut Definition>>) -> BoundCompilationUnit {
         _utils.trace_enter("Enter session recompute_fast");
         // P0 stage-timing anchors: swap(steps 1+2) → fixpoint(pass 3) →
         // replay(passes 4-9) → reconcile(step 4) → err/users/rebuild/
@@ -1142,7 +1147,7 @@ export class IncrementalSession {
         while (ci < cast<i64>(changed.size())) {
             let idx: i64 = changed.at(cast<u64>(ci)).some;
             let fname: string = this.input_files.at(cast<u64>(idx)).some;
-            let new_defs: _utils.List<Definition> = fast_defs.at(cast<u64>(ci)).some;
+            let new_defs: _utils.List<mut Definition> = fast_defs.at(cast<u64>(ci)).some;
             // find the AST run [ast_s, ast_e)
             let ast_s: mut i64 = -1;
             let ast_e: mut i64 = -1;
@@ -1193,7 +1198,7 @@ export class IncrementalSession {
             }
             let bj: mut i64 = 0;
             while (bj < cast<i64>(new_defs.size())) {
-                let bdef: BoundDefinition = result.definitions.at(cast<u64>(bnd_s + bj)).some;
+                let bdef: mut BoundDefinition = result.definitions.at(cast<u64>(bnd_s + bj)).some;
                 session_swap_ast(bdef, new_defs.at(cast<u64>(bj)).some, 7);
                 dirty_positions.push(bnd_s + bj);
                 bj = bj + 1;
@@ -1229,11 +1234,11 @@ export class IncrementalSession {
             let stag: string = synth_name_file_tag(fname);
             let di: mut i64 = cast<i64>(result.definitions.size()) - 1;
             while (di >= appended_from) {
-                let def: BoundDefinition = result.definitions.at(cast<u64>(di)).some;
+                let def: mut BoundDefinition = result.definitions.at(cast<u64>(di)).some;
                 let dname: string = bound_def_full_name(def);
                 if (session_is_synth_name(dname) && string_find(dname, stag) >= 0) {
                     result.definitions.remove(cast<u64>(di));
-                    cast<mut BoundScope>(result.global_scope).remove_symbol_in_tree(dname);
+                    result.global_scope.remove_symbol_in_tree(dname);
                     // O1: the recreated successor must re-enter the
                     // incremental fixpoint's scan set (it lands in the
                     // append zone uncovered).
@@ -1419,7 +1424,7 @@ export class IncrementalSession {
             this.build_snapshots(compiler, result);
             this.build_pending_ledgers(model);
         }
-        this.last_result = new Option<BoundCompilationUnit>.some(result);
+        this.last_result = new Option<mut BoundCompilationUnit>.some(result);
         this.last_errors = result.errors;
         if (this.dump_index) {
             let summary: string = model.global_index.render_summary();
@@ -1478,7 +1483,7 @@ export class IncrementalSession {
     // the replay calls the pass objects directly, so the unit pointer is
     // installed here for the same reason (bind_body_for_def consumers).
     fun current_unit_fixup(mut this, model: mut SemanticModel, result: mut BoundCompilationUnit) {
-        model.current_unit = new Option<BoundCompilationUnit>.some(result);
+        model.current_unit = new Option<mut BoundCompilationUnit>.some(result);
     }
 
     // Is this full name one of the bind-time synthesized shapes? (Only the
@@ -1530,7 +1535,7 @@ export class IncrementalSession {
         let di: mut i64 = cast<i64>(result.definitions.size()) - 1;
         let evicted: mut i64 = 0;
         while (di >= 0) {
-            let def: BoundDefinition = result.definitions.at(cast<u64>(di)).some;
+            let def: mut BoundDefinition = result.definitions.at(cast<u64>(di)).some;
             let dname: string = bound_def_full_name(def);
             // the def's BARE name is the mangle fold (what the walker's
             // generic-call mangle produces); the full name adds the scope
@@ -1539,7 +1544,7 @@ export class IncrementalSession {
             if (string_length(dname) > 0 && session_list_contains(ledger_keys, dname)) {
                 if (!session_list_contains(live, dname) && !session_list_contains(live, bare)) {
                     result.definitions.remove(cast<u64>(di));
-                    cast<mut BoundScope>(result.global_scope).remove_symbol_in_tree(dname);
+                    result.global_scope.remove_symbol_in_tree(dname);
                     // blank the ledger entry (StrMap has no remove; a blank
                     // record never matches a def again since the def is
                     // gone, and a re-request re-creates through the scope
@@ -2175,7 +2180,7 @@ export class IncrementalSession {
     // the changed files' fresh top-level defs (nullable per entry — a
     // caller that only has texts passes none and the export diff degrades
     // to "the whole file's export set changed", the conservative bound).
-    fun invalidate_report(mut this, changed: _utils.List<i64>, parsed_defs: _utils.List<_utils.List<Definition>>) -> mut _utils.List<string> {
+    fun invalidate_report(mut this, changed: _utils.List<i64>, parsed_defs: _utils.List<_utils.List<mut Definition>>) -> mut _utils.List<string> {
         let out: mut _utils.List<string> = new _utils.List<string>();
         if (!this.has_compiled) { return out; }
         // ④ the defines fingerprint (global invalidation)
@@ -2339,7 +2344,7 @@ export class IncrementalSession {
 // TEMPLATE's name for a generic use) and, when generic args are present,
 // the mangle fold of (template full name, args) — the specialized def's
 // full name. Recurses into the generic args (nested instantiations).
-fun session_note_type(bt: BoundType, live: mut _utils.List<string>) {
+fun session_note_type(bt: mut BoundType, live: mut _utils.List<string>) {
     if (bt.type_definition.is_some()) {
         let td_full: string = bound_def_full_name(bt.type_definition.some);
         if (string_length(td_full) > 0) {
@@ -2361,7 +2366,7 @@ fun session_note_type(bt: BoundType, live: mut _utils.List<string>) {
 // Record one resolved symbol's reference (function/type/variable/enum
 // member; variables matter through their TYPES — a List<i64> local keeps
 // the List<i64> specialization alive).
-fun session_note_symbol(sym: Option<BoundSymbol>, live: mut _utils.List<string>) {
+fun session_note_symbol(sym: Option<mut BoundSymbol>, live: mut _utils.List<string>) {
     if (sym.is_none()) { return; }
     if (sym.some is BoundSymbol.function_sym) {
         live.push(sym.some.function_sym.full_name);
@@ -2380,9 +2385,9 @@ fun session_note_symbol(sym: Option<BoundSymbol>, live: mut _utils.List<string>)
     }
 }
 
-fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>) {
+fun session_walk_expr(e: Option<mut BoundExpression>, live: mut _utils.List<string>) {
     if (e.is_none()) { return; }
-    let x: BoundExpression = e.some;
+    let x: mut BoundExpression = e.some;
     if (x is BoundExpression.literal) {
         session_note_type(x.literal.bound_type, live);
         return;
@@ -2395,7 +2400,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
     if (x is BoundExpression.binary) {
         let oi: mut i64 = 0;
         while (oi < cast<i64>(x.binary.operands.size())) {
-            session_walk_expr(new Option<BoundExpression>.some(x.binary.operands.at(cast<u64>(oi)).some), live);
+            session_walk_expr(new Option<mut BoundExpression>.some(x.binary.operands.at(cast<u64>(oi)).some), live);
             oi = oi + 1;
         }
         session_note_type(x.binary.bound_type, live);
@@ -2424,7 +2429,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
             if (x.function_call.callee_symbol.some is BoundSymbol.function_sym) {
                 let tmpl_full: string = x.function_call.callee_symbol.some.function_sym.full_name;
                 if (cast<i64>(x.function_call.generic_args.size()) > 0) {
-                    let targs: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                    let targs: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                     let gi2: mut i64 = 0;
                     while (gi2 < cast<i64>(x.function_call.generic_args.size())) {
                         targs.push(make_type_arg(x.function_call.generic_args.at(cast<u64>(gi2)).some));
@@ -2436,7 +2441,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
         }
         let ai: mut i64 = 0;
         while (ai < cast<i64>(x.function_call.arguments.size())) {
-            session_walk_expr(new Option<BoundExpression>.some(x.function_call.arguments.at(cast<u64>(ai)).some), live);
+            session_walk_expr(new Option<mut BoundExpression>.some(x.function_call.arguments.at(cast<u64>(ai)).some), live);
             ai = ai + 1;
         }
         let gi: mut i64 = 0;
@@ -2486,7 +2491,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
         session_note_type(x.new_expr.bound_type, live);
         let ni: mut i64 = 0;
         while (ni < cast<i64>(x.new_expr.arguments.size())) {
-            session_walk_expr(new Option<BoundExpression>.some(x.new_expr.arguments.at(cast<u64>(ni)).some), live);
+            session_walk_expr(new Option<mut BoundExpression>.some(x.new_expr.arguments.at(cast<u64>(ni)).some), live);
             ni = ni + 1;
         }
         return;
@@ -2510,7 +2515,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
         session_note_type(x.meta_call.bound_type, live);
         let mi: mut i64 = 0;
         while (mi < cast<i64>(x.meta_call.arguments.size())) {
-            session_walk_expr(new Option<BoundExpression>.some(x.meta_call.arguments.at(cast<u64>(mi)).some), live);
+            session_walk_expr(new Option<mut BoundExpression>.some(x.meta_call.arguments.at(cast<u64>(mi)).some), live);
             mi = mi + 1;
         }
         return;
@@ -2526,7 +2531,7 @@ fun session_walk_expr(e: Option<BoundExpression>, live: mut _utils.List<string>)
     }
 }
 
-fun session_walk_stmt(st: BoundStatement, live: mut _utils.List<string>) {
+fun session_walk_stmt(st: mut BoundStatement, live: mut _utils.List<string>) {
     if (st is BoundStatement.expression) {
         session_walk_expr(st.expression.expression, live);
         return;
@@ -2564,7 +2569,7 @@ fun session_walk_stmt(st: BoundStatement, live: mut _utils.List<string>) {
         return;
     }
     if (st is BoundStatement.let_decl) {
-        session_note_symbol(new Option<BoundSymbol>.some(new BoundSymbol.variable(st.let_decl.variable_symbol.some)), live);
+        session_note_symbol(new Option<mut BoundSymbol>.some(new BoundSymbol.variable(st.let_decl.variable_symbol.some)), live);
         session_walk_expr(st.let_decl.initializer, live);
         session_note_type(st.let_decl.bound_type, live);
         return;
@@ -2594,13 +2599,13 @@ fun session_walk_stmt(st: BoundStatement, live: mut _utils.List<string>) {
     // pairing); nothing bound to walk.
 }
 
-fun session_walk_stmt_opt(st: Option<BoundStatement>, live: mut _utils.List<string>) {
+fun session_walk_stmt_opt(st: Option<mut BoundStatement>, live: mut _utils.List<string>) {
     if (st.is_some()) {
         session_walk_stmt(st.some, live);
     }
 }
 
-fun session_walk_def(def: BoundDefinition, live: mut _utils.List<string>) {
+fun session_walk_def(def: mut BoundDefinition, live: mut _utils.List<string>) {
     if (def is BoundDefinition.function_def) {
         session_note_type(def.function_def.return_type, live);
         let pi: mut i64 = 0;
@@ -2703,16 +2708,16 @@ fun session_walk_def(def: BoundDefinition, live: mut _utils.List<string>) {
 
 // Walk a scope's variable symbols (initial routines keep their locals'
 // types — e.g. a List<i64> local — alive through here).
-fun session_walk_bound_scope(scope: Option<BoundScope>, live: mut _utils.List<string>) {
+fun session_walk_bound_scope(scope: Option<mut BoundScope>, live: mut _utils.List<string>) {
     if (scope.is_none()) { return; }
     let si: mut i64 = 0;
     while (si < cast<i64>(scope.some.symbols.size())) {
-        session_note_symbol(new Option<BoundSymbol>.some(scope.some.symbols.at(cast<u64>(si)).some), live);
+        session_note_symbol(new Option<mut BoundSymbol>.some(scope.some.symbols.at(cast<u64>(si)).some), live);
         si = si + 1;
     }
     let ci: mut i64 = 0;
     while (ci < cast<i64>(scope.some.children.size())) {
-        session_walk_bound_scope(new Option<BoundScope>.some(scope.some.children.at(cast<u64>(ci)).some), live);
+        session_walk_bound_scope(new Option<mut BoundScope>.some(scope.some.children.at(cast<u64>(ci)).some), live);
         ci = ci + 1;
     }
 }
@@ -2747,16 +2752,16 @@ fun session_users_value_has(val: string, file: string) -> bool {
 
 // Does the def list carry an impl edge (impl block / impl-for at any
 // nesting the parser produces)?
-fun session_defs_have_impl(defs: _utils.List<Definition>) -> bool {
+fun session_defs_have_impl(defs: _utils.List<mut Definition>) -> bool {
     let i: mut i64 = 0;
     while (i < cast<i64>(defs.size())) {
-        let def: Definition = defs.at(cast<u64>(i)).some;
+        let def: mut Definition = defs.at(cast<u64>(i)).some;
         if (def is Definition.impl_def) { return true; }
         if (def is Definition.impl_for_def) { return true; }
         if (def is Definition.namespace_def) {
             let ci: mut i64 = 0;
             while (ci < cast<i64>(def.namespace_def.children.size())) {
-                let child: Definition = def.namespace_def.children.at(cast<u64>(ci)).some;
+                let child: mut Definition = def.namespace_def.children.at(cast<u64>(ci)).some;
                 if (child is Definition.impl_def) { return true; }
                 if (child is Definition.impl_for_def) { return true; }
                 // recurse into namespace-child classes (their member impls)

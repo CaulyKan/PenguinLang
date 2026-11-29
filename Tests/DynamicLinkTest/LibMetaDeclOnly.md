@@ -45,12 +45,12 @@ namespace shop {
         has_b: bool;
 
         fun new(mut this, a: Item) {
-            this.a = a;
+            this.a = cast<mut Item>(a);
             this.has_b = false;
         }
 
         fun add(mut this, item: Item) {
-            this.b = item;
+            this.b = cast<mut Item>(item);
             this.has_b = true;
         }
 

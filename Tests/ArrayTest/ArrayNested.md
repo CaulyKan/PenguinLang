@@ -16,8 +16,11 @@ initial {
     println("gridsize=" + cast<string>(grid.size()) + "," + cast<string>(grid.at(0).some.size()));
     println("grid00=" + cast<string>(grid.at(0).some.at(0).some));
 
-    // rows share the same inner array reference (fill copies the reference)
-    grid.at(0).some.set(1, 42);
+    // rows share the same inner array reference (fill copies the reference):
+    // writing through `inner`'s mut binding is visible through grid's slots
+    // (a derived read `grid.at(0).some` is immutable now — bare `array<T>`
+    // defaults immutable; writes go through a mut binding)
+    inner.set(1, 42);
     println("shared=" + cast<string>(grid.at(1).some.at(1).some));
 
     // rows are the same object: replacing a row only affects that slot

@@ -40,57 +40,68 @@
 namespace emperor {
 
 class EmitPlan {
-    // Back-reference to the owning emitter (the src/bound pass-class
-    // `model: mut Option<SemanticModel>` pattern).
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: back-reference to the owning emitter (the src/bound
+    // pass-class `model: mut Option<SemanticModel>` pattern) — read as
+    // `let em: mut LLVMEmitter = this.emitter.some` and handed to mut
+    // helpers; an Auto view read out of it could not bind to that mut
+    // local (the canonical mutable-back-link pattern).
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
     // True once precollect() finished — gates the plan-completeness
     // sentinel (any lazily created layout/registered frozen flag after
     // this point means the sweep missed a site).
-    built: mut bool = false;
+    // Every plan boolean follows the receiver (Auto): all writes are plain
+    // assignments — `this.<flag> = true` here, or `em.plan.<flag> = true`
+    // three-level chain assignments through a mutable emitter view (BP's
+    // assignment path follows the chain level by level; verified by the M4
+    // probe). Readers only read.
+    built: bool = false;
 
     // ---- Frozen booleans (decided in precollect, consumed by the
     //      runtime-declaration assembly stage) ----
-    needs_setjmp: mut bool = false;
-    needs_string_adopt: mut bool = false;
-    needs_gc_promote: mut bool = false;
-    needs_array_ops: mut bool = false;
-    needs_array_create: mut bool = false;
-    needs_vtable_lookup: mut bool = false;
-    needs_isinstance: mut bool = false;
-    needs_check_class: mut bool = false;
-    needs_sched_run: mut bool = false;
-    needs_string_concat: mut bool = false;
-    needs_string_equal: mut bool = false;
-    needs_string_compare: mut bool = false;
-    needs_memset: mut bool = false;
-    needs_funval_alloc: mut bool = false;
-    has_boxing: mut bool = false;
-    has_main: mut bool = false;
+    needs_setjmp: bool = false;
+    needs_string_adopt: bool = false;
+    needs_gc_promote: bool = false;
+    needs_array_ops: bool = false;
+    needs_array_create: bool = false;
+    needs_vtable_lookup: bool = false;
+    needs_isinstance: bool = false;
+    needs_check_class: bool = false;
+    needs_sched_run: bool = false;
+    needs_string_concat: bool = false;
+    needs_string_equal: bool = false;
+    needs_string_compare: bool = false;
+    needs_memset: bool = false;
+    needs_funval_alloc: bool = false;
+    has_boxing: bool = false;
+    has_main: bool = false;
     // Set by the layout builder (a non-value class layout exists) and by
     // the NEW sweep (heap allocation of a reference class).
-    has_iref_class: mut bool = false;
+    has_iref_class: bool = false;
 
     // ---- Registered booleans (written by the emission trunk, see the
     //      header note) ----
-    needs_memcpy: mut bool = false;
-    needs_gc_pin_refmap: mut bool = false;
-    needs_int_to_string: mut bool = false;
-    needs_bool_to_string: mut bool = false;
-    needs_char_to_string: mut bool = false;
-    needs_double_to_string: mut bool = false;
+    needs_memcpy: bool = false;
+    needs_gc_pin_refmap: bool = false;
+    needs_int_to_string: bool = false;
+    needs_bool_to_string: bool = false;
+    needs_char_to_string: bool = false;
+    needs_double_to_string: bool = false;
 
     // ---- Reference-bound table mirrors (same objects as the emitter
     //      fields; the assembly stage reads through the plan) ----
-    class_layouts: mut _utils.List<ClassLayout> = new _utils.List<ClassLayout>();
-    enum_layouts: mut _utils.List<EnumLayout> = new _utils.List<EnumLayout>();
-    layout_done_order: mut _utils.List<string> = new _utils.List<string>();
-    string_lits: mut _utils.List<StringLitEntry> = new _utils.List<StringLitEntry>();
-    type_id_constants: mut _utils.List<TypeIdConstant> = new _utils.List<TypeIdConstant>();
-    array_meta_entries: mut _utils.List<ArrayMetaEntry> = new _utils.List<ArrayMetaEntry>();
-    emitted_interface_ids: mut _utils.List<string> = new _utils.List<string>();
-    extern_map: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
-    pending_iface_ids: mut StringBuilder = new StringBuilder();
-    pending_funvals: mut StringBuilder = new StringBuilder();
+    // Mirror tables follow the receiver (Auto): bound once by plain
+    // assignments in precollect (`this.<t> = em.<t>`); every consumer reads
+    // through immutable methods (at/size/to_string) only.
+    class_layouts: _utils.List<ClassLayout> = new _utils.List<ClassLayout>();
+    enum_layouts: _utils.List<EnumLayout> = new _utils.List<EnumLayout>();
+    layout_done_order: _utils.List<string> = new _utils.List<string>();
+    string_lits: _utils.List<StringLitEntry> = new _utils.List<StringLitEntry>();
+    type_id_constants: _utils.List<TypeIdConstant> = new _utils.List<TypeIdConstant>();
+    array_meta_entries: _utils.List<ArrayMetaEntry> = new _utils.List<ArrayMetaEntry>();
+    emitted_interface_ids: _utils.List<string> = new _utils.List<string>();
+    extern_map: _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    pending_iface_ids: StringBuilder = new StringBuilder();
+    pending_funvals: StringBuilder = new StringBuilder();
 
     // ---- Canonical emission order (batch 1.2) ----
     // The functions to emit, sorted by LLVM symbol name (stable; ties keep
@@ -102,10 +113,12 @@ class EmitPlan {
     // canonical order alone — the emitted .ll no longer depends on the
     // compile path that produced the module (input file order, specialization
     // discovery order).
-    emit_order: mut _utils.List<IRFunction> = new _utils.List<IRFunction>();
+    // Follows the receiver (Auto): filled via this.emit_order.push(...) in
+    // build_emission_order (mut this).
+    emit_order: _utils.List<IRFunction> = new _utils.List<IRFunction>();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
     // The single pre-emission sweep. Steps run in exactly the order the old
@@ -139,6 +152,11 @@ class EmitPlan {
         //    signatures feed every call-site coercion.
         if (em.verbose >= 1) { __builtin.eprintln("[EmperorPenguin LLVM] Building layout tables..."); }
         em.types.build_layout_tables(unit);
+        // 3.5 Global declared-type table: a GLOBAL_STORE instruction carries
+        //    only the value, so the store site needs the global's declared IR
+        //    type to convert numeric values into the slot's type (`gd: f64`
+        //    assigned an i32/f32 value must store a double).
+        this.build_global_type_table(em, module);
         // 4. Function signature table for all functions BEFORE any body
         //    emission (moved from emit_functions' head; pure table fill).
         em.precompute_function_signatures(module);
@@ -165,6 +183,17 @@ class EmitPlan {
         this.pending_iface_ids = em.pending_iface_ids;
         this.pending_funvals = em.pending_funvals;
         this.built = true;
+    }
+
+    // ---- Step 3.5: global name -> declared IR type (GLOBAL_STORE lookup) ----
+    fun build_global_type_table(mut this, em: mut LLVMEmitter, module: IRModule) {
+        em.global_ir_types = new _utils.StrMap<string>();
+        let gi: mut i64 = 0;
+        while (gi < cast<i64>(module.global_variables.size())) {
+            let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gi)).some;
+            em.global_ir_types.set(sanitize_name(gv.name), gv.ir_type);
+            gi = gi + 1;
+        }
     }
 
     // ---- Step 1: extern face (moved verbatim from lower(); see the

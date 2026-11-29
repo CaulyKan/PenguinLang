@@ -7,10 +7,14 @@ class LLVMGCScan {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -405,7 +409,7 @@ class LLVMGCScan {
         this.ensure_gc_layout_in(em.current_unit.some.definitions, layout_name, want_class);
     }
 
-    fun ensure_gc_layout_in(mut this, defs: _utils.List<BoundDefinition>, layout_name: string, want_class: bool) {
+    fun ensure_gc_layout_in(mut this, defs: _utils.List<mut BoundDefinition>, layout_name: string, want_class: bool) {
         let em: mut LLVMEmitter = this.emitter.some;
         // Memoized per (layout_name, want_class): the walk below only ensures
         // defs whose layout is MISSING; once a name has been walked the
@@ -425,7 +429,7 @@ class LLVMGCScan {
         if (want_class) {
             let i: mut i64 = 0;
             while (i < cast<i64>(em.gc_defidx_class_defs.size())) {
-                let cd: BoundClassDefinition = em.gc_defidx_class_defs.at(cast<u64>(i)).some;
+                let cd: mut BoundClassDefinition = em.gc_defidx_class_defs.at(cast<u64>(i)).some;
                 let lname: string = em.gc_defidx_class_names.at(cast<u64>(i)).some;
                 if (this.gc_layout_name_matches(lname, layout_name) && em.types.find_class_layout(lname).is_none()) {
                     em.types.ensure_class_layout(cd);
@@ -435,7 +439,7 @@ class LLVMGCScan {
         } else {
             let i: mut i64 = 0;
             while (i < cast<i64>(em.gc_defidx_enum_defs.size())) {
-                let ed: BoundEnumDefinition = em.gc_defidx_enum_defs.at(cast<u64>(i)).some;
+                let ed: mut BoundEnumDefinition = em.gc_defidx_enum_defs.at(cast<u64>(i)).some;
                 let lname: string = em.gc_defidx_enum_names.at(cast<u64>(i)).some;
                 if (this.gc_layout_name_matches(lname, layout_name) && em.types.find_enum_layout(lname).is_none()) {
                     em.types.ensure_enum_layout(ed);
@@ -448,22 +452,22 @@ class LLVMGCScan {
 
     // One-time flatten of the class/enum def tree (per unit): precomputes
     // every def's layout name so the per-ensure walks never re-derive it.
-    fun build_gc_def_index(mut this, defs: _utils.List<BoundDefinition>) {
+    fun build_gc_def_index(mut this, defs: _utils.List<mut BoundDefinition>) {
         let em: mut LLVMEmitter = this.emitter.some;
         em.gc_defidx_built = true;
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.namespace_def) {
                 this.build_gc_def_index(def.namespace_def.children);
             } else if (def is BoundDefinition.class_def) {
-                let cd: BoundClassDefinition = def.class_def;
+                let cd: mut BoundClassDefinition = def.class_def;
                 let lname: mut string = em.globals.strip_global_prefix(cd.full_name);
                 if (cd.is_specialized) { lname = cd.name; }
                 em.gc_defidx_class_names.push(lname);
                 em.gc_defidx_class_defs.push(cd);
             } else if (def is BoundDefinition.enum_def) {
-                let ed: BoundEnumDefinition = def.enum_def;
+                let ed: mut BoundEnumDefinition = def.enum_def;
                 let lname2: mut string = em.globals.strip_global_prefix(ed.full_name);
                 if (ed.is_specialized) { lname2 = ed.name; }
                 em.gc_defidx_enum_names.push(lname2);

@@ -2,7 +2,7 @@ namespace emperor {
 
 class NamedTypeEntry {
     name: string = "";
-    bound_type: BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
 
     fun new(mut this, name: string, bound_type: mut BoundType) {
 
@@ -13,6 +13,9 @@ class NamedTypeEntry {
 
 // Array cache entry: the BoundType must round-trip as `mut` (callers hold it
 // in mut fields), so the entry carries a mutable binding.
+// interior: the mut declaration IS the contract — array_type_of returns it
+// as `mut BoundType` to callers that re-store it into their own mut fields;
+// an Auto view read out of the immutable List slot could not provide that.
 class ArrayTypeEntry {
     name: string = "";
     bound_type: mut BoundType = new BoundType();
@@ -24,31 +27,45 @@ class ArrayTypeEntry {
 }
 
 class BoundTypeRegistry {
-    bool_type: BoundType;
-    i8_type: BoundType;
-    i16_type: BoundType;
-    i32_type: BoundType;
-    i64_type: BoundType;
-    u8_type: BoundType;
-    u16_type: BoundType;
-    u32_type: BoundType;
-    u64_type: BoundType;
-    f32_type: BoundType;
-    f64_type: BoundType;
-    char_type: BoundType;
-    string_type: BoundType;
-    void_type: BoundType;
-    registered_types: mut _utils.List<NamedTypeEntry> = new _utils.List<NamedTypeEntry>();
-    // Native array types `array<T>`, keyed by the element's serialization (the
-    // serialization is mutability-free, so one entry per element TYPE).
-    array_types: mut _utils.List<ArrayTypeEntry> = new _utils.List<ArrayTypeEntry>();
+    bool_type: mut BoundType;
+    i8_type: mut BoundType;
+    i16_type: mut BoundType;
+    i32_type: mut BoundType;
+    i64_type: mut BoundType;
+    u8_type: mut BoundType;
+    u16_type: mut BoundType;
+    u32_type: mut BoundType;
+    u64_type: mut BoundType;
+    f32_type: mut BoundType;
+    f64_type: mut BoundType;
+    char_type: mut BoundType;
+    string_type: mut BoundType;
+    void_type: mut BoundType;
+    // Registry lists follow the receiver (Auto): intern_new/resolve_mut push
+    // into them via `this.<field>.push(...)` inside mut-this methods.
+    registered_types: _utils.List<NamedTypeEntry> = new _utils.List<NamedTypeEntry>();
+    // Native array types `array<T>`, keyed by the element TYPE identity. A
+    // MUTABLE element (`array<mut T>`, F3-A) is a different type: its key
+    // carries the "mut:" prefix the type-argument serializer uses, so the
+    // cache keeps one entry per (element type, element mutability).
+    array_types: _utils.List<ArrayTypeEntry> = new _utils.List<ArrayTypeEntry>();
 
-    // The canonical (immutable-based) array type for an element type. Element
-    // mutability is normalized away — slots store the reference/value, the
-    // array binding's own mutability comes from with_mutability at use sites.
-    fun array_type_of(mut this, elem: mut BoundType) -> mut BoundType {
+    // The canonical array type for an element type. The ELEMENT's mutability
+    // is preserved (`array<mut T>` vs `array<T>` are distinct types); the
+    // explicit `!mut`/unmarked spellings both normalize to Immutable, one
+    // entry. The ARRAY's own mutability is always built Immutable here — the
+    // container view comes from with_mutability at the use site.
+    fun array_type_of(mut this, elem: BoundType) -> mut BoundType {
+        // Unmarked / `!mut` elements normalize to the immutable view; an
+        // explicit `mut` element keeps its mutability.
         let elem_norm: mut BoundType = elem.with_mutability(new Mutability.Immutable());
-        let key: string = serialize_bound_type(elem_norm);
+        if (elem.mutability is Mutability.Mutable) {
+            elem_norm = elem.with_mutability(new Mutability.Mutable());
+        }
+        let key: mut string = serialize_bound_type(elem_norm);
+        if (elem_norm.mutability is Mutability.Mutable) {
+            key = "mut:" + key;
+        }
         let i: mut i64 = 0;
         while (i < cast<i64>(this.array_types.size())) {
             if (this.array_types.at(cast<u64>(i)).some.name == key) {
@@ -91,39 +108,39 @@ class BoundTypeRegistry {
         return t;
     }
 
-    fun resolve_type(this, name: string) -> Option<BoundType> {
+    fun resolve_type(this, name: string) -> mut Option<mut BoundType> {
         _utils.trace_enter("Enter resolve_type");
-        let prim: Option<BoundType> = this.try_primitive(name);
+        let prim: mut Option<mut BoundType> = this.try_primitive(name);
         if (prim.is_some()) { return prim; }
         // Aliases: EmperorPenguin uses f32/f64 internally; accept float/double
         // as source-level names too (matches BabyPenguin and core_builtin).
-        if (name == "float") { return new Option<BoundType>.some(this.f32_type); }
-        if (name == "double") { return new Option<BoundType>.some(this.f64_type); }
+        if (name == "float") { return new Option<mut BoundType>.some(this.f32_type); }
+        if (name == "double") { return new Option<mut BoundType>.some(this.f64_type); }
         for (let entry in this.registered_types) {
             if (entry.name == name) {
-                return new Option<BoundType>.some(entry.bound_type);
+                return new Option<mut BoundType>.some(entry.bound_type);
             }
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
-    fun try_primitive(this, name: string) -> Option<BoundType> {
+    fun try_primitive(this, name: string) -> mut Option<mut BoundType> {
         _utils.trace_enter("Enter try_primitive");
-        if (name == "bool") { return new Option<BoundType>.some(this.bool_type); }
-        if (name == "i8") { return new Option<BoundType>.some(this.i8_type); }
-        if (name == "i16") { return new Option<BoundType>.some(this.i16_type); }
-        if (name == "i32") { return new Option<BoundType>.some(this.i32_type); }
-        if (name == "i64") { return new Option<BoundType>.some(this.i64_type); }
-        if (name == "u8") { return new Option<BoundType>.some(this.u8_type); }
-        if (name == "u16") { return new Option<BoundType>.some(this.u16_type); }
-        if (name == "u32") { return new Option<BoundType>.some(this.u32_type); }
-        if (name == "u64") { return new Option<BoundType>.some(this.u64_type); }
-        if (name == "f32") { return new Option<BoundType>.some(this.f32_type); }
-        if (name == "f64") { return new Option<BoundType>.some(this.f64_type); }
-        if (name == "char") { return new Option<BoundType>.some(this.char_type); }
-        if (name == "string") { return new Option<BoundType>.some(this.string_type); }
-        if (name == "void") { return new Option<BoundType>.some(this.void_type); }
-        return new Option<BoundType>.none();
+        if (name == "bool") { return new Option<mut BoundType>.some(this.bool_type); }
+        if (name == "i8") { return new Option<mut BoundType>.some(this.i8_type); }
+        if (name == "i16") { return new Option<mut BoundType>.some(this.i16_type); }
+        if (name == "i32") { return new Option<mut BoundType>.some(this.i32_type); }
+        if (name == "i64") { return new Option<mut BoundType>.some(this.i64_type); }
+        if (name == "u8") { return new Option<mut BoundType>.some(this.u8_type); }
+        if (name == "u16") { return new Option<mut BoundType>.some(this.u16_type); }
+        if (name == "u32") { return new Option<mut BoundType>.some(this.u32_type); }
+        if (name == "u64") { return new Option<mut BoundType>.some(this.u64_type); }
+        if (name == "f32") { return new Option<mut BoundType>.some(this.f32_type); }
+        if (name == "f64") { return new Option<mut BoundType>.some(this.f64_type); }
+        if (name == "char") { return new Option<mut BoundType>.some(this.char_type); }
+        if (name == "string") { return new Option<mut BoundType>.some(this.string_type); }
+        if (name == "void") { return new Option<mut BoundType>.some(this.void_type); }
+        return new Option<mut BoundType>.none();
     }
 
     fun register_type(mut this, name: string, t: mut BoundType) {
@@ -185,6 +202,17 @@ class BoundTypeRegistry {
     fun can_implicitly_cast(this, from: BoundType, to: BoundType) -> bool {
         _utils.trace_enter("Enter can_implicitly_cast");
         if (from.is_same_type(to)) { return true; }
+        // Two spellings of the SAME generic structure whose only remaining
+        // difference is TYPE-ARGUMENT mutability: the argument-level rule
+        // decides (dropping mutability is a legal view, gaining it is legal only
+        // for deep value-type arguments). This is the assignment-compatibility
+        // half of the specialization-identity change (serialize_bound_type_arg
+        // tags mutable arguments). A different structure — class to interface,
+        // primitive widening, ... — has no corresponding argument positions and
+        // falls through to the rules below.
+        if (this.same_generic_structure(from, to)) {
+            return this.type_args_mutability_compatible(from, to);
+        }
         if (from.kind is TypeKind.PrimitiveKind && to.kind is TypeKind.PrimitiveKind) {
             return this.can_widen_primitive(from.primitive, to.primitive);
         }
@@ -202,10 +230,10 @@ class BoundTypeRegistry {
         // A class or enum implicitly casts to an interface it implements
         // (e.g. `test(f, f)` where test's param is IFoo and f: Foo, Foo impls IFoo).
         if (to.kind is TypeKind.InterfaceKind && from.type_definition.is_some()) {
-            let from_def: BoundDefinition = from.type_definition.some;
+            let from_def: mut BoundDefinition = from.type_definition.some;
             let to_name: string = to.display_name();
             if (from_def is BoundDefinition.class_def) {
-                let cls: BoundClassDefinition = from_def.class_def;
+                let cls: mut BoundClassDefinition = from_def.class_def;
                 let vi: mut i64 = 0;
                 while (vi < cast<i64>(cls.vtables.size())) {
                     let vtable: BoundVTable = cls.vtables.at(cast<u64>(vi)).some;
@@ -214,7 +242,7 @@ class BoundTypeRegistry {
                 }
             }
             if (from_def is BoundDefinition.enum_def) {
-                let e: BoundEnumDefinition = from_def.enum_def;
+                let e: mut BoundEnumDefinition = from_def.enum_def;
                 let vi: mut i64 = 0;
                 while (vi < cast<i64>(e.vtables.size())) {
                     let vtable: BoundVTable = e.vtables.at(cast<u64>(vi)).some;
@@ -222,6 +250,269 @@ class BoundTypeRegistry {
                     vi = vi + 1;
                 }
             }
+        }
+        return false;
+    }
+
+    // ---- type-argument assignability (mirrors BabyPenguin's
+    // TypeStructure.TypeArgsMutabilityCompatible) --------------------------
+    // The mutability of TYPE ARGUMENTS takes part in assignability: two
+    // instantiations of the same generic structure line up argument by
+    // argument, and a mutable view may only be GAINED for a deep value-type
+    // argument (a copy cannot reach a shared reference object). Nested
+    // arguments ask the same question recursively.
+
+    // Structural equality IGNORING type-argument mutability — the precondition
+    // for comparing argument positions. A template+args spelling (Foo<X>) and
+    // its specialized def are the same structure when the template identity
+    // (parent scope + short template name) matches; a specialized def carries
+    // no argument list, so its arguments cannot be compared (the pair is then
+    // treated as the same structure — the pre-F2c permissive behavior for that
+    // rare spelling).
+    fun same_generic_structure(this, a: BoundType, b: BoundType) -> bool {
+        if (cast<string>(a.kind) != cast<string>(b.kind)) { return false; }
+        if (a.kind is TypeKind.PrimitiveKind) {
+            return cast<string>(a.primitive) == cast<string>(b.primitive);
+        }
+        if (a.kind is TypeKind.ErrorKind) { return true; }
+        if (a.kind is TypeKind.ArrayKind) {
+            if (cast<i64>(a.generic_args.size()) == 0 || cast<i64>(b.generic_args.size()) == 0) { return true; }
+            return this.same_generic_structure(arg_as_bound_type(a.generic_args.at(cast<u64>(0)).some),
+                arg_as_bound_type(b.generic_args.at(cast<u64>(0)).some));
+        }
+        if (a.kind is TypeKind.FunctionKind) {
+            if (a.is_async_function != b.is_async_function) { return false; }
+            if (cast<i64>(a.generic_args.size()) != cast<i64>(b.generic_args.size())) { return false; }
+            let fi: mut i64 = 0;
+            while (fi < cast<i64>(a.generic_args.size())) {
+                if (!this.same_generic_structure(arg_as_bound_type(a.generic_args.at(cast<u64>(fi)).some),
+                    arg_as_bound_type(b.generic_args.at(cast<u64>(fi)).some))) { return false; }
+                fi = fi + 1;
+            }
+            return true;
+        }
+        if (a.kind is TypeKind.TypeReferenceKind) {
+            if (cast<i64>(a.generic_args.size()) != cast<i64>(b.generic_args.size())) { return false; }
+            let ri: mut i64 = 0;
+            while (ri < cast<i64>(a.generic_args.size())) {
+                if (!this.same_generic_structure(arg_as_bound_type(a.generic_args.at(cast<u64>(ri)).some),
+                    arg_as_bound_type(b.generic_args.at(cast<u64>(ri)).some))) { return false; }
+                ri = ri + 1;
+            }
+            return true;
+        }
+        // Class / enum / interface.
+        if (!this.same_container_identity(a, b)) { return false; }
+        if (cast<i64>(a.generic_args.size()) != cast<i64>(b.generic_args.size())) { return true; }
+        let gi: mut i64 = 0;
+        while (gi < cast<i64>(a.generic_args.size())) {
+            let aa: mut BoundTypeArg = a.generic_args.at(cast<u64>(gi)).some;
+            let ba: mut BoundTypeArg = b.generic_args.at(cast<u64>(gi)).some;
+            if (aa is BoundTypeArg.value_arg) {
+                if (!(ba is BoundTypeArg.value_arg)) { return false; }
+                if (!aa.value_arg.is_same(ba.value_arg)) { return false; }
+            } else {
+                if (ba is BoundTypeArg.value_arg) { return false; }
+                if (!this.same_generic_structure(arg_as_bound_type(aa), arg_as_bound_type(ba))) { return false; }
+            }
+            gi = gi + 1;
+        }
+        return true;
+    }
+
+    // Same class/enum/interface container, ignoring type-argument mutability and
+    // the template-vs-specialized-def representation difference.
+    fun same_container_identity(this, a: BoundType, b: BoundType) -> bool {
+        if (a.type_definition.is_none() || b.type_definition.is_none()) { return false; }
+        let ad: mut BoundDefinition = a.type_definition.some;
+        let bd: mut BoundDefinition = b.type_definition.some;
+        let af: string = this.container_full_name(ad);
+        let bf: string = this.container_full_name(bd);
+        if (string_length(af) == 0 || string_length(bf) == 0) { return false; }
+        if (af == bf) { return true; }
+        // A template and its specialization: same namespace-qualified parent and
+        // the same short template name (the mangle is <short>$<base62>).
+        if (this.string_parent_of(af) != this.string_parent_of(bf)) { return false; }
+        return this.container_template_short(ad) == this.container_template_short(bd);
+    }
+
+    fun container_full_name(this, d: mut BoundDefinition) -> string {
+        if (d is BoundDefinition.class_def) { return d.class_def.full_name; }
+        if (d is BoundDefinition.enum_def) { return d.enum_def.full_name; }
+        if (d is BoundDefinition.interface_def) { return d.interface_def.full_name; }
+        return "";
+    }
+
+    fun container_is_specialized(this, d: mut BoundDefinition) -> bool {
+        if (d is BoundDefinition.class_def) { return d.class_def.is_specialized; }
+        if (d is BoundDefinition.enum_def) { return d.enum_def.is_specialized; }
+        if (d is BoundDefinition.interface_def) { return d.interface_def.is_specialized; }
+        return false;
+    }
+
+    fun container_template_short(this, d: mut BoundDefinition) -> string {
+        let n: mut string = "";
+        if (d is BoundDefinition.class_def) { n = d.class_def.name; }
+        if (d is BoundDefinition.enum_def) { n = d.enum_def.name; }
+        if (d is BoundDefinition.interface_def) { n = d.interface_def.name; }
+        if (!this.container_is_specialized(d)) { return n; }
+        let dollar: i64 = string_find(n, "$");
+        if (dollar < 0) { return n; }
+        return string_substring(n, 0, dollar);
+    }
+
+    fun string_parent_of(this, full: string) -> string {
+        let last: mut i64 = -1;
+        let pos: mut i64 = string_find(full, ".");
+        while (pos >= 0) {
+            last = pos;
+            pos = string_find_from(full, ".", pos + 1);
+        }
+        if (last < 0) { return ""; }
+        return string_substring(full, 0, last);
+    }
+
+    fun type_args_mutability_compatible(this, from: BoundType, to: BoundType) -> bool {
+        if (cast<i64>(from.generic_args.size()) != cast<i64>(to.generic_args.size())) { return true; }
+        let i: mut i64 = 0;
+        while (i < cast<i64>(from.generic_args.size())) {
+            let fa: mut BoundTypeArg = from.generic_args.at(cast<u64>(i)).some;
+            let ta: mut BoundTypeArg = to.generic_args.at(cast<u64>(i)).some;
+            if (!arg_is_value(fa) && !arg_is_value(ta)) {
+                if (!this.type_arg_view_allowed(arg_as_bound_type(fa), arg_as_bound_type(ta))) { return false; }
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // One argument pair: the mutability DIRECTION at this position, then the
+    // same question for the arguments nested inside it. `from` is the value
+    // being converted, `to` the slot it is stored into.
+    fun type_arg_view_allowed(this, from: BoundType, to: BoundType) -> bool {
+        let to_mut: bool = to.mutability is Mutability.Mutable;
+        let from_mut: bool = from.mutability is Mutability.Mutable;
+        if (to_mut && !from_mut && !this.deep_value_type(from)) { return false; }
+        if (this.same_generic_structure(from, to)) {
+            return this.type_args_mutability_compatible(from, to);
+        }
+        return true;
+    }
+
+    // F2d: the call-boundary argument mutability rule. `from` is the argument
+    // type, `to` the parameter type. An immutable argument may not be passed to
+    // a `mut` reference parameter: the callee could write through the shared
+    // object while the caller holds it immutably. Dropping mutability, a
+    // non-`mut` parameter, an unflavored (auto) type on either side, and a
+    // DEEP value type argument (a copy: primitives, enums/value classes whose
+    // contents cannot reach a shared reference) are all fine. This is the same
+    // rule BabyPenguin applies in convertParams; only the TOP-LEVEL
+    // mutability is judged here — type-argument mutability is handled by
+    // type_args_mutability_compatible inside can_implicitly_cast.
+    fun mut_argument_violation(this, from: BoundType, to: BoundType) -> bool {
+        if (!(to.mutability is Mutability.Mutable)) { return false; }
+        if (!(from.mutability is Mutability.Immutable)) { return false; }
+        return !this.deep_value_type(from);
+    }
+
+    // A type-argument "value type", decided all the way down (mirrors
+    // BabyPenguin's TypeStructure.MutViewReachesNoSharedReference): adding a
+    // `mut` view to a value of the type can never reach a SHARED reference
+    // object. Primitives (incl. string/char; function types are a different
+    // kind) count; an enum counts when EVERY payload type counts; a class counts
+    // when it is classified as a value class AND every field type counts;
+    // anything else (interfaces, arrays, aliases) does not. A dependency cycle
+    // counts as "not".
+    fun deep_value_type(this, bt: BoundType) -> bool {
+        let visiting: mut _utils.List<string> = new _utils.List<string>();
+        return this.deep_value_type_visit(bt, visiting);
+    }
+
+    fun deep_value_type_visit(this, bt: BoundType, visiting: mut _utils.List<string>) -> bool {
+        if (bt.kind is TypeKind.PrimitiveKind) { return true; }
+        if (bt.kind is TypeKind.EnumKind) { return this.deep_value_enum(bt, visiting); }
+        if (bt.kind is TypeKind.ClassKind) { return this.deep_value_class(bt, visiting); }
+        return false;
+    }
+
+    fun deep_value_enum(this, bt: BoundType, visiting: mut _utils.List<string>) -> bool {
+        if (bt.type_definition.is_none()) { return false; }
+        let td: mut BoundDefinition = bt.type_definition.some;
+        if (!(td is BoundDefinition.enum_def)) { return false; }
+        let e: mut BoundEnumDefinition = td.enum_def;
+        // A generic TEMPLATE spelling with no args has nothing decidable.
+        if (cast<i64>(e.generic_params.size()) > 0 && cast<i64>(bt.generic_args.size()) == 0) { return false; }
+        if (this.string_list_contains(visiting, e.full_name)) { return false; }
+        visiting.push(e.full_name);
+        // Template+args spelling: the type args are the payload types the enum
+        // is instantiated with (the declaration's payload types still mention
+        // the parameters).
+        let ai: mut i64 = 0;
+        while (ai < cast<i64>(bt.generic_args.size())) {
+            let arg: mut BoundTypeArg = bt.generic_args.at(cast<u64>(ai)).some;
+            if (!arg_is_value(arg)) {
+                if (!this.deep_value_type_visit(arg_as_bound_type(arg), visiting)) {
+                    visiting.pop();
+                    return false;
+                }
+            }
+            ai = ai + 1;
+        }
+        // Concrete/specialized spelling: every declared variant payload.
+        if (cast<i64>(e.generic_params.size()) == 0) {
+            let mi: mut i64 = 0;
+            while (mi < cast<i64>(e.members.size())) {
+                let mt: mut BoundType = e.members.at(cast<u64>(mi)).some.member_type;
+                let is_void: bool = mt.kind is TypeKind.PrimitiveKind && mt.primitive is PrimitiveType.VoidType;
+                // Tag-only sentinel (member_type == the enum's own type).
+                let is_self: mut bool = false;
+                if (mt.kind is TypeKind.EnumKind && mt.type_definition.is_some()
+                    && mt.type_definition.some is BoundDefinition.enum_def) {
+                    is_self = e.full_name == mt.type_definition.some.enum_def.full_name;
+                }
+                if (!is_void && !is_self) {
+                    if (!this.deep_value_type_visit(mt, visiting)) {
+                        visiting.pop();
+                        return false;
+                    }
+                }
+                mi = mi + 1;
+            }
+        }
+        visiting.pop();
+        return true;
+    }
+
+    fun deep_value_class(this, bt: BoundType, visiting: mut _utils.List<string>) -> bool {
+        if (bt.type_definition.is_none()) { return false; }
+        let td: mut BoundDefinition = bt.type_definition.some;
+        if (!(td is BoundDefinition.class_def)) { return false; }
+        let cls: mut BoundClassDefinition = td.class_def;
+        // A class must be CLASSIFIED as a value class (a class that merely
+        // offers ICopy is laid out as a reference), and a generic template
+        // spelling with no concrete args is not decidable.
+        if (cls.is_generic_template) { return false; }
+        if (cls.is_value_class.is_none() || !cls.is_value_class.some) { return false; }
+        if (this.string_list_contains(visiting, cls.full_name)) { return false; }
+        visiting.push(cls.full_name);
+        let fi: mut i64 = 0;
+        while (fi < cast<i64>(cls.fields.size())) {
+            let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+            if (fd is BoundDefinition.class_field) {
+                if (!this.deep_value_type_visit(fd.class_field.bound_type, visiting)) {
+                    visiting.pop();
+                    return false;
+                }
+            }
+            fi = fi + 1;
+        }
+        visiting.pop();
+        return true;
+    }
+
+    fun string_list_contains(this, list: _utils.List<string>, s: string) -> bool {
+        for (let x in list) {
+            if (x == s) { return true; }
         }
         return false;
     }
@@ -234,8 +525,8 @@ class BoundTypeRegistry {
         if (cast<i64>(a.generic_args.size()) != cast<i64>(b.generic_args.size())) { return false; }
         let i: mut i64 = 0;
         while (i < cast<i64>(a.generic_args.size())) {
-            let ta: BoundType = arg_as_bound_type(a.generic_args.at(cast<u64>(i)).some);
-            let tb: BoundType = arg_as_bound_type(b.generic_args.at(cast<u64>(i)).some);
+            let ta: mut BoundType = arg_as_bound_type(a.generic_args.at(cast<u64>(i)).some);
+            let tb: mut BoundType = arg_as_bound_type(b.generic_args.at(cast<u64>(i)).some);
             if (!ta.is_same_type(tb)) { return false; }
             i = i + 1;
         }
@@ -262,6 +553,11 @@ class BoundTypeRegistry {
         }
         if (from is PrimitiveType.I32) {
             if (to is PrimitiveType.I64) { return true; }
+            // i32 -> u64: the unannotated integer-literal default is i32 (F2i),
+            // so everyday arithmetic against a u64 (`while (i < a.size())`, a
+            // computed i32 handed to a u64 slot) must still unify — at the
+            // WIDER (u64) type. Sign-extends, like the BabyPenguin side.
+            if (to is PrimitiveType.U64) { return true; }
             if (to is PrimitiveType.F32) { return true; }
             if (to is PrimitiveType.F64) { return true; }
             if (to is PrimitiveType.StringType) { return true; }
@@ -278,6 +574,12 @@ class BoundTypeRegistry {
             if (to is PrimitiveType.I16) { return true; }
             if (to is PrimitiveType.I32) { return true; }
             if (to is PrimitiveType.I64) { return true; }
+            // Unsigned -> float, like the signed arms above (BabyPenguin's
+            // implicitlyCastOrders allows u8/u16/u32/u64 -> float/double).
+            // u64 -> f32/f64 loses precision above 2^53 — the language's
+            // established behavior; the LLVM layer emits uitofp.
+            if (to is PrimitiveType.F32) { return true; }
+            if (to is PrimitiveType.F64) { return true; }
             if (to is PrimitiveType.StringType) { return true; }
         }
         if (from is PrimitiveType.U16) {
@@ -285,14 +587,22 @@ class BoundTypeRegistry {
             if (to is PrimitiveType.U64) { return true; }
             if (to is PrimitiveType.I32) { return true; }
             if (to is PrimitiveType.I64) { return true; }
+            if (to is PrimitiveType.F32) { return true; }
+            if (to is PrimitiveType.F64) { return true; }
             if (to is PrimitiveType.StringType) { return true; }
         }
         if (from is PrimitiveType.U32) {
             if (to is PrimitiveType.U64) { return true; }
             if (to is PrimitiveType.I64) { return true; }
+            if (to is PrimitiveType.F32) { return true; }
+            if (to is PrimitiveType.F64) { return true; }
             if (to is PrimitiveType.StringType) { return true; }
         }
         if (from is PrimitiveType.U64) {
+            // u64 -> f32/f64 exactly like the narrower unsigned arms (precision
+            // above 2^53 is lost — BabyPenguin allows the same widening).
+            if (to is PrimitiveType.F32) { return true; }
+            if (to is PrimitiveType.F64) { return true; }
             if (to is PrimitiveType.StringType) { return true; }
         }
         if (from is PrimitiveType.F32) {
@@ -308,7 +618,7 @@ class BoundTypeRegistry {
         return false;
     }
 
-    fun make_function_type(this, ret: mut BoundType, params: _utils.List<BoundType>, is_async: bool) -> mut BoundType {
+    fun make_function_type(this, ret: mut BoundType, params: mut _utils.List<mut BoundType>, is_async: bool) -> mut BoundType {
         _utils.trace_enter("Enter make_function_type");
         let t: mut BoundType = new BoundType();
         t.kind = new TypeKind.FunctionKind();

@@ -1,8 +1,8 @@
 namespace ll {
     #template(T: type)
     class LinkedList {
-        head: LinkedListNode<T>;
-        tail: LinkedListNode<T>;
+        head: mut LinkedListNode<T>;
+        tail: mut LinkedListNode<T>;
         size: i32 = 0;
 
         fun add(this: mut LinkedList<T>, v: T) {

@@ -33,6 +33,9 @@ namespace _utils {
         return dir;
     }
 
+    // interior: process-wide trace switch — written by trace_set_verbose
+    // long after initialization and read by every trace_* helper; shared
+    // mutable global state by design (mirrors EmperorPenguin/src/utils.penguin).
     let verbose_level: mut i64 = 0;
     fun trace_set_verbose(level: i64) {
         verbose_level = level;
@@ -60,13 +63,13 @@ namespace _utils {
         impl IReferenceType;
         __impl: __builtin.__ExternImpl = new __builtin.__ExternImpl();
         extern fun new(mut this);
-        extern fun at(this, index: u64) -> __builtin.Option<T>;
+        extern fun at(this, index: u64) -> mut __builtin.Option<T>;
         // Bare element access for hot loops (no bounds branch, no Option
         // boxing); mirrors EmperorPenguin/src/utils.penguin — keep in sync.
         extern fun at_unchecked(this, index: u64) -> T;
         extern fun remove(mut this, index: u64);
         extern fun push(mut this, value: T);
-        extern fun pop(mut this) -> __builtin.Option<T>;
+        extern fun pop(mut this) -> mut __builtin.Option<T>;
         extern fun size(this) -> u64;
         extern fun set(mut this, index: u64, value: T);
 
@@ -103,12 +106,15 @@ namespace _utils {
     #template(V: type)
     class StrMap {
         impl __builtin.IReferenceType;
-        heads: mut _utils.List<i64> = new _utils.List<i64>();
-        next: mut _utils.List<i64> = new _utils.List<i64>();
-        key_list: mut _utils.List<string> = new _utils.List<string>();
-        val_list: mut _utils.List<V> = new _utils.List<V>();
-        count: mut i64 = 0;
-        mask: mut i64 = 7;
+        // Fields follow the receiver (Auto), mirroring the EP twin: every
+        // write happens in a mut-this method (new/set/rehash), reads
+        // (get/get_opt/hash/keys) go through the immutable view.
+        heads: _utils.List<i64> = new _utils.List<i64>();
+        next: _utils.List<i64> = new _utils.List<i64>();
+        key_list: _utils.List<string> = new _utils.List<string>();
+        val_list: _utils.List<V> = new _utils.List<V>();
+        count: i64 = 0;
+        mask: i64 = 7;
 
         fun new(mut this) {
             let i: mut i64 = 0;
@@ -144,7 +150,7 @@ namespace _utils {
         }
 
         // miss without a default: none() when absent, some(v) when present.
-        fun get_opt(this, key: string) -> __builtin.Option<V> {
+        fun get_opt(this, key: string) -> mut __builtin.Option<V> {
             let b: i64 = this.hash(key) & this.mask;
             let i: mut i64 = this.heads.at_unchecked(cast<u64>(b));
             while (i >= 0) {
@@ -156,8 +162,11 @@ namespace _utils {
             return new __builtin.Option<V>.none();
         }
 
-        // NOTE: `this` (not `mut this`) — see EmperorPenguin/src/utils.penguin.
-        fun set(this, key: string, val: V) {
+        // Writing requires a mutable view (`mut this`): insert/update is a
+        // logical state change of the map. Readers (get/get_opt/hash/keys)
+        // stay on the immutable receiver — same contract as the M2 cleanup
+        // of EmperorPenguin/src/utils.penguin.
+        fun set(mut this, key: string, val: V) {
             let b: mut i64 = this.hash(key) & this.mask;
             let i: mut i64 = this.heads.at_unchecked(cast<u64>(b));
             while (i >= 0) {
@@ -184,8 +193,9 @@ namespace _utils {
         // Double the bucket array and re-thread the chains (head-insert,
         // same as set). Chain order is internal — get() scans linearly and
         // exactly one entry per key exists — so re-threading never changes
-        // any observable result.
-        fun rehash(this) {
+        // any observable result. Mutating like set(): only reached from
+        // set's mut receiver.
+        fun rehash(mut this) {
             let new_cap: i64 = (this.mask + 1) * 2;
             let new_mask: i64 = new_cap - 1;
             let new_heads: mut _utils.List<i64> = new _utils.List<i64>();
@@ -222,7 +232,8 @@ namespace _utils {
     #template(T: type)
     class ListIterator {
         list: !mut _utils.List<T>;
-        current: mut u64;
+        // Iterator cursor: written only by next(); follows the receiver (Auto).
+        current: u64;
 
         fun new(mut this, list: !mut _utils.List<T>) {
             this.list = list;

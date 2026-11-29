@@ -11,16 +11,18 @@ namespace emperor {
 class BindBodiesPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_bind_expressions
     fun run(mut this, unit: CompilationUnit, result: mut BoundCompilationUnit) {
         _utils.trace_enter("Enter pass_bind_expressions");
-        this.model.some.current_unit = new Option<BoundCompilationUnit>.some(result);
+        this.model.some.current_unit = new Option<mut BoundCompilationUnit>.some(result);
         let ast_count: i64 = cast<i64>(unit.definitions.size());
         let i: mut i64 = 0;
         // Dynamic bound: spawn-site synthesis (bind_spawn_async) appends defs
@@ -36,15 +38,15 @@ class BindBodiesPass {
             }
             if (i < ast_count + this.model.some.libmeta_total_injected()) {
                 let ai: i64 = this.model.some.libmeta_ast_index(i);
-                let ast_def: Definition = unit.definitions.at(cast<u64>(ai)).some;
-                let bound_def: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+                let ast_def: mut Definition = unit.definitions.at(cast<u64>(ai)).some;
+                let bound_def: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
                 if (this.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Semantic]   Binding " + this.model.some.def_display_name(bound_def)); }
                 // O2: attribute this def's reports to it (error owner capture)
                 this.model.some.current_binding_def = bound_def_full_name(bound_def);
                 result.definitions.set(cast<u64>(i), this.bind_body_for_def(ast_def, bound_def, result));
                 this.model.some.current_binding_def = "";
             } else {
-                let bound_def: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+                let bound_def: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
                 if (this.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Semantic]   Binding (specialized) " + this.model.some.def_display_name(bound_def)); }
                 this.model.some.current_binding_def = bound_def_full_name(bound_def);
                 result.definitions.set(cast<u64>(i), this.bind_body_for_specialized_def(bound_def, result));
@@ -52,10 +54,10 @@ class BindBodiesPass {
             }
             i = i + 1;
         }
-        this.model.some.current_unit = new Option<BoundCompilationUnit>.none();
+        this.model.some.current_unit = new Option<mut BoundCompilationUnit>.none();
     }
 
-    fun bind_body_for_specialized_def(mut this, bound_def: BoundDefinition, result: BoundCompilationUnit) -> BoundDefinition {
+    fun bind_body_for_specialized_def(mut this, bound_def: mut BoundDefinition, result: BoundCompilationUnit) -> mut BoundDefinition {
         _utils.trace_enter("Enter bind_body_for_specialized_def");
         // Dyn-lib: a def whose symbol lives in a loaded .penguin-lib has no body
         // here — skip binding (its meta calls would otherwise be JIT'd in the
@@ -64,9 +66,9 @@ class BindBodiesPass {
         // Batch 3.3a: per-processor guard (pass 8).
         if (BoundDefinition.get_pass_index(bound_def) >= 8) { return bound_def; }
         if (bound_def is BoundDefinition.class_def) {
-            let bound_cls: BoundClassDefinition = bound_def.class_def;
+            let bound_cls: mut BoundClassDefinition = bound_def.class_def;
             let template_name: string = this.model.some.iface_layout_pass.extract_template_name(bound_cls.name);
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, template_name, bound_cls.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, template_name, bound_cls.ast_source);
             if (ast_def.is_some() && ast_def.some is Definition.class_def) {
                 return this.bind_body_for_def(ast_def.some, bound_def, result);
             }
@@ -74,9 +76,9 @@ class BindBodiesPass {
             return bound_def;
         }
         if (bound_def is BoundDefinition.enum_def) {
-            let bound_enum: BoundEnumDefinition = bound_def.enum_def;
+            let bound_enum: mut BoundEnumDefinition = bound_def.enum_def;
             let template_name: string = this.model.some.iface_layout_pass.extract_template_name(bound_enum.name);
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, template_name, bound_enum.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, template_name, bound_enum.ast_source);
             if (ast_def.is_some() && ast_def.some is Definition.enum_def) {
                 return this.bind_body_for_def(ast_def.some, bound_def, result);
             }
@@ -89,7 +91,7 @@ class BindBodiesPass {
             // Prefer the carried AST source: template_name is a bare name, and
             // same-named methods of different classes (map/filter on the
             // iterator classes) would replay the WRONG body.
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, template_name, bound_func.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, template_name, bound_func.ast_source);
             if (ast_def.is_some() && ast_def.some is Definition.function_def) {
                 return this.bind_body_for_def(ast_def.some, bound_def, result);
             }
@@ -97,9 +99,9 @@ class BindBodiesPass {
             return bound_def;
         }
         if (bound_def is BoundDefinition.interface_def) {
-            let bound_iface: BoundInterfaceDefinition = bound_def.interface_def;
+            let bound_iface: mut BoundInterfaceDefinition = bound_def.interface_def;
             let template_name: string = this.model.some.iface_layout_pass.extract_template_name(bound_iface.name);
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, template_name, bound_iface.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, template_name, bound_iface.ast_source);
             if (ast_def.is_some()) {
                 if (ast_def.some is Definition.interface_def) {
                     return this.bind_body_for_def(ast_def.some, bound_def, result);
@@ -118,8 +120,8 @@ class BindBodiesPass {
         let func_scope: mut BoundScope = func.scope.some;
         let pi: mut i64 = 0;
         while (pi < cast<i64>(func.parameters.size())) {
-            let param: BoundFunctionParameter = func.parameters.at(cast<u64>(pi)).some;
-            let existing: Option<BoundSymbol> = func_scope.lookup_symbol_local(param.name);
+            let param: mut BoundFunctionParameter = func.parameters.at(cast<u64>(pi)).some;
+            let existing: Option<mut BoundSymbol> = func_scope.lookup_symbol_local(param.name);
             if (existing.is_none()) {
                 let param_sym: mut BoundVariableSymbol = new BoundVariableSymbol();
                 param_sym.name = param.name;
@@ -128,14 +130,14 @@ class BindBodiesPass {
                 param_sym.variable_kind = new VariableSymbolKind.Param();
                 param_sym.is_mutable = param.is_mutable;
                 param_sym.parameter_index = param.index;
-                param_sym.enclosing_scope = new Option<BoundScope>.some(func_scope);
+                param_sym.enclosing_scope = new Option<mut BoundScope>.some(func_scope);
                 func_scope.add_symbol(new BoundSymbol.variable(param_sym));
             }
             pi = pi + 1;
         }
     }
 
-    fun bind_body_for_def(mut this, ast_def: Definition, bound_def: BoundDefinition, result: BoundCompilationUnit) -> BoundDefinition {
+    fun bind_body_for_def(mut this, ast_def: mut Definition, bound_def: mut BoundDefinition, result: BoundCompilationUnit) -> mut BoundDefinition {
         _utils.trace_enter("Enter bind_body_for_def");
         // mut-this core methods (bind_expression / bind_optional_expr /
         // analyze_try_bind) need a mutable SemanticModel: rebind the Option
@@ -161,7 +163,7 @@ class BindBodiesPass {
         }
         if (bound_def is BoundDefinition.function_def && ast_def is Definition.function_def) {
             let bound_func: mut BoundFunctionDefinition = bound_def.function_def;
-            let ast_func: FunctionDefinition = ast_def.function_def;
+            let ast_func: mut FunctionDefinition = ast_def.function_def;
             if (this.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Semantic]   Binding function " + bound_func.full_name); }
             // D6: skip binding the TEMPLATE body of a value-template function
             // (value_param_names non-empty but no concrete values yet) — N has no
@@ -178,8 +180,8 @@ class BindBodiesPass {
                 // D6: substitute value-template params (N -> constant) into the
                 // specialized function body before binding (no-op for type-only
                 // generics, where value_param_names is empty).
-                let ast_to_bind: Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_func, bound_func.value_param_names, bound_func.value_param_values, bound_func.value_param_texts, bound_func.value_param_kinds);
-                let mut ast_body = new Option<Expression>.none();
+                let ast_to_bind: mut Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_func, bound_func.value_param_names, bound_func.value_param_values, bound_func.value_param_texts, bound_func.value_param_kinds);
+                let mut ast_body = new Option<mut Expression>.none();
                 if (ast_to_bind is Definition.function_def) {
                     ast_body = ast_to_bind.function_def.body;
                 } else {
@@ -188,27 +190,33 @@ class BindBodiesPass {
                 if (ast_body.is_some()) {
                     // Escape-analysis context: the Ownership freshness check
                     // walks THIS body when judging a linearly-held local.
-                    this.model.some.current_fn_ast_body = new Option<Expression>.some(ast_body.some);
+                    this.model.some.current_fn_ast_body = new Option<mut Expression>.some(ast_body.some);
                     this.model.some.current_fn_name = bound_func.full_name;
+                    // The declared return type, for `return <literal>` (the
+                    // return-statement binder re-types the literal to it).
+                    let saved_return_type: mut Option<mut BoundType> = this.model.some.current_return_type;
+                    this.model.some.current_return_type = new Option<mut BoundType>.some(bound_func.return_type);
                     // Generator function: `-> IGenerator<T>` — rewrite the body
                     // onto a synthesized coroutine ctx class (yield publishes +
                     // parks, return delivers the final value) before binding;
                     // the function itself just builds the generator object.
                     if (m.bind_expressions_pass.is_generator_return_type(bound_func.return_type)) {
-                        let elem_bt: BoundType = arg_as_bound_type(bound_func.return_type.generic_args.at(cast<u64>(0)).some);
-                        let wrapped: Option<Expression> = m.bind_expressions_pass.bind_generator_function(ast_func, bound_func, elem_bt, func_scope);
+                        let elem_bt: mut BoundType = arg_as_bound_type(bound_func.return_type.generic_args.at(cast<u64>(0)).some);
+                        let wrapped: Option<mut Expression> = m.bind_expressions_pass.bind_generator_function(ast_func, bound_func, elem_bt, func_scope);
                         if (wrapped.is_none()) {
+                            this.model.some.current_return_type = saved_return_type;
                             return new BoundDefinition.function_def(bound_func);
                         }
-                        let bound_gen: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(wrapped.some, func_scope);
+                        let bound_gen: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(wrapped.some, func_scope);
                         bound_func.body = bound_gen;
                     } else {
-                        let bound_body: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_body.some, func_scope);
+                        let bound_body: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_body.some, func_scope);
                         bound_func.body = bound_body;
                     }
+                    this.model.some.current_return_type = saved_return_type;
                 }
             }
-            this.model.some.current_fn_ast_body = new Option<Expression>.none();
+            this.model.some.current_fn_ast_body = new Option<mut Expression>.none();
             this.model.some.current_fn_name = "";
             BoundDefinition.set_pass_index(bound_def, 8);
             return new BoundDefinition.function_def(bound_func);
@@ -218,14 +226,14 @@ class BindBodiesPass {
         // and the bound name carries the `$$<primitive>` mangle, so matching by
         // index (not by name) is required.
         if (bound_def is BoundDefinition.impl_for_def && ast_def is Definition.impl_for_def) {
-            let ast_impl: InterfaceForImplementation = ast_def.impl_for_def;
+            let ast_impl: mut InterfaceForImplementation = ast_def.impl_for_def;
             let bound_impl: mut BoundInterfaceForImplementation = bound_def.impl_for_def;
             let fi: mut i64 = 0;
             while (fi < cast<i64>(ast_impl.functions.size())) {
-                let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+                let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
                 if (ast_func_def is Definition.function_def) {
                     if (fi < cast<i64>(bound_impl.methods.size())) {
-                        let bound_method: BoundDefinition = bound_impl.methods.at(cast<u64>(fi)).some;
+                        let bound_method: mut BoundDefinition = bound_impl.methods.at(cast<u64>(fi)).some;
                         if (bound_method is BoundDefinition.function_def) {
                             let bf: mut BoundFunctionDefinition = bound_method.function_def;
                             if (bf.scope.is_some() && ast_func_def.function_def.body.is_some()) {
@@ -235,9 +243,13 @@ class BindBodiesPass {
                                 // function branch).
                                 this.model.some.current_fn_ast_body = ast_func_def.function_def.body;
                                 this.model.some.current_fn_name = bf.full_name;
-                                let bound_body: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_func_def.function_def.body.some, func_scope);
+                                // Declared return type for `return <literal>` (see the function branch).
+                                let saved_return_type: mut Option<mut BoundType> = this.model.some.current_return_type;
+                                this.model.some.current_return_type = new Option<mut BoundType>.some(bf.return_type);
+                                let bound_body: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_func_def.function_def.body.some, func_scope);
                                 bf.body = bound_body;
-                                this.model.some.current_fn_ast_body = new Option<Expression>.none();
+                                this.model.some.current_return_type = saved_return_type;
+                                this.model.some.current_fn_ast_body = new Option<mut Expression>.none();
                                 this.model.some.current_fn_name = "";
                             }
                             bound_impl.methods.set(cast<u64>(fi), new BoundDefinition.function_def(bf));
@@ -250,33 +262,33 @@ class BindBodiesPass {
         }
         if (bound_def is BoundDefinition.initial_routine && ast_def is Definition.initial_routine) {
             let bound_init: mut BoundInitialRoutineDefinition = bound_def.initial_routine;
-            let ast_init: InitialRoutineDefinition = ast_def.initial_routine;
+            let ast_init: mut InitialRoutineDefinition = ast_def.initial_routine;
             if (this.model.some.verbose >= 2) { __builtin.eprintln("[EmperorPenguin Semantic]   Binding initial routine"); }
             if (bound_init.scope.is_some() && ast_init.body.is_some()) {
                 let init_scope: mut BoundScope = bound_init.scope.some;
                 // Escape-analysis context (same as the function branch).
-                this.model.some.current_fn_ast_body = new Option<Expression>.some(ast_init.body.some);
+                this.model.some.current_fn_ast_body = new Option<mut Expression>.some(ast_init.body.some);
                 this.model.some.current_fn_name = "<initial>";
-                let bound_init_body: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_init.body.some, init_scope);
+                let bound_init_body: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_init.body.some, init_scope);
                 bound_init.body = bound_init_body;
-                this.model.some.current_fn_ast_body = new Option<Expression>.none();
+                this.model.some.current_fn_ast_body = new Option<mut Expression>.none();
                 this.model.some.current_fn_name = "";
             }
             BoundDefinition.set_pass_index(bound_def, 8);
             return new BoundDefinition.initial_routine(bound_init);
         }
         if (bound_def is BoundDefinition.class_def && ast_def is Definition.class_def) {
-            let bound_cls: BoundClassDefinition = bound_def.class_def;
+            let bound_cls: mut BoundClassDefinition = bound_def.class_def;
             if (bound_cls.is_generic_template) { BoundDefinition.set_pass_index(bound_def, 8); return bound_def; }
-            let ast_cls: ClassDefinition = ast_def.class_def;
+            let ast_cls: mut ClassDefinition = ast_def.class_def;
             let bound_cls: mut BoundClassDefinition = bound_def.class_def;
             let i: mut i64 = 0;
             while (i < cast<i64>(ast_cls.members.size())) {
-                let ast_member: Definition = ast_cls.members.at(cast<u64>(i)).some;
+                let ast_member: mut Definition = ast_cls.members.at(cast<u64>(i)).some;
                 if (ast_member is Definition.function_def) {
                     let j: mut i64 = 0;
                     while (j < cast<i64>(bound_cls.methods.size())) {
-                        let bound_md: BoundDefinition = bound_cls.methods.at(cast<u64>(j)).some;
+                        let bound_md: mut BoundDefinition = bound_cls.methods.at(cast<u64>(j)).some;
                         if (bound_md is BoundDefinition.function_def && bound_md.function_def.name == ast_member.function_def.name) {
                             // Method-level TYPE templates (`#template(V: type) fun map(...)`)
                             // bind ONLY at their call-site specializations. Binding the
@@ -299,7 +311,7 @@ class BindBodiesPass {
                                 // specializes to `return 5`. Field initializers already do this (the
                                 // field-default block below); method bodies need it too. For non-value
                                 // templates value_param_names is empty → no-op (original returned).
-                                let ast_to_bind: Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_cls.value_param_names, bound_cls.value_param_values, new _utils.List<string>(), new _utils.List<string>());
+                                let ast_to_bind: mut Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_cls.value_param_names, bound_cls.value_param_values, new _utils.List<string>(), new _utils.List<string>());
                                 bound_cls.methods.set(cast<u64>(j), this.bind_body_for_def(ast_to_bind, bound_md, result));
                             }
                         }
@@ -307,19 +319,19 @@ class BindBodiesPass {
                     }
                 }
                 if (ast_member is Definition.impl_def) {
-                    let ast_impl_member: InterfaceImplementation = ast_member.impl_def;
+                    let ast_impl_member: mut InterfaceImplementation = ast_member.impl_def;
                     let j: mut i64 = 0;
                     while (j < cast<i64>(bound_cls.interface_impls.size())) {
-                        let bound_impl_def: BoundDefinition = bound_cls.interface_impls.at(cast<u64>(j)).some;
+                        let bound_impl_def: mut BoundDefinition = bound_cls.interface_impls.at(cast<u64>(j)).some;
                         if (bound_impl_def is BoundDefinition.impl_def) {
                             let bound_iface_impl: mut BoundInterfaceImplementation = bound_impl_def.impl_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(ast_impl_member.functions.size())) {
-                                let ast_func_def: Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
+                                let ast_func_def: mut Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
                                 if (ast_func_def is Definition.function_def) {
                                     let mi: mut i64 = 0;
                                     while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                        let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                        let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                         if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                             bound_iface_impl.methods.set(cast<u64>(mi), this.bind_body_for_def(ast_func_def, bound_method, result));
                                         }
@@ -340,19 +352,19 @@ class BindBodiesPass {
             // ast_cls.members, so bind them from the fragment directly.
             let ii: mut i64 = 0;
             while (ii < cast<i64>(bound_cls.interface_impls.size())) {
-                let impl_def: BoundDefinition = bound_cls.interface_impls.at(cast<u64>(ii)).some;
+                let impl_def: mut BoundDefinition = bound_cls.interface_impls.at(cast<u64>(ii)).some;
                 if (impl_def is BoundDefinition.impl_def) {
                     let bound_iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                     if (bound_iface_impl.source_impl_def.is_some()) {
                         if (bound_iface_impl.source_impl_def.some is Definition.impl_def) {
-                            let ast_impl_member: InterfaceImplementation = bound_iface_impl.source_impl_def.some.impl_def;
+                            let ast_impl_member: mut InterfaceImplementation = bound_iface_impl.source_impl_def.some.impl_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(ast_impl_member.functions.size())) {
-                                let ast_func_def: Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
+                                let ast_func_def: mut Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
                                 if (ast_func_def is Definition.function_def) {
                                     let mi: mut i64 = 0;
                                     while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                        let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                        let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                         if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                             bound_iface_impl.methods.set(cast<u64>(mi), this.bind_body_for_def(ast_func_def, bound_method, result));
                                         }
@@ -379,30 +391,43 @@ class BindBodiesPass {
                     let ctor_scope: mut BoundScope = ctor.scope.some;
                     let fi: mut i64 = 0;
                     while (fi < cast<i64>(bound_cls.fields.size())) {
-                        let field_def: BoundDefinition = bound_cls.fields.at(cast<u64>(fi)).some;
+                        let field_def: mut BoundDefinition = bound_cls.fields.at(cast<u64>(fi)).some;
                         if (field_def is BoundDefinition.class_field) {
                             let bound_field: mut BoundClassFieldDefinition = field_def.class_field;
-                            let ast_init: mut Option<Expression> = new Option<Expression>.none();
+                            let ast_init: mut Option<mut Expression> = new Option<mut Expression>.none();
+                            // Location of the AST field carrying the initializer (for diagnostics).
+                            let init_loc: mut SourceLocation = new SourceLocation("", 0, 0);
                             let ai: mut i64 = 0;
                             while (ai < cast<i64>(ast_cls.members.size())) {
-                                let am: Definition = ast_cls.members.at(cast<u64>(ai)).some;
+                                let am: mut Definition = ast_cls.members.at(cast<u64>(ai)).some;
                                 if (am is Definition.class_field) {
                                     if (am.class_field.name == bound_field.name) {
                                         if (am.class_field.initializer.is_some()) {
+                                            init_loc = am.class_field.location.mutable_copy();
                                             // req5: substitute value-template params (N) -> their concrete
                                             // constants before binding the field default initializer.
                                             // texts/kinds must be the def's parallel lists: passing
                                             // empty ones makes the N lookup read out-of-range Options
                                             // (.some of none), and make_value_literal then compares a
                                             // void value against "bool"/"string" — E_RUNTIME_INVALID_OP.
-                                            ast_init = new Option<Expression>.some(this.model.some.resolve_types_pass.substitute_value_params(am.class_field.initializer.some, bound_cls.value_param_names, bound_cls.value_param_values, bound_cls.value_param_texts, bound_cls.value_param_kinds));
+                                            ast_init = new Option<mut Expression>.some(this.model.some.resolve_types_pass.substitute_value_params(am.class_field.initializer.some, bound_cls.value_param_names, bound_cls.value_param_values, bound_cls.value_param_texts, bound_cls.value_param_kinds));
                                         }
                                     }
                                 }
                                 ai = ai + 1;
                             }
                             if (ast_init.is_some()) {
-                                let bound_init: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_init.some, ctor_scope);
+                                let bound_init: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_init.some, ctor_scope);
+                                // Assignment compatibility (SemanticModel.
+                                // check_store_type): the initializer must be of
+                                // the field's declared type or implicitly
+                                // convertible to it (BabyPenguin:
+                                // InitializeVariable); a literal is judged by its
+                                // value and adopts the field's type.
+                                if (bound_init.is_some()) {
+                                    bound_init = new Option<mut BoundExpression>.some(this.model.some.check_store_type(
+                                        new StoreSite.field_init(), bound_init.some, bound_field.bound_type, bound_field.name, 0, init_loc));
+                                }
                                 bound_field.initializer = bound_init;
                                 bound_cls.fields.set(cast<u64>(fi), new BoundDefinition.class_field(bound_field));
                             }
@@ -423,18 +448,18 @@ class BindBodiesPass {
                 BoundDefinition.set_pass_index(bound_def, 8);
                 return new BoundDefinition.enum_def(bound_enum);
             }
-            let ast_enum: EnumDefinition = ast_def.enum_def;
+            let ast_enum: mut EnumDefinition = ast_def.enum_def;
             let i: mut i64 = 0;
             while (i < cast<i64>(ast_enum.members.size())) {
-                let ast_member: Definition = ast_enum.members.at(cast<u64>(i)).some;
+                let ast_member: mut Definition = ast_enum.members.at(cast<u64>(i)).some;
                 if (ast_member is Definition.function_def) {
                     let j: mut i64 = 0;
                     while (j < cast<i64>(bound_enum.methods.size())) {
-                        let bound_md: BoundDefinition = bound_enum.methods.at(cast<u64>(j)).some;
+                        let bound_md: mut BoundDefinition = bound_enum.methods.at(cast<u64>(j)).some;
                         if (bound_md is BoundDefinition.function_def && bound_md.function_def.name == ast_member.function_def.name) {
                             // req5/D6: substitute value-template params (N) -> their concrete
                             // constants in the specialized enum method body (no-op for type-only).
-                            let ast_to_bind: Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_enum.value_param_names, bound_enum.value_param_values, bound_enum.value_param_texts, bound_enum.value_param_kinds);
+                            let ast_to_bind: mut Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_enum.value_param_names, bound_enum.value_param_values, bound_enum.value_param_texts, bound_enum.value_param_kinds);
                             bound_enum.methods.set(cast<u64>(j), this.bind_body_for_def(ast_to_bind, bound_md, result));
                         }
                         j = j + 1;
@@ -442,19 +467,19 @@ class BindBodiesPass {
                 }
                 // Also bind interface impl methods for enums
                 if (ast_member is Definition.impl_def) {
-                    let ast_impl: InterfaceImplementation = ast_member.impl_def;
+                    let ast_impl: mut InterfaceImplementation = ast_member.impl_def;
                     let ii: mut i64 = 0;
                     while (ii < cast<i64>(bound_enum.interface_impls.size())) {
-                        let bound_impl_def: BoundDefinition = bound_enum.interface_impls.at(cast<u64>(ii)).some;
+                        let bound_impl_def: mut BoundDefinition = bound_enum.interface_impls.at(cast<u64>(ii)).some;
                         if (bound_impl_def is BoundDefinition.impl_def) {
                             let bound_iface_impl: mut BoundInterfaceImplementation = bound_impl_def.impl_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(ast_impl.functions.size())) {
-                                let ast_func_def: Definition = ast_impl.functions.at(cast<u64>(fi)).some;
+                                let ast_func_def: mut Definition = ast_impl.functions.at(cast<u64>(fi)).some;
                                 if (ast_func_def is Definition.function_def) {
                                     let mi: mut i64 = 0;
                                     while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                        let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                        let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                         if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                             bound_iface_impl.methods.set(cast<u64>(mi), this.bind_body_for_def(ast_func_def, bound_method, result));
                                         }
@@ -474,19 +499,19 @@ class BindBodiesPass {
             // stored on the bound impl, not in ast_enum.members).
             let inj: mut i64 = 0;
             while (inj < cast<i64>(bound_enum.interface_impls.size())) {
-                let impl_def2: BoundDefinition = bound_enum.interface_impls.at(cast<u64>(inj)).some;
+                let impl_def2: mut BoundDefinition = bound_enum.interface_impls.at(cast<u64>(inj)).some;
                 if (impl_def2 is BoundDefinition.impl_def) {
                     let bound_iface_impl2: mut BoundInterfaceImplementation = impl_def2.impl_def;
                     if (bound_iface_impl2.source_impl_def.is_some()) {
                         if (bound_iface_impl2.source_impl_def.some is Definition.impl_def) {
-                            let ast_impl2: InterfaceImplementation = bound_iface_impl2.source_impl_def.some.impl_def;
+                            let ast_impl2: mut InterfaceImplementation = bound_iface_impl2.source_impl_def.some.impl_def;
                             let fi2: mut i64 = 0;
                             while (fi2 < cast<i64>(ast_impl2.functions.size())) {
-                                let ast_func_def2: Definition = ast_impl2.functions.at(cast<u64>(fi2)).some;
+                                let ast_func_def2: mut Definition = ast_impl2.functions.at(cast<u64>(fi2)).some;
                                 if (ast_func_def2 is Definition.function_def) {
                                     let mi2: mut i64 = 0;
                                     while (mi2 < cast<i64>(bound_iface_impl2.methods.size())) {
-                                        let bound_method2: BoundDefinition = bound_iface_impl2.methods.at(cast<u64>(mi2)).some;
+                                        let bound_method2: mut BoundDefinition = bound_iface_impl2.methods.at(cast<u64>(mi2)).some;
                                         if (bound_method2 is BoundDefinition.function_def && bound_method2.function_def.name == ast_func_def2.function_def.name) {
                                             bound_iface_impl2.methods.set(cast<u64>(mi2), this.bind_body_for_def(ast_func_def2, bound_method2, result));
                                         }
@@ -505,14 +530,14 @@ class BindBodiesPass {
             return new BoundDefinition.enum_def(bound_enum);
         }
         if (bound_def is BoundDefinition.namespace_def && ast_def is Definition.namespace_def) {
-            let ast_ns: NamespaceDefinition = ast_def.namespace_def;
+            let ast_ns: mut NamespaceDefinition = ast_def.namespace_def;
             let bound_ns: mut BoundNamespaceDefinition = bound_def.namespace_def;
             let k: mut i64 = 0;
             while (k < cast<i64>(ast_ns.children.size())) {
-                let ast_child: Definition = ast_ns.children.at(cast<u64>(k)).some;
+                let ast_child: mut Definition = ast_ns.children.at(cast<u64>(k)).some;
                 let m: mut i64 = 0;
                 while (m < cast<i64>(bound_ns.children.size())) {
-                    let bound_child: BoundDefinition = bound_ns.children.at(cast<u64>(m)).some;
+                    let bound_child: mut BoundDefinition = bound_ns.children.at(cast<u64>(m)).some;
                     if (ast_child is Definition.function_def && bound_child is BoundDefinition.function_def) {
                         if (ast_child.function_def.name == bound_child.function_def.name) {
                             bound_ns.children.set(cast<u64>(m), this.bind_body_for_def(ast_child, bound_child, result));
@@ -561,7 +586,7 @@ class BindBodiesPass {
             return new BoundDefinition.namespace_def(bound_ns);
         }
         if (bound_def is BoundDefinition.interface_def && ast_def is Definition.interface_def) {
-            let ast_iface: InterfaceDefinition = ast_def.interface_def;
+            let ast_iface: mut InterfaceDefinition = ast_def.interface_def;
             let bound_iface: mut BoundInterfaceDefinition = bound_def.interface_def;
             // req5/D6: skip binding the TEMPLATE interface's default-method bodies
             // (value params named but no concrete values yet) — N has nothing to
@@ -572,15 +597,15 @@ class BindBodiesPass {
             }
             let i: mut i64 = 0;
             while (i < cast<i64>(ast_iface.members.size())) {
-                let ast_member: Definition = ast_iface.members.at(cast<u64>(i)).some;
+                let ast_member: mut Definition = ast_iface.members.at(cast<u64>(i)).some;
                 if (ast_member is Definition.function_def) {
                     let j: mut i64 = 0;
                     while (j < cast<i64>(bound_iface.methods.size())) {
-                        let bound_md: BoundDefinition = bound_iface.methods.at(cast<u64>(j)).some;
+                        let bound_md: mut BoundDefinition = bound_iface.methods.at(cast<u64>(j)).some;
                         if (bound_md is BoundDefinition.function_def && bound_md.function_def.name == ast_member.function_def.name) {
                             // req5/D6: substitute value-template params (N) -> their concrete
                             // constants in the specialized interface default-method body.
-                            let ast_to_bind: Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_iface.value_param_names, bound_iface.value_param_values, bound_iface.value_param_texts, bound_iface.value_param_kinds);
+                            let ast_to_bind: mut Definition = this.model.some.resolve_types_pass.substitute_function_body_value_params(ast_member.function_def, bound_iface.value_param_names, bound_iface.value_param_values, bound_iface.value_param_texts, bound_iface.value_param_kinds);
                             bound_iface.methods.set(cast<u64>(j), this.bind_body_for_def(ast_to_bind, bound_md, result));
                         }
                         j = j + 1;
@@ -588,19 +613,19 @@ class BindBodiesPass {
                 }
                 if (ast_member is Definition.impl_def) {
                     // Bind bodies of nested-impl methods (interface inheritance).
-                    let ast_impl_member: InterfaceImplementation = ast_member.impl_def;
+                    let ast_impl_member: mut InterfaceImplementation = ast_member.impl_def;
                     let bi: mut i64 = 0;
                     while (bi < cast<i64>(bound_iface.interface_impls.size())) {
-                        let bound_impl_def: BoundDefinition = bound_iface.interface_impls.at(cast<u64>(bi)).some;
+                        let bound_impl_def: mut BoundDefinition = bound_iface.interface_impls.at(cast<u64>(bi)).some;
                         if (bound_impl_def is BoundDefinition.impl_def) {
                             let bound_iface_impl: mut BoundInterfaceImplementation = bound_impl_def.impl_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(ast_impl_member.functions.size())) {
-                                let ast_func_def: Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
+                                let ast_func_def: mut Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
                                 if (ast_func_def is Definition.function_def) {
                                     let mi: mut i64 = 0;
                                     while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                        let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                        let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                         if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                             let bmd: mut BoundFunctionDefinition = bound_method.function_def;
                                             // Nested-impl methods are missed by the normal
@@ -630,25 +655,25 @@ class BindBodiesPass {
             return new BoundDefinition.interface_def(bound_iface);
         }
         if (bound_def is BoundDefinition.enum_def && ast_def is Definition.enum_def) {
-            let ast_enum: EnumDefinition = ast_def.enum_def;
+            let ast_enum: mut EnumDefinition = ast_def.enum_def;
             let bound_enum: mut BoundEnumDefinition = bound_def.enum_def;
             let i: mut i64 = 0;
             while (i < cast<i64>(ast_enum.members.size())) {
-                let ast_member: Definition = ast_enum.members.at(cast<u64>(i)).some;
+                let ast_member: mut Definition = ast_enum.members.at(cast<u64>(i)).some;
                 if (ast_member is Definition.impl_def) {
-                    let ast_impl_member: InterfaceImplementation = ast_member.impl_def;
+                    let ast_impl_member: mut InterfaceImplementation = ast_member.impl_def;
                     let j: mut i64 = 0;
                     while (j < cast<i64>(bound_enum.interface_impls.size())) {
-                        let bound_impl_def: BoundDefinition = bound_enum.interface_impls.at(cast<u64>(j)).some;
+                        let bound_impl_def: mut BoundDefinition = bound_enum.interface_impls.at(cast<u64>(j)).some;
                         if (bound_impl_def is BoundDefinition.impl_def) {
                             let bound_iface_impl: mut BoundInterfaceImplementation = bound_impl_def.impl_def;
                             let fi: mut i64 = 0;
                             while (fi < cast<i64>(ast_impl_member.functions.size())) {
-                                let ast_func_def: Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
+                                let ast_func_def: mut Definition = ast_impl_member.functions.at(cast<u64>(fi)).some;
                                 if (ast_func_def is Definition.function_def) {
                                     let mi: mut i64 = 0;
                                     while (mi < cast<i64>(bound_iface_impl.methods.size())) {
-                                        let bound_method: BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
+                                        let bound_method: mut BoundDefinition = bound_iface_impl.methods.at(cast<u64>(mi)).some;
                                         if (bound_method is BoundDefinition.function_def && bound_method.function_def.name == ast_func_def.function_def.name) {
                                             bound_iface_impl.methods.set(cast<u64>(mi), this.bind_body_for_def(ast_func_def, bound_method, result));
                                         }
@@ -671,7 +696,7 @@ class BindBodiesPass {
             let gv: mut BoundGlobalVariableDefinition = bound_def.global_var_def;
             if (gv.scope.is_some() && ast_def.global_var.initializer.is_some()) {
                 let gv_scope: mut BoundScope = gv.scope.some;
-                let bound_init: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_def.global_var.initializer.some, gv_scope);
+                let bound_init: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_def.global_var.initializer.some, gv_scope);
                 gv.initializer = bound_init;
                 if (bound_init.is_some()) {
                     let init_type: mut BoundType = bound_init.some.get_bound_type();
@@ -680,8 +705,20 @@ class BindBodiesPass {
                         if (gv.variable_symbol.is_some()) {
                             let sym: mut BoundVariableSymbol = gv.variable_symbol.some;
                             sym.bound_type = init_type;
-                            gv.variable_symbol = new Option<BoundVariableSymbol>.some(sym);
+                            gv.variable_symbol = new Option<mut BoundVariableSymbol>.some(sym);
                         }
+                    } else {
+                        // The type is annotated: assignment compatibility
+                        // (SemanticModel.check_store_type) — the initializer
+                        // must be of the declared type or implicitly convertible
+                        // to it (BabyPenguin: `Cant assign type X to type Y`),
+                        // and a literal is judged by its value and adopts the
+                        // declared type. (Only literals are re-typed, so
+                        // `init_type` below — read for a `new` initializer —
+                        // is unaffected.)
+                        bound_init = new Option<mut BoundExpression>.some(this.model.some.check_store_type(
+                            new StoreSite.global_init(), bound_init.some, gv.bound_type, gv.name, 0, ast_def.global_var.location));
+                        gv.initializer = bound_init;
                     }
                     // E5 topology bookkeeping: a module (ported class)
                     // instantiated by a construct-hoisted global initializer
@@ -718,7 +755,7 @@ class BindBodiesPass {
     // Collect a bound block's statements from either shape the parser
     // produces for `{...}`: BoundStatement.block, or an expression statement
     // wrapping a BoundCodeBlockExpression.
-    fun take_bound_block_stmts(mut this, bound: Option<BoundStatement>, out: mut _utils.List<BoundStatement>) {
+    fun take_bound_block_stmts(mut this, bound: Option<mut BoundStatement>, out: mut _utils.List<mut BoundStatement>) {
         if (bound.is_none()) { return; }
         if (bound.some is BoundStatement.block) {
             let i: mut i64 = 0;
@@ -729,7 +766,7 @@ class BindBodiesPass {
             return;
         }
         if (bound.some is BoundStatement.expression) {
-            let inner: Option<BoundExpression> = bound.some.expression.expression;
+            let inner: Option<mut BoundExpression> = bound.some.expression.expression;
             if (inner.is_some() && inner.some is BoundExpression.code_block) {
                 let i: mut i64 = 0;
                 while (i < cast<i64>(inner.some.code_block.statements.size())) {
@@ -740,75 +777,75 @@ class BindBodiesPass {
         }
     }
 
-    fun bind_optional_stmt(mut this, opt: Option<Statement>, scope: mut BoundScope) -> Option<BoundStatement> {
+    fun bind_optional_stmt(mut this, opt: Option<mut Statement>, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         _utils.trace_enter("Enter bind_optional_stmt");
         if (opt.is_some()) {
             return this.bind_statement(opt.some, scope);
         }
-        return new Option<BoundStatement>.none();
+        return new Option<mut BoundStatement>.none();
     }
-    fun bind_try_bind_if_stmt(mut this, if_stmt: IfStatement, scope: mut BoundScope) -> Option<BoundStatement> {
+    fun bind_try_bind_if_stmt(mut this, if_stmt: mut IfStatement, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         _utils.trace_enter("Enter bind_try_bind_if_stmt");
         // mut-this core methods (bind_expression / bind_optional_expr /
         // analyze_try_bind) need a mutable SemanticModel: rebind the Option
         // payload once here.
         let m: mut SemanticModel = this.model.some;
-        let tb: TryBindExpression = if_stmt.condition.some.try_bind;
-        let bound_rhs: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(tb.rhs.some, scope);
-        if (bound_rhs.is_none()) { return new Option<BoundStatement>.none(); }
+        let tb: mut TryBindExpression = if_stmt.condition.some.try_bind;
+        let bound_rhs: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(tb.rhs.some, scope);
+        if (bound_rhs.is_none()) { return new Option<mut BoundStatement>.none(); }
         let analysis: Option<TryBindAnalysis> = m.bind_expressions_pass.analyze_try_bind(tb, bound_rhs.some, scope);
-        if (analysis.is_none()) { return new Option<BoundStatement>.none(); }
-        let then_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try-bind>", scope.full_name + ".<try-bind>", new Option<BoundScope>.some(scope));
+        if (analysis.is_none()) { return new Option<mut BoundStatement>.none(); }
+        let then_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try-bind>", scope.full_name + ".<try-bind>", new Option<mut BoundScope>.some(scope));
         then_scope.add_symbol(new BoundSymbol.variable(analysis.some.variable_symbol.some));
-        let bound_then: Option<BoundStatement> = this.bind_optional_stmt(if_stmt.then_statement, then_scope);
+        let bound_then: Option<mut BoundStatement> = this.bind_optional_stmt(if_stmt.then_statement, then_scope);
         let let_stmt: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
             analysis.some.variable_symbol, analysis.some.extract, analysis.some.bound_type,
-            new Option<BoundScope>.some(then_scope));
-        let_stmt.location = tb.location;
-        let stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+            new Option<mut BoundScope>.some(then_scope));
+        let_stmt.location = tb.location.mutable_copy();
+        let stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         stmts.push(new BoundStatement.let_decl(let_stmt));
         if (bound_then.is_some()) { stmts.push(bound_then.some); }
-        let block: mut BoundBlockStatement = new BoundBlockStatement(stmts, new Option<BoundScope>.some(then_scope));
-        block.location = if_stmt.location;
-        let else_stmt: Option<BoundStatement> = this.bind_optional_stmt(if_stmt.else_statement, scope);
-        let result: mut BoundIfStatement = new BoundIfStatement(analysis.some.check, new Option<BoundStatement>.some(new BoundStatement.block(block)), else_stmt);
-        result.location = if_stmt.location;
-        return new Option<BoundStatement>.some(new BoundStatement.if_stmt(result));
+        let block: mut BoundBlockStatement = new BoundBlockStatement(stmts, new Option<mut BoundScope>.some(then_scope));
+        block.location = if_stmt.location.mutable_copy();
+        let else_stmt: Option<mut BoundStatement> = this.bind_optional_stmt(if_stmt.else_statement, scope);
+        let result: mut BoundIfStatement = new BoundIfStatement(analysis.some.check, new Option<mut BoundStatement>.some(new BoundStatement.block(block)), else_stmt);
+        result.location = if_stmt.location.mutable_copy();
+        return new Option<mut BoundStatement>.some(new BoundStatement.if_stmt(result));
     }
 
     // Desugar `while (let a [: T] := b) body` into
     //   `while (CHK) { let a = EXT; body }`
-    fun bind_try_bind_while_stmt(mut this, while_stmt: WhileStatement, scope: mut BoundScope) -> Option<BoundStatement> {
+    fun bind_try_bind_while_stmt(mut this, while_stmt: mut WhileStatement, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         _utils.trace_enter("Enter bind_try_bind_while_stmt");
         // mut-this core methods (bind_expression / bind_optional_expr /
         // analyze_try_bind) need a mutable SemanticModel: rebind the Option
         // payload once here.
         let m: mut SemanticModel = this.model.some;
-        let tb: TryBindExpression = while_stmt.condition.some.try_bind;
-        let bound_rhs: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(tb.rhs.some, scope);
-        if (bound_rhs.is_none()) { return new Option<BoundStatement>.none(); }
+        let tb: mut TryBindExpression = while_stmt.condition.some.try_bind;
+        let bound_rhs: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(tb.rhs.some, scope);
+        if (bound_rhs.is_none()) { return new Option<mut BoundStatement>.none(); }
         let analysis: Option<TryBindAnalysis> = m.bind_expressions_pass.analyze_try_bind(tb, bound_rhs.some, scope);
-        if (analysis.is_none()) { return new Option<BoundStatement>.none(); }
-        let body_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try-bind>", scope.full_name + ".<try-bind>", new Option<BoundScope>.some(scope));
+        if (analysis.is_none()) { return new Option<mut BoundStatement>.none(); }
+        let body_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try-bind>", scope.full_name + ".<try-bind>", new Option<mut BoundScope>.some(scope));
         body_scope.add_symbol(new BoundSymbol.variable(analysis.some.variable_symbol.some));
-        let bound_body: Option<BoundStatement> = this.bind_optional_stmt(while_stmt.body, body_scope);
+        let bound_body: Option<mut BoundStatement> = this.bind_optional_stmt(while_stmt.body, body_scope);
         let let_stmt: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
             analysis.some.variable_symbol, analysis.some.extract, analysis.some.bound_type,
-            new Option<BoundScope>.some(body_scope));
-        let_stmt.location = tb.location;
-        let stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+            new Option<mut BoundScope>.some(body_scope));
+        let_stmt.location = tb.location.mutable_copy();
+        let stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         stmts.push(new BoundStatement.let_decl(let_stmt));
         if (bound_body.is_some()) { stmts.push(bound_body.some); }
-        let block: mut BoundBlockStatement = new BoundBlockStatement(stmts, new Option<BoundScope>.some(body_scope));
-        block.location = while_stmt.location;
-        let result: mut BoundWhileStatement = new BoundWhileStatement(analysis.some.check, new Option<BoundStatement>.some(new BoundStatement.block(block)));
-        result.location = while_stmt.location;
-        return new Option<BoundStatement>.some(new BoundStatement.while_stmt(result));
+        let block: mut BoundBlockStatement = new BoundBlockStatement(stmts, new Option<mut BoundScope>.some(body_scope));
+        block.location = while_stmt.location.mutable_copy();
+        let result: mut BoundWhileStatement = new BoundWhileStatement(analysis.some.check, new Option<mut BoundStatement>.some(new BoundStatement.block(block)));
+        result.location = while_stmt.location.mutable_copy();
+        return new Option<mut BoundStatement>.some(new BoundStatement.while_stmt(result));
     }
     // Walk a member-access base chain to its innermost base expression
     // (`a.b.c.x` -> `a`). Used by the non-lvalue chain-write check in
     // bind_statement.
-    fun chain_root_base(this, base: Option<BoundExpression>) -> Option<BoundExpression> {
+    fun chain_root_base(this, base: Option<mut BoundExpression>) -> Option<mut BoundExpression> {
         if (base.is_some() && base.some is BoundExpression.member_access) {
             let inner: BoundMemberAccessExpression = base.some.member_access;
             if (inner.base_expr.is_some()) {
@@ -818,7 +855,82 @@ class BindBodiesPass {
         return base;
     }
 
-    fun bind_statement(mut this, stmt: Statement, scope: mut BoundScope) -> Option<BoundStatement> {
+    // How an assignment's target is named in its diagnostic: "variable 'x'",
+    // "field 'f'", or the generic "assignment target".
+    fun assignment_target_name(this, target: mut BoundExpression) -> string {
+        if (target is BoundExpression.identifier) {
+            let id: BoundIdentifierExpression = target.identifier;
+            if (id.symbol.is_some()) {
+                if (id.symbol.some is BoundSymbol.variable) {
+                    return "variable '" + id.symbol.some.variable.name + "'";
+                }
+            }
+        }
+        if (target is BoundExpression.member_access) {
+            let ma: BoundMemberAccessExpression = target.member_access;
+            return "field '" + ma.member_name + "'";
+        }
+        return "assignment target";
+    }
+
+    // The callee name of an array constructor spelled WITHOUT an explicit
+    // element type — `create_array(...)` / `create_array_with(...)`, bare or
+    // `__builtin.`-qualified — or "" for anything else.
+    fun bare_array_ctor_name(this, init: mut Expression) -> string {
+        if (!(init is Expression.function_call)) { return ""; }
+        let call: mut FunctionCallExpression = init.function_call;
+        if (call.callee.is_none()) { return ""; }
+        if (call.callee.some is Expression.identifier) {
+            let id: IdentifierExpression = call.callee.some.identifier;
+            if (cast<i64>(id.generic_args.size()) > 0 || cast<i64>(id.value_generic_args.size()) > 0) { return ""; }
+            if (id.name == "create_array" || id.name == "create_array_with") { return id.name; }
+            return "";
+        }
+        if (call.callee.some is Expression.member_access) {
+            let ma: mut MemberAccessExpression = call.callee.some.member_access;
+            if (cast<i64>(ma.generic_args.size()) > 0 || cast<i64>(ma.value_generic_args.size()) > 0) { return ""; }
+            if (ma.base_expr.is_none()) { return ""; }
+            if (!(ma.base_expr.some is Expression.identifier)) { return ""; }
+            let base_id: IdentifierExpression = ma.base_expr.some.identifier;
+            if (base_id.name != "__builtin") { return ""; }
+            if (ma.member_name == "create_array" || ma.member_name == "create_array_with") { return ma.member_name; }
+        }
+        return "";
+    }
+
+    // A copy of the array-constructor call `init` whose callee carries the
+    // EXPLICIT element type `elem` (`create_array(3, 7)` ->
+    // `create_array<i32>(3, 7)`). Fresh callee/call nodes — the AST is shared
+    // by every specialization that replays this body — around the same
+    // argument nodes.
+    fun array_ctor_with_element_type(this, init: mut Expression, elem: mut TypeSpecifier) -> mut Expression {
+        let call: mut FunctionCallExpression = init.function_call;
+        let callee: mut Expression = call.callee.some;
+        let new_callee: mut Option<mut Expression> = new Option<mut Expression>.none();
+        if (callee is Expression.identifier) {
+            let id: mut IdentifierExpression = new IdentifierExpression(callee.identifier.name);
+            id.generic_args.push(elem);
+            new_callee = new Option<mut Expression>.some(new Expression.identifier(id));
+        } else {
+            let ma: mut MemberAccessExpression = callee.member_access;
+            let nma: mut MemberAccessExpression = new MemberAccessExpression();
+            nma.base_expr = ma.base_expr;
+            nma.member_name = ma.member_name;
+            nma.generic_args.push(elem);
+            new_callee = new Option<mut Expression>.some(new Expression.member_access(nma));
+        }
+        let ncall: mut FunctionCallExpression = new FunctionCallExpression();
+        ncall.callee = new_callee;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(call.arguments.size())) {
+            ncall.arguments.push(call.arguments.at(cast<u64>(i)).some);
+            i = i + 1;
+        }
+        let rewritten: mut Expression = new Expression.function_call(ncall);
+        return rewritten;
+    }
+
+    fun bind_statement(mut this, stmt: mut Statement, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         _utils.trace_enter("Enter bind_statement");
         // mut-this core methods (bind_expression / bind_optional_expr /
         // analyze_try_bind) need a mutable SemanticModel: rebind the Option
@@ -826,32 +938,32 @@ class BindBodiesPass {
         let m: mut SemanticModel = this.model.some;
         if (stmt is Statement.expression) {
             if (stmt.expression.expression.is_some()) {
-                let bound_expr: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.expression.expression.some, scope);
+                let bound_expr: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.expression.expression.some, scope);
                 let result: mut BoundExpressionStatement = new BoundExpressionStatement(bound_expr);
-                result.location = stmt.expression.location;
-                return new Option<BoundStatement>.some(new BoundStatement.expression(result));
+                result.location = stmt.expression.location.mutable_copy();
+                return new Option<mut BoundStatement>.some(new BoundStatement.expression(result));
             }
-            let result: mut BoundExpressionStatement = new BoundExpressionStatement(new Option<BoundExpression>.none());
-            result.location = stmt.expression.location;
-            return new Option<BoundStatement>.some(new BoundStatement.expression(result));
+            let result: mut BoundExpressionStatement = new BoundExpressionStatement(new Option<mut BoundExpression>.none());
+            result.location = stmt.expression.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.expression(result));
         }
         if (stmt is Statement.block_expr) {
             if (stmt.block_expr.expression.is_some()) {
-                let bound_expr: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.block_expr.expression.some, scope);
+                let bound_expr: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.block_expr.expression.some, scope);
                 if (bound_expr.is_some()) {
                     if (bound_expr.some is BoundExpression.code_block) {
                         let cb: BoundCodeBlockExpression = bound_expr.some.code_block;
-                        let block_stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+                        let block_stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
                         let i: mut i64 = 0;
                         while (i < cast<i64>(cb.statements.size())) {
                             block_stmts.push(cb.statements.at(cast<u64>(i)).some);
                             i = i + 1;
                         }
                         let result: mut BoundBlockStatement = new BoundBlockStatement(block_stmts, cb.scope);
-                        return new Option<BoundStatement>.some(new BoundStatement.block(result));
+                        return new Option<mut BoundStatement>.some(new BoundStatement.block(result));
                     }
                     let result: mut BoundExpressionStatement = new BoundExpressionStatement(bound_expr);
-                    return new Option<BoundStatement>.some(new BoundStatement.expression(result));
+                    return new Option<mut BoundStatement>.some(new BoundStatement.expression(result));
                 }
             }
         }
@@ -860,7 +972,7 @@ class BindBodiesPass {
                 // E5 RTL port permission matrix + output-write sugar: an
                 // assignment whose target lands on a declared port field.
                 if (this.model.some.port_sugar_suppressed == 0 && stmt.assignment.value.is_some() && stmt.assignment.target.some is Expression.member_access) {
-                    let tma: MemberAccessExpression = stmt.assignment.target.some.member_access;
+                    let tma: mut MemberAccessExpression = stmt.assignment.target.some.member_access;
                     let pai: Option<PortAccessInfo> = m.bind_expressions_pass.resolve_port_access(tma, scope);
                     if (pai.is_some()) {
                         let info: PortAccessInfo = pai.some;
@@ -869,19 +981,19 @@ class BindBodiesPass {
                             this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                 "Compound assignment is not supported on port '" + tma.member_name + "' - use write()/assignment on the output, connect on the input",
                                 stmt.assignment.location);
-                            return new Option<BoundStatement>.none();
+                            return new Option<mut BoundStatement>.none();
                         }
                         if (info.is_input) {
                             this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                 "Cannot write to input port '" + tma.member_name + "' - inputs are wired exclusively through connect",
                                 stmt.assignment.location);
-                            return new Option<BoundStatement>.none();
+                            return new Option<mut BoundStatement>.none();
                         }
                         if (!info.base_is_this) {
                             this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                                 "Cannot drive output port '" + tma.member_name + "' of another module from outside '" + info.class_full_name + "'",
                                 stmt.assignment.location);
-                            return new Option<BoundStatement>.none();
+                            return new Option<mut BoundStatement>.none();
                         }
                         m.bind_expressions_pass.register_body_driver(info, scope);
                         // `this.y = v` desugars to `cast<mut ISink<T>>(this.y).write(v)`
@@ -891,27 +1003,27 @@ class BindBodiesPass {
                         let sink_ts: mut TypeSpecifier = new TypeSpecifier();
                         sink_ts.qualified_parts.push("__builtin");
                         sink_ts.name = "ISink";
-                        sink_ts.generic_args.push(m.bind_expressions_pass.spawn_type_spec(info.payload));
+                        sink_ts.generic_args.push(m.bind_expressions_pass.spawn_type_spec_ex(info.payload, false));
                         sink_ts.is_mutable = true;
                         let cast_node: mut CastExpression = new CastExpression();
-                        cast_node.target_type = new Option<TypeSpecifier>.some(sink_ts);
+                        cast_node.target_type = new Option<mut TypeSpecifier>.some(sink_ts);
                         cast_node.type_name = "ISink";
-                        cast_node.inner = new Option<Expression>.some(stmt.assignment.target.some);
+                        cast_node.inner = new Option<mut Expression>.some(stmt.assignment.target.some);
                         let wma: mut MemberAccessExpression = new MemberAccessExpression();
-                        wma.base_expr = new Option<Expression>.some(new Expression.cast_expr(cast_node));
+                        wma.base_expr = new Option<mut Expression>.some(new Expression.cast_expr(cast_node));
                         wma.member_name = "write";
                         let wcall: mut FunctionCallExpression = new FunctionCallExpression();
-                        wcall.callee = new Option<Expression>.some(new Expression.member_access(wma));
+                        wcall.callee = new Option<mut Expression>.some(new Expression.member_access(wma));
                         wcall.arguments.push(stmt.assignment.value.some);
                         let wes: mut ExpressionStatement = new ExpressionStatement();
-                        wes.expression = new Option<Expression>.some(new Expression.function_call(wcall));
-                        wes.location = stmt.assignment.location;
+                        wes.expression = new Option<mut Expression>.some(new Expression.function_call(wcall));
+                        wes.location = stmt.assignment.location.mutable_copy();
                         return this.bind_statement(new Statement.expression(wes), scope);
                     }
                 }
-                let target: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.target.some, scope);
+                let target: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.target.some, scope);
                 if (stmt.assignment.value.is_some()) {
-                    let value: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.value.some, scope);
+                    let value: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.value.some, scope);
                     let effective_op: mut AssignmentOperator = stmt.assignment.operator_value;
                     // Desugar a compound assignment (target op= value) into a plain
                     // assignment whose RHS reads the target: target = target op value.
@@ -919,17 +1031,17 @@ class BindBodiesPass {
                     // the literal RHS and never read i, producing an infinite loop.
                     let compound_binop: Option<BinaryOperator> = compound_assignment_to_binary_operator(stmt.assignment.operator_value);
                     if (compound_binop.is_some()) {
-                        let operands: mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+                        let operands: mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
                         operands.push(target.some);
                         operands.push(value.some);
                         let operators: mut _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
                         operators.push(compound_binop.some);
-                        let bin_type: BoundType = target.some.get_bound_type();
+                        let bin_type: mut BoundType = target.some.get_bound_type();
                         let desugared: mut BoundBinaryExpression = new BoundBinaryExpression(bin_type, operators, operands);
-                        value = new Option<BoundExpression>.some(new BoundExpression.binary(desugared));
+                        value = new Option<mut BoundExpression>.some(new BoundExpression.binary(desugared));
                         effective_op = new AssignmentOperator.Assign();
                     }
-                    let value_type: BoundType = target.some.get_bound_type();
+                    let value_type: mut BoundType = target.some.get_bound_type();
                     // Binding mutability check: cannot reassign an immutable variable.
                     // For `let x: i32`, `x = ...` is rejected (binding is immutable).
                     // `let x: mut i32` makes the binding mutable (BabyPenguin conflates
@@ -958,9 +1070,9 @@ class BindBodiesPass {
                         // copy under value-copy semantics — reject at compile
                         // time (mirrors the BabyPenguin ICodeContainer check).
                         if (ma.base_expr.is_some()) {
-                            let chain_base: Option<BoundExpression> = this.chain_root_base(ma.base_expr);
+                            let chain_base: Option<mut BoundExpression> = this.chain_root_base(ma.base_expr);
                             if (chain_base.is_some()) {
-                                let cb: BoundExpression = chain_base.some;
+                                let cb: mut BoundExpression = chain_base.some;
                                 let non_lvalue: bool = cb is BoundExpression.function_call
                                     || cb is BoundExpression.cast_expr
                                     || cb is BoundExpression.new_expr
@@ -973,15 +1085,24 @@ class BindBodiesPass {
                             }
                         }
                         if (ma.base_expr.is_some() && ma.member_symbol.is_some()) {
-                            let ms: BoundSymbol = ma.member_symbol.some;
+                            let ms: mut BoundSymbol = ma.member_symbol.some;
                             if (ms is BoundSymbol.variable && ms.variable.variable_kind is VariableSymbolKind.Field) {
-                                // Skip check for `this.xxx` assignments (constructor/method init)
+                                // Skip the check for `this.xxx` assignments only when
+                                // `this` is a MUTABLE receiver — a constructor
+                                // (`fun new(mut this, ...)`) or a `mut this` method
+                                // initializing/writing its own fields. A method with
+                                // an IMMUTABLE receiver (`fun touch(this)`) may not
+                                // write the receiver's Auto field even when spelled
+                                // `this.f`: the write lands in an object the caller
+                                // may hold immutably, so it falls through to the
+                                // effective-mutability check below.
                                 let is_this_assign: mut bool = false;
                                 if (ma.base_expr.some is BoundExpression.identifier) {
                                     let base_id: BoundIdentifierExpression = ma.base_expr.some.identifier;
                                     if (base_id.symbol.is_some()) {
                                         if (base_id.symbol.some is BoundSymbol.variable) {
-                                            if (base_id.symbol.some.variable.name == "this") {
+                                            let this_sym: mut BoundVariableSymbol = base_id.symbol.some.variable;
+                                            if (this_sym.name == "this" && this_sym.is_mutable) {
                                                 is_this_assign = true;
                                             }
                                         }
@@ -1000,59 +1121,51 @@ class BindBodiesPass {
                             }
                         }
                     }
+                    // Assignment compatibility (SemanticModel.check_store_type):
+                    // the stored value must be of the target's type or
+                    // implicitly convertible to it — `x = "text"` into an i64,
+                    // `x = b` between unrelated classes, an i64 into an i32
+                    // are all E_TYPE_MISMATCH; a literal is judged by its
+                    // value and adopts the target's type. The mutability
+                    // diagnostics of this statement (above and below) are not
+                    // affected: it re-types literals only, and only for
+                    // primitive targets, which those never look at. (A compound
+                    // assignment was desugared above into `x = x + v`, whose
+                    // right-hand side carries the target's type already.)
+                    if (effective_op is AssignmentOperator.Assign) {
+                        value = new Option<mut BoundExpression>.some(this.model.some.check_store_type(
+                            new StoreSite.assignment(), value.some, target.some.get_bound_type(),
+                            this.assignment_target_name(target.some), 0, stmt.assignment.location));
+                    }
                     if (target.some is BoundExpression.identifier) {
                         if (target.some.identifier.symbol.is_some()) {
-                            // Reference type mutability compatibility: for explicit
-                            // IReferenceType types, the value's mutability must match
-                            // the target's binding mutability. When the value is a
-                            // variable reference, its BINDING mutability is
-                            // authoritative (BabyPenguin: `let mut a = new Ref(1)` is an
-                            // immutable binding even though the new-expression's type
-                            // is mutable), so an immutable binding assigned to a
-                            // mutable target fails E_MUTABILITY.
-                            if (value.is_some() && (this.model.some.classify_value_types_pass.is_iref_type(value_type) || value_type.kind is TypeKind.ArrayKind)) {
-                                let val_type: BoundType = value.some.get_bound_type();
-                                let target_mut: Mutability = value_type.mutability;
-                                let val_mut: mut Mutability = val_type.mutability;
-                                if (value.some is BoundExpression.identifier) {
-                                    let v_id: BoundIdentifierExpression = value.some.identifier;
-                                    if (v_id.symbol.is_some()) {
-                                        if (v_id.symbol.some is BoundSymbol.variable) {
-                                            if (!v_id.symbol.some.variable.is_mutable) {
-                                                val_mut = new Mutability.Immutable();
-                                            }
-                                        }
-                                    }
-                                }
-                                if (target_mut is Mutability.Mutable && val_mut is Mutability.Immutable) {
-                                    this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
-                                        "Cannot assign immutable value to mutable variable (assignment to " + value_type.display_name() + ")",
-                                        stmt.assignment.location);
-                                }
-                            }
+                            // The immut -> mut direction of this store is judged by
+                            // SemanticModel.check_store_type (StoreSite.assignment)
+                            // above, on the TYPE view of both sides — no separate
+                            // binding-based check here (F7 unified the rule).
                             let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(target, target.some.identifier.symbol, effective_op, value, value_type);
-                            result.location = stmt.assignment.location;
+                            result.location = stmt.assignment.location.mutable_copy();
                             return this.maybe_net_write_hook(new BoundStatement.assignment(result), target, stmt.assignment, scope);
                         }
                     }
-                    let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(target, new Option<BoundSymbol>.none(), effective_op, value, value_type);
-                    result.location = stmt.assignment.location;
+                    let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(target, new Option<mut BoundSymbol>.none(), effective_op, value, value_type);
+                    result.location = stmt.assignment.location.mutable_copy();
                     return this.maybe_net_write_hook(new BoundStatement.assignment(result), target, stmt.assignment, scope);
                 }
-                let value_type: BoundType = target.some.get_bound_type();
-                let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(target, new Option<BoundSymbol>.none(), stmt.assignment.operator_value, new Option<BoundExpression>.none(), value_type);
-                result.location = stmt.assignment.location;
-                return new Option<BoundStatement>.some(new BoundStatement.assignment(result));
+                let value_type: mut BoundType = target.some.get_bound_type();
+                let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(target, new Option<mut BoundSymbol>.none(), stmt.assignment.operator_value, new Option<mut BoundExpression>.none(), value_type);
+                result.location = stmt.assignment.location.mutable_copy();
+                return new Option<mut BoundStatement>.some(new BoundStatement.assignment(result));
             }
             if (stmt.assignment.value.is_some()) {
-                let value: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.value.some, scope);
-                let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(new Option<BoundExpression>.none(), new Option<BoundSymbol>.none(), stmt.assignment.operator_value, value, new BoundType());
-                result.location = stmt.assignment.location;
-                return new Option<BoundStatement>.some(new BoundStatement.assignment(result));
+                let value: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.assignment.value.some, scope);
+                let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(new Option<mut BoundExpression>.none(), new Option<mut BoundSymbol>.none(), stmt.assignment.operator_value, value, new BoundType());
+                result.location = stmt.assignment.location.mutable_copy();
+                return new Option<mut BoundStatement>.some(new BoundStatement.assignment(result));
             }
-            let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(new Option<BoundExpression>.none(), new Option<BoundSymbol>.none(), stmt.assignment.operator_value, new Option<BoundExpression>.none(), new BoundType());
-            result.location = stmt.assignment.location;
-            return new Option<BoundStatement>.some(new BoundStatement.assignment(result));
+            let result: mut BoundAssignmentStatement = new BoundAssignmentStatement(new Option<mut BoundExpression>.none(), new Option<mut BoundSymbol>.none(), stmt.assignment.operator_value, new Option<mut BoundExpression>.none(), new BoundType());
+            result.location = stmt.assignment.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.assignment(result));
         }
         if (stmt is Statement.if_stmt) {
             if (stmt.if_stmt.condition.is_some() && stmt.if_stmt.condition.some is Expression.try_bind) {
@@ -1060,58 +1173,67 @@ class BindBodiesPass {
             }
             // P2 condition-region: pattern variables from `&&` chains in the
             // condition are visible in the then-branch only.
-            let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<BoundScope>.some(scope));
+            let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<mut BoundScope>.some(scope));
             cond_region.is_region = true;
             cond_region.is_condition_region = true;
-            let condition: Option<BoundExpression> = m.bind_expressions_pass.bind_optional_expr(stmt.if_stmt.condition, cond_region);
-            let then_stmt: Option<BoundStatement> = this.bind_optional_stmt(stmt.if_stmt.then_statement, cond_region);
-            let else_stmt: Option<BoundStatement> = this.bind_optional_stmt(stmt.if_stmt.else_statement, scope);
+            let condition: Option<mut BoundExpression> = m.bind_expressions_pass.bind_optional_expr(stmt.if_stmt.condition, cond_region);
+            let then_stmt: Option<mut BoundStatement> = this.bind_optional_stmt(stmt.if_stmt.then_statement, cond_region);
+            let else_stmt: Option<mut BoundStatement> = this.bind_optional_stmt(stmt.if_stmt.else_statement, scope);
             let result: mut BoundIfStatement = new BoundIfStatement(condition, then_stmt, else_stmt);
-            result.location = stmt.if_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.if_stmt(result));
+            result.location = stmt.if_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.if_stmt(result));
         }
         if (stmt is Statement.while_stmt) {
             if (stmt.while_stmt.condition.is_some() && stmt.while_stmt.condition.some is Expression.try_bind) {
                 return this.bind_try_bind_while_stmt(stmt.while_stmt, scope);
             }
-            let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<BoundScope>.some(scope));
+            let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<mut BoundScope>.some(scope));
             cond_region.is_region = true;
             cond_region.is_condition_region = true;
-            let condition: Option<BoundExpression> = m.bind_expressions_pass.bind_optional_expr(stmt.while_stmt.condition, cond_region);
-            let body: Option<BoundStatement> = this.bind_optional_stmt(stmt.while_stmt.body, cond_region);
+            let condition: Option<mut BoundExpression> = m.bind_expressions_pass.bind_optional_expr(stmt.while_stmt.condition, cond_region);
+            let body: Option<mut BoundStatement> = this.bind_optional_stmt(stmt.while_stmt.body, cond_region);
             let result: mut BoundWhileStatement = new BoundWhileStatement(condition, body);
-            result.location = stmt.while_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.while_stmt(result));
+            result.location = stmt.while_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.while_stmt(result));
         }
         if (stmt is Statement.return_stmt) {
             if (stmt.return_stmt.value.is_some()) {
-                let value: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.return_stmt.value.some, scope);
+                let value: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.return_stmt.value.some, scope);
+                // A literal return value takes the function's declared return
+                // type (SemanticModel.value_as_target_type — a re-typing only:
+                // pass 9 reports the mismatches, this just lets the IR layer
+                // emit the constant in the return type).
                 if (value.is_some()) {
-                    let ret_type: BoundType = value.some.get_bound_type();
+                    if (this.model.some.current_return_type.is_some()) {
+                        value = new Option<mut BoundExpression>.some(this.model.some.value_as_target_type(value.some, this.model.some.current_return_type.some));
+                    }
+                }
+                if (value.is_some()) {
+                    let ret_type: mut BoundType = value.some.get_bound_type();
                     let result: mut BoundReturnStatement = new BoundReturnStatement(value, ret_type);
-                    result.location = stmt.return_stmt.location;
-                    return new Option<BoundStatement>.some(new BoundStatement.return_stmt(result));
+                    result.location = stmt.return_stmt.location.mutable_copy();
+                    return new Option<mut BoundStatement>.some(new BoundStatement.return_stmt(result));
                 }
             }
-            let result: mut BoundReturnStatement = new BoundReturnStatement(new Option<BoundExpression>.none(), new BoundType());
-            result.location = stmt.return_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.return_stmt(result));
+            let result: mut BoundReturnStatement = new BoundReturnStatement(new Option<mut BoundExpression>.none(), new BoundType());
+            result.location = stmt.return_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.return_stmt(result));
         }
         if (stmt is Statement.break_stmt) {
             if (stmt.break_stmt.value.is_some()) {
-                let value: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.break_stmt.value.some, scope);
+                let value: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.break_stmt.value.some, scope);
                 let result: mut BoundBreakStatement = new BoundBreakStatement(value);
-                result.location = stmt.break_stmt.location;
-                return new Option<BoundStatement>.some(new BoundStatement.break_stmt(result));
+                result.location = stmt.break_stmt.location.mutable_copy();
+                return new Option<mut BoundStatement>.some(new BoundStatement.break_stmt(result));
             }
-            let result: mut BoundBreakStatement = new BoundBreakStatement(new Option<BoundExpression>.none());
-            result.location = stmt.break_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.break_stmt(result));
+            let result: mut BoundBreakStatement = new BoundBreakStatement(new Option<mut BoundExpression>.none());
+            result.location = stmt.break_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.break_stmt(result));
         }
         if (stmt is Statement.continue_stmt) {
             let result: mut BoundContinueStatement = new BoundContinueStatement();
-            result.location = stmt.continue_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.continue_stmt(result));
+            result.location = stmt.continue_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.continue_stmt(result));
         }
         if (stmt is Statement.let_decl) {
             let var_sym: mut BoundVariableSymbol = new BoundVariableSymbol();
@@ -1125,21 +1247,28 @@ class BindBodiesPass {
                     var_sym.is_mutable = true;
                 }
             }
-            var_sym.location = stmt.let_decl.location;
+            var_sym.location = stmt.let_decl.location.mutable_copy();
             if (stmt.let_decl.initializer.is_some()) {
-                let initializer: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(stmt.let_decl.initializer.some, scope);
-                if (initializer.is_some()) {
-                    let init_type: BoundType = initializer.some.get_bound_type();
-                    if (stmt.let_decl.variable_name == "v") {
-                        let tdname: mut string = "?";
-                        if (init_type.type_definition.is_some()) {
-                            tdname = init_type.type_definition.some.get_name();
+                let init_ast: mut Expression = stmt.let_decl.initializer.some;
+                // `let a : array<T> = create_array(3, 7)`: the annotation names
+                // the element type, so the constructor binds as the explicit
+                // `create_array<T>(3, 7)` (decided on the spelling of the
+                // annotation; the annotation itself is resolved where it
+                // always was, after the initializer). Otherwise T is inferred
+                // from the literal (i64), and the array<i64> is not assignable
+                // to the declared array<i32> — BabyPenguin takes the element
+                // type from the typed target the same way.
+                if (stmt.let_decl.type_spec.is_some()) {
+                    let ts: mut TypeSpecifier = stmt.let_decl.type_spec.some;
+                    if (cast<i64>(ts.qualified_parts.size()) == 0 && ts.name == "array" && cast<i64>(ts.generic_args.size()) == 1) {
+                        if (this.bare_array_ctor_name(init_ast) != "") {
+                            init_ast = this.array_ctor_with_element_type(init_ast, ts.generic_args.at(cast<u64>(0)).some);
                         }
-                        let vtag: mut string = "?";
-                        if (initializer.some is BoundExpression.literal) { vtag = "literal"; }
-                        if (initializer.some is BoundExpression.function_call) { vtag = "call"; }
-                        if (initializer.some is BoundExpression.member_access) { vtag = "member"; }
                     }
+                }
+                let initializer: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(init_ast, scope);
+                if (initializer.is_some()) {
+                    let init_type: mut BoundType = initializer.some.get_bound_type();
                     let decl_type: mut BoundType = initializer.some.get_bound_type();
                     // Inference (no type_spec): the binding's mutability AND the
                     // inferred type's mutability are both determined by the
@@ -1163,6 +1292,18 @@ class BindBodiesPass {
                     if (stmt.let_decl.type_spec.is_some()) {
                         let resolved: mut BoundType = this.model.some.resolve_type_specifier(stmt.let_decl.type_spec.some, scope);
                         decl_type = resolved;
+                        // Assignment compatibility: the initializer must be of
+                        // the declared type or implicitly convertible to it
+                        // (BabyPenguin: `Cant assign type X to type Y`); a
+                        // literal is judged by its value and adopts the
+                        // declared type. (`init_type` keeps the type the
+                        // initializer was bound with: the mutability rule below
+                        // only reads it for reference / array targets, and the
+                        // numeric-widening block re-reads the stored
+                        // expression's type.)
+                        initializer = new Option<mut BoundExpression>.some(this.model.some.check_store_type(
+                            new StoreSite.let_init(), initializer.some, decl_type,
+                            stmt.let_decl.variable_name, 0, stmt.let_decl.location));
                         // Implicit value-type -> interface conversion on binding
                         // BOXES (copies): the interface value is an independent
                         // box, so later mutation of either side is not visible
@@ -1172,76 +1313,39 @@ class BindBodiesPass {
                         // interface calls would write through).
                         if (decl_type.kind is TypeKind.InterfaceKind && init_type.is_value_type()) {
                             let box_cast: BoundCastExpression = m.bind_expressions_pass.build_cast_bound(initializer.some, decl_type);
-                            initializer = new Option<BoundExpression>.some(new BoundExpression.cast_expr(box_cast));
+                            initializer = new Option<mut BoundExpression>.some(new BoundExpression.cast_expr(box_cast));
                         }
                     }
-                    // Reference type mutability compatibility: `let b: mut Ref = a`
-                    // where `a` is an immutable binding must fail E_MUTABILITY (an
-                    // IReferenceType value aliases, so imm→mut would allow mutating
-                    // shared state). A fresh mutable expression (`new Ref(...)`) is
-                    // allowed, and value types (ICopy) copy so they are exempt.
-                    // Only applies to EXPLICIT type annotations (`let b: mut T = ...`):
-                    // an inferred `let mut x = <expr>` always lifts the type to mutable
-                    // (per the new mutability semantics), so the init's own mutability
-                    // must not fail the binding (e.g. macro-generated
-                    // `let mut _map = _f.as_object()` where as_object returns a
-                    // non-mut type).
-                    if (stmt.let_decl.type_spec.is_some() && (this.model.some.classify_value_types_pass.is_iref_type(decl_type) || decl_type.kind is TypeKind.ArrayKind)) {
-                        let target_mut: Mutability = decl_type.mutability;
-                        let val_mut: mut Mutability = init_type.mutability;
-                        if (initializer.some is BoundExpression.identifier) {
-                            let v_id: BoundIdentifierExpression = initializer.some.identifier;
-                            if (v_id.symbol.is_some()) {
-                                if (v_id.symbol.some is BoundSymbol.variable) {
-                                    if (!v_id.symbol.some.variable.is_mutable) {
-                                        val_mut = new Mutability.Immutable();
-                                    }
-                                }
-                            }
-                        }
-                        if (target_mut is Mutability.Mutable && val_mut is Mutability.Immutable) {
-                            this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
-                                "Cannot assign immutable value to mutable variable (let-decl of " + decl_type.display_name() + ")",
-                                stmt.let_decl.location);
-                        }
-                    }
-                    // Numeric coercion for non-literal initializers: literals
-                    // are already re-typed by the IR layer (emit_const_direct
-                    // emits the constant in the declared register type), but an
-                    // expression like unary `-3.5` binds as f64 — `let x: f32 =
-                    // -3.5` would otherwise ASSIGN a double to a float register
-                    // and LLVMEmitter.coerce_operand would emit an invalid
-                    // `zext double to float`. Wrap it in an explicit numeric
-                    // cast (lowers to fptrunc/fpext/sitofp/fptosi/trunc/zext
-                    // via LLVMEmitter.cast_op). Skip combinations cast_op does
-                    // not support (e.g. i8/i16 <-> float/double) rather than
-                    // risk new invalid IR.
+                    // The immut -> mut direction of this `let` is judged by
+                    // SemanticModel.check_store_type (StoreSite.let_init) above,
+                    // on the TYPE view of both sides (F7 unified the rule).
+                    // Numeric widening for non-literal initializers: an
+                    // expression like an i32 variable binds with its own type —
+                    // `let x: f64 = i` would otherwise ASSIGN an i32 to a
+                    // double register and LLVMEmitter.coerce_operand would
+                    // emit an invalid `zext i32 to double`. Wrap it in an
+                    // explicit numeric cast (lowers to fptrunc/fpext/sitofp/
+                    // fptosi/trunc/zext via LLVMEmitter.cast_op). Skip
+                    // combinations cast_op does not support (e.g. i8/i16 <->
+                    // float/double) rather than risk new invalid IR. Plain
+                    // literals skip it (emit_const_direct emits the constant in
+                    // the declared register type), and the assignment-
+                    // compatibility check above has already re-typed every
+                    // literal — `-3.5` included — to the declared type and
+                    // rejected every narrowing.
                     if (stmt.let_decl.type_spec.is_some()) {
                         if (!(initializer.some is BoundExpression.literal)) {
-                            if (this.model.some.is_numeric_primitive_type(init_type)
+                            // Read off the stored expression itself: the check
+                            // above may have re-typed a literal under a unary
+                            // minus/plus (`-3.5` into an f32 is f32 already).
+                            let store_type: mut BoundType = initializer.some.get_bound_type();
+                            if (this.model.some.is_numeric_primitive_type(store_type)
                                 && this.model.some.is_numeric_primitive_type(decl_type)
-                                && !init_type.is_same_type(decl_type)
-                                && this.model.some.numeric_cast_supported(init_type.primitive, decl_type.primitive)) {
+                                && !store_type.is_same_type(decl_type)
+                                && this.model.some.numeric_cast_supported(store_type.primitive, decl_type.primitive)) {
                                 let num_cast: mut BoundCastExpression = new BoundCastExpression(decl_type, decl_type, initializer, true);
-                                initializer = new Option<BoundExpression>.some(new BoundExpression.cast_expr(num_cast));
+                                initializer = new Option<mut BoundExpression>.some(new BoundExpression.cast_expr(num_cast));
                             }
-                        }
-                    }
-                    // Function-type bindings are checked structurally: the
-                    // initializer's fun type must match the declared one
-                    // (`fun<i32>` into `fun<void>` is E_TYPE_MISMATCH). The
-                    // only widening allowed is fun -> async_fun with the same
-                    // signature (can_implicitly_cast rule).
-                    if (stmt.let_decl.type_spec.is_some()
-                        && decl_type.kind is TypeKind.FunctionKind
-                        && init_type.kind is TypeKind.FunctionKind) {
-                        if (!init_type.is_same_type(decl_type)
-                            && !this.model.some.type_registry.can_implicitly_cast(init_type, decl_type)) {
-                            this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
-                                "Cannot initialize " + stmt.let_decl.variable_name + " of type "
-                                + decl_type.display_name() + " with a value of type "
-                                + init_type.display_name(),
-                                stmt.let_decl.location);
                         }
                     }
                     var_sym.bound_type = decl_type;
@@ -1266,11 +1370,11 @@ class BindBodiesPass {
                         }
                     }
                     let result: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-                        new Option<BoundVariableSymbol>.some(var_sym),
-                        initializer, decl_type, new Option<BoundScope>.some(scope));
-                    result.location = stmt.let_decl.location;
+                        new Option<mut BoundVariableSymbol>.some(var_sym),
+                        initializer, decl_type, new Option<mut BoundScope>.some(scope));
+                    result.location = stmt.let_decl.location.mutable_copy();
                     scope.add_symbol(new BoundSymbol.variable(var_sym));
-                    return new Option<BoundStatement>.some(new BoundStatement.let_decl(result));
+                    return new Option<mut BoundStatement>.some(new BoundStatement.let_decl(result));
                 }
             }
             // No initializer: resolve type from type_specifier if available
@@ -1280,53 +1384,59 @@ class BindBodiesPass {
             }
             var_sym.bound_type = decl_type;
             let result: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-                new Option<BoundVariableSymbol>.some(var_sym),
-                new Option<BoundExpression>.none(), decl_type, new Option<BoundScope>.some(scope));
-            result.location = stmt.let_decl.location;
+                new Option<mut BoundVariableSymbol>.some(var_sym),
+                new Option<mut BoundExpression>.none(), decl_type, new Option<mut BoundScope>.some(scope));
+            result.location = stmt.let_decl.location.mutable_copy();
             scope.add_symbol(new BoundSymbol.variable(var_sym));
-            return new Option<BoundStatement>.some(new BoundStatement.let_decl(result));
+            return new Option<mut BoundStatement>.some(new BoundStatement.let_decl(result));
         }
         if (stmt is Statement.for_stmt) {
-            let fs: ForStatement = stmt.for_stmt;
+            let fs: mut ForStatement = stmt.for_stmt;
             let loc: SourceLocation = fs.location;
 
             // Create for scope
-            let for_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<for>", scope.full_name + ".<for>", new Option<BoundScope>.some(scope));
+            let for_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<for>", scope.full_name + ".<for>", new Option<mut BoundScope>.some(scope));
 
-            // The iteration method is chosen from the loop variable's mutability:
-            //   let x         -> iter()      (read-only path)
-            //   let x : mut T -> iter_mut()  (mutable path)
-            //   let mut x     -> iter_mut()
+            // A for loop ALWAYS desugars to iter() — the read-only iterator
+            // path. A mutable iterator must be requested explicitly by the user
+            // (`for (let x : mut T in c.iter_mut())`): the loop variable's
+            // mutability no longer selects the iteration method (F3-B / R2).
+            // It only makes the binding reassignable and, over reference-type
+            // elements, requires a mutable element view (R3 after step 7).
             let loop_mutable: bool = fs.is_mutable || (fs.type_spec.is_some() && fs.type_spec.some.is_mutable);
 
             // 1. Bind the iterable expression to learn its type.
-            let bound_iterable: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(fs.iterable.some, for_scope);
+            let bound_iterable: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(fs.iterable.some, for_scope);
             if (bound_iterable.is_none()) {
-                return new Option<BoundStatement>.none();
+                return new Option<mut BoundStatement>.none();
             }
             let iterable_type: mut BoundType = bound_iterable.some.get_bound_type();
 
-            let bound_iter_call: mut Option<BoundExpression> = new Option<BoundExpression>.none();
+            let bound_iter_call: mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
             let iter_type: mut BoundType = this.model.some.type_registry.make_error_type();
             if (this.model.some.classify_value_types_pass.is_iterator_type(iterable_type)) {
                 // Already an iterator — use it directly (no extra .iter() wrap).
                 bound_iter_call = bound_iterable;
                 iter_type = iterable_type;
             } else {
-                // A genuine iterable: desugar to iter()/iter_mut(). The iterable must
-                // provide the chosen method, otherwise the type is not iterable.
-                let method_name: string = if (loop_mutable) { "iter_mut" } else { "iter" };
-                let ast_iter_ma: Expression = new Expression.member_access(new MemberAccessExpression());
-                ast_iter_ma.member_access.base_expr = fs.iterable;
-                ast_iter_ma.member_access.member_name = method_name;
-                let ast_iter_call: Expression = new Expression.function_call(new FunctionCallExpression());
-                ast_iter_call.function_call.callee = new Option<Expression>.some(ast_iter_ma);
-                let b: mut Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_iter_call, for_scope);
+                // A genuine iterable: desugar to iter(). The iterable must
+                // provide it, otherwise the type is not iterable.
+                let method_name: string = "iter";
+                // fill the node FIRST, then wrap into the enum: Auto fields
+                // cannot be assigned through an enum-payload view on the EP side
+                let iter_ma: mut MemberAccessExpression = new MemberAccessExpression();
+                iter_ma.base_expr = fs.iterable;
+                iter_ma.member_name = method_name;
+                let ast_iter_ma: mut Expression = new Expression.member_access(iter_ma);
+                let iter_fc: mut FunctionCallExpression = new FunctionCallExpression();
+                iter_fc.callee = new Option<mut Expression>.some(ast_iter_ma);
+                let ast_iter_call: mut Expression = new Expression.function_call(iter_fc);
+                let b: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_iter_call, for_scope);
                 if (b.is_none()) {
                     this.model.some.report_error(new ErrorCode.E_ITERATOR_INVALID(),
                         "Type '" + iterable_type.display_name() + "' is not iterable (missing '" + method_name + "' method)",
                         loc);
-                    return new Option<BoundStatement>.none();
+                    return new Option<mut BoundStatement>.none();
                 }
                 bound_iter_call = b;
                 let it_tmp: mut BoundType = bound_iter_call.some.get_bound_type();
@@ -1342,20 +1452,22 @@ class BindBodiesPass {
             iter_sym.bound_type = iter_type.with_mutability(new Mutability.Mutable());
             iter_sym.is_mutable = true;
             iter_sym.variable_kind = new VariableSymbolKind.Local();
-            iter_sym.location = loc;
+            iter_sym.location = loc.mutable_copy();
             for_scope.add_symbol(new BoundSymbol.variable(iter_sym));
 
             // 3. Build __iter.next() call
-            let ast_iter_ident: Expression = new Expression.identifier(new IdentifierExpression("__iter"));
-            let ast_next_ma: Expression = new Expression.member_access(new MemberAccessExpression());
-            ast_next_ma.member_access.base_expr = new Option<Expression>.some(ast_iter_ident);
-            ast_next_ma.member_access.member_name = "next";
-            let ast_next_call: Expression = new Expression.function_call(new FunctionCallExpression());
-            ast_next_call.function_call.callee = new Option<Expression>.some(ast_next_ma);
-            let bound_next_call: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_next_call, for_scope);
+            let ast_iter_ident: mut Expression = new Expression.identifier(new IdentifierExpression("__iter"));
+            let next_ma: mut MemberAccessExpression = new MemberAccessExpression();
+            next_ma.base_expr = new Option<mut Expression>.some(ast_iter_ident);
+            next_ma.member_name = "next";
+            let ast_next_ma: mut Expression = new Expression.member_access(next_ma);
+            let next_fc: mut FunctionCallExpression = new FunctionCallExpression();
+            next_fc.callee = new Option<mut Expression>.some(ast_next_ma);
+            let ast_next_call: mut Expression = new Expression.function_call(next_fc);
+            let bound_next_call: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_next_call, for_scope);
 
             if (bound_next_call.is_none()) {
-                return new Option<BoundStatement>.none();
+                return new Option<mut BoundStatement>.none();
             }
             let opt_type: mut BoundType = bound_next_call.some.get_bound_type();
 
@@ -1366,23 +1478,26 @@ class BindBodiesPass {
             opt_sym.bound_type = opt_type;
             opt_sym.is_mutable = true;
             opt_sym.variable_kind = new VariableSymbolKind.Local();
-            opt_sym.location = loc;
+            opt_sym.location = loc.mutable_copy();
             for_scope.add_symbol(new BoundSymbol.variable(opt_sym));
 
             // 5. Build __opt.is_none() call (for break condition)
-            let ast_opt_ident: Expression = new Expression.identifier(new IdentifierExpression("__opt"));
-            let ast_isnone_ma: Expression = new Expression.member_access(new MemberAccessExpression());
-            ast_isnone_ma.member_access.base_expr = new Option<Expression>.some(ast_opt_ident);
-            ast_isnone_ma.member_access.member_name = "is_none";
-            let ast_isnone_call: Expression = new Expression.function_call(new FunctionCallExpression());
-            ast_isnone_call.function_call.callee = new Option<Expression>.some(ast_isnone_ma);
-            let bound_isnone_call: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_isnone_call, for_scope);
+            let ast_opt_ident: mut Expression = new Expression.identifier(new IdentifierExpression("__opt"));
+            let isnone_ma: mut MemberAccessExpression = new MemberAccessExpression();
+            isnone_ma.base_expr = new Option<mut Expression>.some(ast_opt_ident);
+            isnone_ma.member_name = "is_none";
+            let ast_isnone_ma: mut Expression = new Expression.member_access(isnone_ma);
+            let isnone_fc: mut FunctionCallExpression = new FunctionCallExpression();
+            isnone_fc.callee = new Option<mut Expression>.some(ast_isnone_ma);
+            let ast_isnone_call: mut Expression = new Expression.function_call(isnone_fc);
+            let bound_isnone_call: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_isnone_call, for_scope);
 
             // 6. Build __opt.some (for loop variable initialization)
-            let ast_opt_some_ma: Expression = new Expression.member_access(new MemberAccessExpression());
-            ast_opt_some_ma.member_access.base_expr = new Option<Expression>.some(ast_opt_ident);
-            ast_opt_some_ma.member_access.member_name = "some";
-            let bound_opt_some: Option<BoundExpression> = m.bind_expressions_pass.bind_expression(ast_opt_some_ma, for_scope);
+            let some_ma: mut MemberAccessExpression = new MemberAccessExpression();
+            some_ma.base_expr = new Option<mut Expression>.some(ast_opt_ident);
+            some_ma.member_name = "some";
+            let ast_opt_some_ma: mut Expression = new Expression.member_access(some_ma);
+            let bound_opt_some: mut Option<mut BoundExpression> = m.bind_expressions_pass.bind_expression(ast_opt_some_ma, for_scope);
 
             // 7. Determine element type
             let elem_type: mut BoundType;
@@ -1393,8 +1508,29 @@ class BindBodiesPass {
                 elem_type = new BoundType();
             }
 
+            // 7b. R3: a mutable loop variable needs either a MUTABLE element
+            // view (`List<mut T>`, an iterator yielding `mut T`) or a VALUE-type
+            // element (the loop variable is then a mutable COPY). Over an
+            // immutable REFERENCE-type element it is a compile error: the body
+            // would hold a writable view of an object the container exposes
+            // read-only. An undecidable element type (unresolved generic
+            // parameter, error recovery) is NOT judged.
+            if (loop_mutable) {
+                let elem_decidable: bool = !(elem_type.kind is TypeKind.ErrorKind)
+                    && !(elem_type.kind is TypeKind.TypeReferenceKind);
+                if (elem_decidable
+                    && !(elem_type.mutability is Mutability.Mutable)
+                    && !elem_type.is_value_type()) {
+                    this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                        "Mutable for-loop variable '" + fs.variable_name + "' over an immutable reference-type element "
+                        + elem_type.display_name()
+                        + ": a mutable loop variable requires a mutable element type (use a container of `mut T`) or an explicit `.iter_mut()`",
+                        loc);
+                }
+            }
+
             // 8. Create body scope for loop variable
-            let body_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<for_body>", for_scope.full_name + ".<for_body>", new Option<BoundScope>.some(for_scope));
+            let body_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<for_body>", for_scope.full_name + ".<for_body>", new Option<mut BoundScope>.some(for_scope));
 
             // 9. Create loop variable. The declared type (if any) is authoritative for
             // the binding — including its mutability (`let x : mut Foo`); otherwise the
@@ -1410,110 +1546,113 @@ class BindBodiesPass {
             loop_sym.bound_type = loop_var_type;
             loop_sym.is_mutable = fs.is_mutable;
             loop_sym.variable_kind = new VariableSymbolKind.Local();
-            loop_sym.location = loc;
+            loop_sym.location = loc.mutable_copy();
             body_scope.add_symbol(new BoundSymbol.variable(loop_sym));
 
             // 10. Bind original body
-            let bound_body: Option<BoundStatement> = this.bind_optional_stmt(fs.body, body_scope);
+            let bound_body: Option<mut BoundStatement> = this.bind_optional_stmt(fs.body, body_scope);
 
             // 11. Build advance assignment: __opt = __iter.next()
-            let ast_iter_ident2: Expression = new Expression.identifier(new IdentifierExpression("__iter"));
-            let ast_next_ma2: Expression = new Expression.member_access(new MemberAccessExpression());
-            ast_next_ma2.member_access.base_expr = new Option<Expression>.some(ast_iter_ident2);
-            ast_next_ma2.member_access.member_name = "next";
-            let ast_next_call2: Expression = new Expression.function_call(new FunctionCallExpression());
-            ast_next_call2.function_call.callee = new Option<Expression>.some(ast_next_ma2);
-            let ast_assign: Statement = new Statement.assignment(new AssignmentStatement());
-            ast_assign.assignment.target = new Option<Expression>.some(new Expression.identifier(new IdentifierExpression("__opt")));
-            ast_assign.assignment.operator_value = new AssignmentOperator.Assign();
-            ast_assign.assignment.value = new Option<Expression>.some(ast_next_call2);
-            ast_assign.assignment.location = loc;
-            let bound_advance: Option<BoundStatement> = this.bind_statement(ast_assign, for_scope);
+            let ast_iter_ident2: mut Expression = new Expression.identifier(new IdentifierExpression("__iter"));
+            let next_ma2: mut MemberAccessExpression = new MemberAccessExpression();
+            next_ma2.base_expr = new Option<mut Expression>.some(ast_iter_ident2);
+            next_ma2.member_name = "next";
+            let ast_next_ma2: mut Expression = new Expression.member_access(next_ma2);
+            let next_fc2: mut FunctionCallExpression = new FunctionCallExpression();
+            next_fc2.callee = new Option<mut Expression>.some(ast_next_ma2);
+            let ast_next_call2: mut Expression = new Expression.function_call(next_fc2);
+            let assign_stmt: mut AssignmentStatement = new AssignmentStatement();
+            assign_stmt.target = new Option<mut Expression>.some(new Expression.identifier(new IdentifierExpression("__opt")));
+            assign_stmt.operator_value = new AssignmentOperator.Assign();
+            assign_stmt.value = new Option<mut Expression>.some(ast_next_call2);
+            assign_stmt.location = loc.mutable_copy();
+            let ast_assign: mut Statement = new Statement.assignment(assign_stmt);
+            let bound_advance: Option<mut BoundStatement> = this.bind_statement(ast_assign, for_scope);
 
             // 12. Build inner body block
-            let inner_stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+            let inner_stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
             // let x = __opt.some
             let loop_let_stmt: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-                new Option<BoundVariableSymbol>.some(loop_sym),
+                new Option<mut BoundVariableSymbol>.some(loop_sym),
                 bound_opt_some,
                 loop_var_type,
-                new Option<BoundScope>.some(body_scope));
-            loop_let_stmt.location = loc;
+                new Option<mut BoundScope>.some(body_scope));
+            loop_let_stmt.location = loc.mutable_copy();
             inner_stmts.push(new BoundStatement.let_decl(loop_let_stmt));
             // original body
             if (bound_body.is_some()) {
                 inner_stmts.push(bound_body.some);
             }
-            let inner_block: Option<BoundStatement> = new Option<BoundStatement>.some(
-                new BoundStatement.block(new BoundBlockStatement(inner_stmts, new Option<BoundScope>.some(body_scope))));
+            let inner_block: Option<mut BoundStatement> = new Option<mut BoundStatement>.some(
+                new BoundStatement.block(new BoundBlockStatement(inner_stmts, new Option<mut BoundScope>.some(body_scope))));
 
             // 13. Build if-break: if (__opt.is_none()) break;
-            let break_stmt: mut BoundBreakStatement = new BoundBreakStatement(new Option<BoundExpression>.none());
-            break_stmt.location = loc;
+            let break_stmt: mut BoundBreakStatement = new BoundBreakStatement(new Option<mut BoundExpression>.none());
+            break_stmt.location = loc.mutable_copy();
             let if_check: mut BoundIfStatement = new BoundIfStatement(
                 bound_isnone_call,
-                new Option<BoundStatement>.some(new BoundStatement.break_stmt(break_stmt)),
-                new Option<BoundStatement>.none());
-            if_check.location = loc;
+                new Option<mut BoundStatement>.some(new BoundStatement.break_stmt(break_stmt)),
+                new Option<mut BoundStatement>.none());
+            if_check.location = loc.mutable_copy();
 
             // 14. Build while body block
-            let wb_stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+            let wb_stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
             if (bound_advance.is_some()) { wb_stmts.push(bound_advance.some); }
             wb_stmts.push(new BoundStatement.if_stmt(if_check));
             if (inner_block.is_some()) { wb_stmts.push(inner_block.some); }
-            let while_body_block: mut BoundBlockStatement = new BoundBlockStatement(wb_stmts, new Option<BoundScope>.some(for_scope));
+            let while_body_block: mut BoundBlockStatement = new BoundBlockStatement(wb_stmts, new Option<mut BoundScope>.some(for_scope));
 
             // 15. Build while(true) loop
-            let true_literal: BoundLiteralExpression = new BoundLiteralExpression("true", this.model.some.type_registry.bool_type, new LiteralKind.BoolLiteral());
-            let true_bound: Option<BoundExpression> = new Option<BoundExpression>.some(new BoundExpression.literal(true_literal));
-            let while_stmt: mut BoundWhileStatement = new BoundWhileStatement(true_bound, new Option<BoundStatement>.some(new BoundStatement.block(while_body_block)));
-            while_stmt.location = loc;
+            let true_literal: mut BoundLiteralExpression = new BoundLiteralExpression("true", this.model.some.type_registry.bool_type, new LiteralKind.BoolLiteral());
+            let true_bound: Option<mut BoundExpression> = new Option<mut BoundExpression>.some(new BoundExpression.literal(true_literal));
+            let while_stmt: mut BoundWhileStatement = new BoundWhileStatement(true_bound, new Option<mut BoundStatement>.some(new BoundStatement.block(while_body_block)));
+            while_stmt.location = loc.mutable_copy();
 
             // 16. Build final block
-            let final_stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+            let final_stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
             // let mut __iter = iterable.iter()
             let iter_decl: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-                new Option<BoundVariableSymbol>.some(iter_sym),
+                new Option<mut BoundVariableSymbol>.some(iter_sym),
                 bound_iter_call,
                 iter_sym.bound_type,
-                new Option<BoundScope>.some(for_scope));
-            iter_decl.location = loc;
+                new Option<mut BoundScope>.some(for_scope));
+            iter_decl.location = loc.mutable_copy();
             final_stmts.push(new BoundStatement.let_decl(iter_decl));
             // let mut __opt: Option<T> (no initializer)
             let opt_decl: mut BoundLetDeclarationStatement = new BoundLetDeclarationStatement(
-                new Option<BoundVariableSymbol>.some(opt_sym),
-                new Option<BoundExpression>.none(),
+                new Option<mut BoundVariableSymbol>.some(opt_sym),
+                new Option<mut BoundExpression>.none(),
                 opt_type,
-                new Option<BoundScope>.some(for_scope));
-            opt_decl.location = loc;
+                new Option<mut BoundScope>.some(for_scope));
+            opt_decl.location = loc.mutable_copy();
             final_stmts.push(new BoundStatement.let_decl(opt_decl));
             // while (true) { ... }
             final_stmts.push(new BoundStatement.while_stmt(while_stmt));
 
-            let result: mut BoundBlockStatement = new BoundBlockStatement(final_stmts, new Option<BoundScope>.some(for_scope));
-            result.location = loc;
-            return new Option<BoundStatement>.some(new BoundStatement.block(result));
+            let result: mut BoundBlockStatement = new BoundBlockStatement(final_stmts, new Option<mut BoundScope>.some(for_scope));
+            result.location = loc.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.block(result));
         }
         if (stmt is Statement.meta_if_stmt) {
-            let r: mut BoundMetaIfStatement = new BoundMetaIfStatement(new Option<Statement>.some(new Statement.meta_if_stmt(stmt.meta_if_stmt)));
-            r.location = stmt.meta_if_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.meta_if_stmt(r));
+            let r: mut BoundMetaIfStatement = new BoundMetaIfStatement(new Option<mut Statement>.some(new Statement.meta_if_stmt(stmt.meta_if_stmt)));
+            r.location = stmt.meta_if_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.meta_if_stmt(r));
         }
         if (stmt is Statement.meta_while_stmt) {
-            let r: mut BoundMetaWhileStatement = new BoundMetaWhileStatement(new Option<Statement>.some(new Statement.meta_while_stmt(stmt.meta_while_stmt)));
-            r.location = stmt.meta_while_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.meta_while_stmt(r));
+            let r: mut BoundMetaWhileStatement = new BoundMetaWhileStatement(new Option<mut Statement>.some(new Statement.meta_while_stmt(stmt.meta_while_stmt)));
+            r.location = stmt.meta_while_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.meta_while_stmt(r));
         }
         if (stmt is Statement.meta_for_stmt) {
-            let r: mut BoundMetaForStatement = new BoundMetaForStatement(new Option<Statement>.some(new Statement.meta_for_stmt(stmt.meta_for_stmt)));
-            r.location = stmt.meta_for_stmt.location;
-            return new Option<BoundStatement>.some(new BoundStatement.meta_for_stmt(r));
+            let r: mut BoundMetaForStatement = new BoundMetaForStatement(new Option<mut Statement>.some(new Statement.meta_for_stmt(stmt.meta_for_stmt)));
+            r.location = stmt.meta_for_stmt.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.meta_for_stmt(r));
         }
         if (stmt is Statement.meta_break_stmt) {
-            return new Option<BoundStatement>.some(new BoundStatement.meta_break_stmt(new BoundMetaBreakStatement(stmt.meta_break_stmt.location)));
+            return new Option<mut BoundStatement>.some(new BoundStatement.meta_break_stmt(new BoundMetaBreakStatement(stmt.meta_break_stmt.location)));
         }
         if (stmt is Statement.meta_continue_stmt) {
-            return new Option<BoundStatement>.some(new BoundStatement.meta_continue_stmt(new BoundMetaContinueStatement(stmt.meta_continue_stmt.location)));
+            return new Option<mut BoundStatement>.some(new BoundStatement.meta_continue_stmt(new BoundMetaContinueStatement(stmt.meta_continue_stmt.location)));
         }
         if (stmt is Statement.connect_stmt) {
             return this.bind_connect_stmt(stmt.connect_stmt.source, stmt.connect_stmt.sink, stmt.connect_stmt.location, scope);
@@ -1524,26 +1663,26 @@ class BindBodiesPass {
             // function's own frame (a C-side setjmp wrapper would longjmp
             // into a dead frame — the classic sjlj pitfall).
             if (!this.model.some.require_coroutine("try/catch", stmt.try_stmt.location)) {
-                return new Option<BoundStatement>.none();
+                return new Option<mut BoundStatement>.none();
             }
-            let ts: TryStatement = stmt.try_stmt;
+            let ts: mut TryStatement = stmt.try_stmt;
             if (ts.catch_type_spec.is_some()) {
                 // `catch (e : __builtin.RuntimeError)` is the native error
                 // surface — accept it as the untyped form; anything else has
                 // no runtime representation.
-                let cts: TypeSpecifier = ts.catch_type_spec.some;
+                let cts: mut TypeSpecifier = ts.catch_type_spec.some;
                 if (cts.name != "RuntimeError") {
                     this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(),
                         "typed catch clauses are not supported (use catch (e) or catch (e : __builtin.RuntimeError))",
                         ts.location);
-                    return new Option<BoundStatement>.none();
+                    return new Option<mut BoundStatement>.none();
                 }
             }
             if (ts.try_block.is_none() || ts.catch_block.is_none()) {
                 this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(),
                     "try/catch requires both a try and a catch block",
                     ts.location);
-                return new Option<BoundStatement>.none();
+                return new Option<mut BoundStatement>.none();
             }
             // The catch variable: mut __builtin.RuntimeError.
             let err_ts: mut TypeSpecifier = new TypeSpecifier();
@@ -1556,20 +1695,20 @@ class BindBodiesPass {
             csym.full_name = scope.full_name + "." + ts.catch_var_name;
             csym.bound_type = err_bt;
             csym.is_mutable = true;
-            csym.location = ts.location;
+            csym.location = ts.location.mutable_copy();
             // Bind the try arm in a child scope, the catch arm in a child
             // scope carrying the error variable.
-            let try_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try>", scope.full_name + ".<try>", new Option<BoundScope>.some(scope));
-            let bound_try: Option<BoundStatement> = this.bind_statement(ts.try_block.some, try_scope);
-            let catch_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<catch>", scope.full_name + ".<catch>", new Option<BoundScope>.some(scope));
+            let try_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<try>", scope.full_name + ".<try>", new Option<mut BoundScope>.some(scope));
+            let bound_try: Option<mut BoundStatement> = this.bind_statement(ts.try_block.some, try_scope);
+            let catch_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<catch>", scope.full_name + ".<catch>", new Option<mut BoundScope>.some(scope));
             catch_scope.add_symbol(new BoundSymbol.variable(csym));
-            let bound_catch: Option<BoundStatement> = this.bind_statement(ts.catch_block.some, catch_scope);
+            let bound_catch: Option<mut BoundStatement> = this.bind_statement(ts.catch_block.some, catch_scope);
             let result: mut BoundTryCatchStatement = new BoundTryCatchStatement();
             this.take_bound_block_stmts(bound_try, result.try_statements);
             this.take_bound_block_stmts(bound_catch, result.catch_statements);
-            result.catch_var_symbol = new Option<BoundVariableSymbol>.some(csym);
-            result.location = ts.location;
-            return new Option<BoundStatement>.some(new BoundStatement.try_catch(result));
+            result.catch_var_symbol = new Option<mut BoundVariableSymbol>.some(csym);
+            result.location = ts.location.mutable_copy();
+            return new Option<mut BoundStatement>.some(new BoundStatement.try_catch(result));
         }
         // yield outside a generator function: inside one, the generator rewrite
         // replaces every yield before binding, so reaching here means the
@@ -1579,52 +1718,52 @@ class BindBodiesPass {
             this.model.some.report_error(new ErrorCode.E_YIELD_CONTEXT(),
                 "yield is only valid inside a generator function (a function returning IGenerator<T>)",
                 stmt.yield_stmt.location);
-            return new Option<BoundStatement>.none();
+            return new Option<mut BoundStatement>.none();
         }
-        return new Option<BoundStatement>.none();
+        return new Option<mut BoundStatement>.none();
     }
 
     // ===== E5 connect lowering / variable nets =====
 
     // `mut <ns>.<name><T>` type specifier for generated lets/fields.
-    fun mk_builtin_generic_spec(mut this, name: string, payload: BoundType) -> TypeSpecifier {
+    fun mk_builtin_generic_spec(mut this, name: string, payload: mut BoundType) -> mut TypeSpecifier {
         let m: mut SemanticModel = this.model.some;
         let ts: mut TypeSpecifier = new TypeSpecifier();
         ts.qualified_parts.push("__builtin");
         ts.name = name;
-        ts.generic_args.push(m.bind_expressions_pass.spawn_type_spec(payload));
+        ts.generic_args.push(m.bind_expressions_pass.spawn_type_spec_ex(payload, false));
         ts.is_mutable = true;
         return ts;
     }
 
     // `cast<mut __builtin.<name><T>>(<inner>)`.
-    fun mk_builtin_cast_expr(mut this, name: string, payload: BoundType, inner: Expression) -> Expression {
-        let ts: TypeSpecifier = this.mk_builtin_generic_spec(name, payload);
+    fun mk_builtin_cast_expr(mut this, name: string, payload: mut BoundType, inner: mut Expression) -> mut Expression {
+        let ts: mut TypeSpecifier = this.mk_builtin_generic_spec(name, payload);
         let cast_node: mut CastExpression = new CastExpression();
-        cast_node.target_type = new Option<TypeSpecifier>.some(ts);
+        cast_node.target_type = new Option<mut TypeSpecifier>.some(ts);
         cast_node.type_name = name;
-        cast_node.inner = new Option<Expression>.some(inner);
+        cast_node.inner = new Option<mut Expression>.some(inner);
         return new Expression.cast_expr(cast_node);
     }
 
-    fun mk_ident_expr(this, name: string) -> Expression {
+    fun mk_ident_expr(this, name: string) -> mut Expression {
         return new Expression.identifier(new IdentifierExpression(name));
     }
 
     // `this.<name>`.
-    fun mk_this_member_expr(this, name: string) -> Expression {
+    fun mk_this_member_expr(this, name: string) -> mut Expression {
         let ma: mut MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(this.mk_ident_expr("this"));
+        ma.base_expr = new Option<mut Expression>.some(this.mk_ident_expr("this"));
         ma.member_name = name;
         return new Expression.member_access(ma);
     }
 
-    fun mk_member_call_expr(this, base: Expression, method: string, args: mut _utils.List<Expression>) -> Expression {
+    fun mk_member_call_expr(this, base: mut Expression, method: string, args: mut _utils.List<mut Expression>) -> mut Expression {
         let ma: mut MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(base);
+        ma.base_expr = new Option<mut Expression>.some(base);
         ma.member_name = method;
         let fc: mut FunctionCallExpression = new FunctionCallExpression();
-        fc.callee = new Option<Expression>.some(new Expression.member_access(ma));
+        fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
         let i: mut i64 = 0;
         while (i < cast<i64>(args.size())) {
             fc.arguments.push(args.at(cast<u64>(i)).some);
@@ -1633,38 +1772,38 @@ class BindBodiesPass {
         return new Expression.function_call(fc);
     }
 
-    fun mk_expr_stmt(mut this, e: Expression, loc: SourceLocation) -> Statement {
+    fun mk_expr_stmt(mut this, e: mut Expression, loc: SourceLocation) -> mut Statement {
         let es: mut ExpressionStatement = new ExpressionStatement();
-        es.expression = new Option<Expression>.some(e);
-        es.location = loc;
+        es.expression = new Option<mut Expression>.some(e);
+        es.location = loc.mutable_copy();
         return new Statement.expression(es);
     }
 
     // `let <name> : mut __builtin.<cls><T> = <init>;`.
-    fun mk_typed_let_stmt(mut this, name: string, cls: string, payload: BoundType, init: Expression, loc: SourceLocation) -> Statement {
+    fun mk_typed_let_stmt(mut this, name: string, cls: string, payload: mut BoundType, init: mut Expression, loc: SourceLocation) -> mut Statement {
         let ld: mut LetDeclarationStatement = new LetDeclarationStatement();
         ld.variable_name = name;
         ld.variable_type = cls;
-        ld.type_spec = new Option<TypeSpecifier>.some(this.mk_builtin_generic_spec(cls, payload));
-        ld.initializer = new Option<Expression>.some(init);
-        ld.location = loc;
+        ld.type_spec = new Option<mut TypeSpecifier>.some(this.mk_builtin_generic_spec(cls, payload));
+        ld.initializer = new Option<mut Expression>.some(init);
+        ld.location = loc.mutable_copy();
         return new Statement.let_decl(ld);
     }
 
     // A channel-like type (implements ISource/ISink/IChannel) or an Event —
     // such connect sources bind DIRECTLY; implicit nets are for
     // payload-carrying mut variables.
-    fun is_channel_like_type(mut this, bt: BoundType, scope: mut BoundScope) -> bool {
+    fun is_channel_like_type(mut this, bt: mut BoundType, scope: mut BoundScope) -> bool {
         let m: mut SemanticModel = this.model.some;
         if (m.bind_expressions_pass.find_event_class_type(bt).is_some()) { return true; }
         if (bt.type_definition.is_none()) { return false; }
-        let td: BoundDefinition = bt.type_definition.some;
+        let td: mut BoundDefinition = bt.type_definition.some;
         if (!(td is BoundDefinition.class_def)) { return false; }
-        let cls: BoundClassDefinition = td.class_def;
+        let cls: mut BoundClassDefinition = td.class_def;
         let vts: _utils.List<BoundVTable> = m.bind_expressions_pass.resolve_container_vtables(bt, cls.vtables, scope);
         let i: mut i64 = 0;
         while (i < cast<i64>(vts.size())) {
-            let iface_type: BoundType = vts.at(cast<u64>(i)).some.interface_type;
+            let iface_type: mut BoundType = vts.at(cast<u64>(i)).some.interface_type;
             if (iface_type.type_definition.is_some()) {
                 if (iface_type.type_definition.some is BoundDefinition.interface_def) {
                     let iname: string = iface_type.type_definition.some.interface_def.name;
@@ -1686,22 +1825,22 @@ class BindBodiesPass {
     // desugaring to ordinary Penguin statements and binding the block with
     // port sugar suppressed (the generated field writes and channel-object
     // reads must see the RAW IChannel fields).
-    fun bind_connect_stmt(mut this, source: Option<Expression>, sink: Option<Expression>, loc: SourceLocation, scope: mut BoundScope) -> Option<BoundStatement> {
+    fun bind_connect_stmt(mut this, source: Option<mut Expression>, sink: Option<mut Expression>, loc: SourceLocation, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         let m: mut SemanticModel = this.model.some;
         if (!m.require_coroutine("connect", loc)) {
-            return new Option<BoundStatement>.none();
+            return new Option<mut BoundStatement>.none();
         }
         if (source.is_none() || sink.is_none()) {
             this.model.some.report_error(new ErrorCode.E_WIRING(), "connect requires a source and a sink", loc);
-            return new Option<BoundStatement>.none();
+            return new Option<mut BoundStatement>.none();
         }
         if (!m.bind_expressions_pass.in_construct_routine(scope)) {
             this.model.some.report_error(new ErrorCode.E_EVENT_INVALID(),
                 "connect is only allowed inside a construct block", loc);
-            return new Option<BoundStatement>.none();
+            return new Option<mut BoundStatement>.none();
         }
         let pool: string = m.bind_expressions_pass.construct_pool_id(scope);
-        let stmts: mut _utils.List<Statement> = new _utils.List<Statement>();
+        let stmts: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
 
         // ---- sink analysis: 1 = input port, 2 = output port (wire), 3 = MultiInput ----
         let sink_kind: mut i64 = 0;
@@ -1711,7 +1850,7 @@ class BindBodiesPass {
         let sink_payload: mut BoundType = new BoundType();
         let sink_multi_payload: mut BoundType = new BoundType();
         if (sink.some is Expression.member_access && sink.some.member_access.base_expr.is_some()) {
-            let sma: MemberAccessExpression = sink.some.member_access;
+            let sma: mut MemberAccessExpression = sink.some.member_access;
             let pai: Option<PortAccessInfo> = m.bind_expressions_pass.resolve_port_access(sma, scope);
             if (pai.is_some()) {
                 sink_class_full = pai.some.class_full_name;
@@ -1724,16 +1863,16 @@ class BindBodiesPass {
             } else {
                 // MultiInput field sink: `x.mi` / `this.mi` — check the FIELD's
                 // type (not the base's), it must name a MultiInput class.
-                let bb: Option<BoundExpression> = m.bind_expressions_pass.bind_expr_no_port_sugar(sma.base_expr.some, scope);
+                let bb: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expr_no_port_sugar(sma.base_expr.some, scope);
                 if (bb.is_some()) {
-                    let bt: BoundType = bb.some.get_bound_type();
+                    let bt: mut BoundType = bb.some.get_bound_type();
                     if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.class_def) {
-                        let sink_cls: BoundClassDefinition = bt.type_definition.some.class_def;
+                        let sink_cls: mut BoundClassDefinition = bt.type_definition.some.class_def;
                         if (sink_cls.scope.is_some()) {
-                            let fsl: Option<BoundSymbol> = sink_cls.scope.some.lookup_symbol(sma.member_name);
+                            let fsl: Option<mut BoundSymbol> = sink_cls.scope.some.lookup_symbol(sma.member_name);
                             if (fsl.is_some()) {
                                 if (fsl.some is BoundSymbol.variable) {
-                                    let ft2: BoundType = fsl.some.variable.bound_type;
+                                    let ft2: mut BoundType = fsl.some.variable.bound_type;
                                     if (ft2.type_definition.is_some() && ft2.type_definition.some is BoundDefinition.class_def) {
                                         if (ft2.type_definition.some.class_def.name == "MultiInput" && cast<i64>(ft2.generic_args.size()) == 1) {
                                             sink_kind = 3;
@@ -1750,10 +1889,10 @@ class BindBodiesPass {
                 }
             }
         } else if (sink.some is Expression.identifier) {
-            let resolved: Option<BoundSymbol> = scope.lookup_symbol(sink.some.identifier.name);
+            let resolved: Option<mut BoundSymbol> = scope.lookup_symbol(sink.some.identifier.name);
             if (resolved.is_some()) {
                 if (resolved.some is BoundSymbol.variable) {
-                    let bt: BoundType = resolved.some.variable.bound_type;
+                    let bt: mut BoundType = resolved.some.variable.bound_type;
                     if (bt.type_definition.is_some() && bt.type_definition.some is BoundDefinition.class_def) {
                         if (bt.type_definition.some.class_def.name == "MultiInput" && cast<i64>(bt.generic_args.size()) == 1) {
                             sink_kind = 3;
@@ -1766,7 +1905,7 @@ class BindBodiesPass {
         if (sink_kind == 0) {
             this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                 "connect sink must be a port member access or a MultiInput", loc);
-            return new Option<BoundStatement>.none();
+            return new Option<mut BoundStatement>.none();
         }
 
         // ---- output sink: passthrough wire (connect(inner.y, this.y)) ----
@@ -1777,18 +1916,18 @@ class BindBodiesPass {
             this.model.some.driver_body_locs.push("");
             // this.<port> = cast<mut IChannel<T>>(<source>);
             let assign: mut AssignmentStatement = new AssignmentStatement();
-            assign.target = new Option<Expression>.some(sink.some);
+            assign.target = new Option<mut Expression>.some(sink.some);
             assign.operator_value = new AssignmentOperator.Assign();
-            assign.value = new Option<Expression>.some(this.mk_builtin_cast_expr("IChannel", sink_payload, source.some));
-            assign.location = loc;
+            assign.value = new Option<mut Expression>.some(this.mk_builtin_cast_expr("IChannel", sink_payload, source.some));
+            assign.location = loc.mutable_copy();
             stmts.push(new Statement.assignment(assign));
             return this.bind_generated_stmts(stmts, scope);
         }
 
         // ---- source wiring ----
-        let planned: Option<Expression> = this.plan_connect_source(source.some, scope, loc, stmts);
-        if (planned.is_none()) { return new Option<BoundStatement>.none(); }
-        let src_ast: Expression = planned.some;
+        let planned: Option<mut Expression> = this.plan_connect_source(source.some, scope, loc, stmts);
+        if (planned.is_none()) { return new Option<mut BoundStatement>.none(); }
+        let src_ast: mut Expression = planned.some;
 
         // ---- sink emission ----
         if (sink_kind == 1) {
@@ -1808,15 +1947,15 @@ class BindBodiesPass {
                 spi = spi + 1;
             }
             if (sink_is_pt) {
-                let bind_args2: mut _utils.List<Expression> = new _utils.List<Expression>();
+                let bind_args2: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
                 bind_args2.push(this.mk_builtin_cast_expr("IChannel", sink_payload, src_ast));
                 stmts.push(this.mk_expr_stmt(this.mk_member_call_expr(this.mk_builtin_cast_expr("_LateSource", sink_payload, sink.some), "bind", bind_args2), loc));
             } else {
                 let w_assign: mut AssignmentStatement = new AssignmentStatement();
-                w_assign.target = new Option<Expression>.some(sink.some);
+                w_assign.target = new Option<mut Expression>.some(sink.some);
                 w_assign.operator_value = new AssignmentOperator.Assign();
-                w_assign.value = new Option<Expression>.some(this.mk_builtin_cast_expr("IChannel", sink_payload, src_ast));
-                w_assign.location = loc;
+                w_assign.value = new Option<mut Expression>.some(this.mk_builtin_cast_expr("IChannel", sink_payload, src_ast));
+                w_assign.location = loc.mutable_copy();
                 stmts.push(new Statement.assignment(w_assign));
             }
         } else if (sink_kind == 3) {
@@ -1824,7 +1963,7 @@ class BindBodiesPass {
             // (mi.add(view)) — `wait mi` returns the next transaction across
             // every registered source.
             m.bind_expressions_pass.ensure_generic_iface_spec("ISource", sink_multi_payload, scope);
-            let add_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+            let add_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
             add_args.push(this.mk_builtin_cast_expr("ISource", sink_multi_payload, src_ast));
             stmts.push(this.mk_expr_stmt(this.mk_member_call_expr(sink.some, "add", add_args), loc));
         }
@@ -1835,7 +1974,7 @@ class BindBodiesPass {
     // desugared wiring statements (relay creation / hub subscribe / net hub
     // materialization / event wire) to `stmts`, returning the final source
     // expression to wire into the sink. None = error (already reported).
-    fun plan_connect_source(mut this, source: Expression, scope: mut BoundScope, loc: SourceLocation, stmts: mut _utils.List<Statement>) -> Option<Expression> {
+    fun plan_connect_source(mut this, source: mut Expression, scope: mut BoundScope, loc: SourceLocation, stmts: mut _utils.List<mut Statement>) -> mut Option<mut Expression> {
         let m: mut SemanticModel = this.model.some;
         let spai: Option<PortAccessInfo> = m.bind_expressions_pass.resolve_port_access_for_base(source, scope);
         if (spai.is_some() && spai.some.is_input) {
@@ -1845,7 +1984,7 @@ class BindBodiesPass {
                 this.model.some.report_error(new ErrorCode.E_MUTABILITY(),
                     "Cannot use input port '" + spai.some.field_sym.name + "' of another module as a connect source - inputs are wired, not read",
                     loc);
-                return new Option<Expression>.none();
+                return new Option<mut Expression>.none();
             }
             let pt_key: string = spai.some.class_full_name + "." + spai.some.field_sym.name;
             let already_pt: mut bool = false;
@@ -1858,33 +1997,33 @@ class BindBodiesPass {
                 this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                     "Input port '" + spai.some.field_sym.name + "' of '" + spai.some.class_full_name + "' already has a passthrough line; fan-out from a passed-through input is not supported",
                     loc);
-                return new Option<Expression>.none();
+                return new Option<mut Expression>.none();
             }
             this.model.some.passthrough_keys.push(pt_key);
             // Batch 3.4 (class ⑤): per-file connect-desugar locals (tag
             // embedded, keyed by the body-binding file).
             let relay_n: i64 = next_synth_counter(this.model.some.connect_relay_counter, this.model.some.index_current_file);
             let relay_name: string = "__conn_relay_" + synth_name_file_tag(this.model.some.index_current_file) + "_" + cast<string>(relay_n);
-            let payload: BoundType = spai.some.payload;
+            let payload: mut BoundType = spai.some.payload;
             // let __conn_relay_n : mut _LateSource<T> = new _LateSource<T>();
             let new_e: mut NewExpression = new NewExpression();
             new_e.type_name = "__builtin._LateSource";
-            new_e.generic_args.push(m.bind_expressions_pass.spawn_type_spec(payload));
+            new_e.generic_args.push(m.bind_expressions_pass.spawn_type_spec_ex(payload, false));
             stmts.push(this.mk_typed_let_stmt(relay_name, "_LateSource", payload, new Expression.new_expr(new_e), loc));
             // __conn_relay_n.bind(cast<mut IChannel<T>>(this.<q>)); — keeps a
             // declared default live until the outer connect replaces it.
-            let bind_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+            let bind_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
             bind_args.push(this.mk_builtin_cast_expr("IChannel", payload, source));
             stmts.push(this.mk_expr_stmt(this.mk_member_call_expr(this.mk_ident_expr(relay_name), "bind", bind_args), loc));
             // this.<q> = cast<mut IChannel<T>>(__conn_relay_n); — the module
             // body's waits also go through the relay.
             let rebind: mut AssignmentStatement = new AssignmentStatement();
-            rebind.target = new Option<Expression>.some(source);
+            rebind.target = new Option<mut Expression>.some(source);
             rebind.operator_value = new AssignmentOperator.Assign();
-            rebind.value = new Option<Expression>.some(this.mk_builtin_cast_expr("IChannel", payload, this.mk_ident_expr(relay_name)));
-            rebind.location = loc;
+            rebind.value = new Option<mut Expression>.some(this.mk_builtin_cast_expr("IChannel", payload, this.mk_ident_expr(relay_name)));
+            rebind.location = loc.mutable_copy();
             stmts.push(new Statement.assignment(rebind));
-            return new Option<Expression>.some(this.mk_ident_expr(relay_name));
+            return new Option<mut Expression>.some(this.mk_ident_expr(relay_name));
         }
         if (spai.is_some()) {
             // An output port carries a fan-out hub: subscribe() grants THIS
@@ -1892,21 +2031,21 @@ class BindBodiesPass {
             // connects fan out).
             let wire_n: i64 = next_synth_counter(this.model.some.connect_wire_counter, this.model.some.index_current_file);
             let wire_name: string = "__conn_wire_" + synth_name_file_tag(this.model.some.index_current_file) + "_" + cast<string>(wire_n);
-            let payload2: BoundType = spai.some.payload;
+            let payload2: mut BoundType = spai.some.payload;
             m.bind_expressions_pass.ensure_generic_iface_spec("ISource", payload2, scope);
-            let sub_call: Expression = this.mk_member_call_expr(this.mk_builtin_cast_expr("_Fanout", payload2, source), "subscribe", new _utils.List<Expression>());
+            let sub_call: mut Expression = this.mk_member_call_expr(this.mk_builtin_cast_expr("_Fanout", payload2, source), "subscribe", new _utils.List<mut Expression>());
             stmts.push(this.mk_typed_let_stmt(wire_name, "LatestChannel", payload2, sub_call, loc));
-            return new Option<Expression>.some(this.mk_ident_expr(wire_name));
+            return new Option<mut Expression>.some(this.mk_ident_expr(wire_name));
         }
         // An Event source: connect(ev, f.x) grants the input a permanent wire
         // fed by every emit (broadcast hub, independent cursor).
-        let ev_t: Option<BoundType> = this.probe_event_type(source, scope);
+        let ev_t: Option<mut BoundType> = this.probe_event_type(source, scope);
         if (ev_t.is_some()) {
             let wire_n2: i64 = next_synth_counter(this.model.some.connect_wire_counter, this.model.some.index_current_file);
             let wire_name2: string = "__conn_wire_" + synth_name_file_tag(this.model.some.index_current_file) + "_" + cast<string>(wire_n2);
-            let cw_call: Expression = this.mk_member_call_expr(source, "connect_wire", new _utils.List<Expression>());
+            let cw_call: mut Expression = this.mk_member_call_expr(source, "connect_wire", new _utils.List<mut Expression>());
             stmts.push(this.mk_typed_let_stmt(wire_name2, "LatestChannel", ev_t.some, cw_call, loc));
-            return new Option<Expression>.some(this.mk_ident_expr(wire_name2));
+            return new Option<mut Expression>.some(this.mk_ident_expr(wire_name2));
         }
         // A mut variable net: connect(x, f.in) / connect(this.f, ...) — a
         // hidden _Fanout hub (created + seeded with the variable's current
@@ -1914,10 +2053,10 @@ class BindBodiesPass {
         // writes through to it. Channel-like variables bind DIRECTLY (they
         // are their own wiring objects) — before the net path, so a user
         // channel class never gets a spurious hub.
-        let net_var: Option<BoundVariableSymbol> = this.resolve_net_var(source, scope);
+        let net_var: Option<mut BoundVariableSymbol> = this.resolve_net_var(source, scope);
         if (net_var.is_some()) {
             if (this.is_channel_like_type(net_var.some.bound_type, scope)) {
-                return new Option<Expression>.some(source);
+                return new Option<mut Expression>.some(source);
             }
         }
         let hub_name: string = this.net_hub_for(net_var, scope, false);
@@ -1925,9 +2064,9 @@ class BindBodiesPass {
             let net_is_field: bool = this.source_is_this_field(source, scope);
             // The net's payload is the VARIABLE's own type (i64, ...), not a
             // channel generic arg.
-            let payload3: BoundType = net_var.some.bound_type;
-            let hub_ast: Expression = this.mk_net_hub_base(net_is_field, hub_name);
-            let var_ast: Expression = this.mk_net_var_base(net_is_field, source, net_var.some.name);
+            let payload3: mut BoundType = net_var.some.bound_type;
+            let hub_ast: mut Expression = this.mk_net_hub_base(net_is_field, hub_name);
+            let var_ast: mut Expression = this.mk_net_var_base(net_is_field, source, net_var.some.name);
             let routine: string = m.bind_expressions_pass.enclosing_routine_name(scope);
             let hub_full: string = this.net_hub_for(net_var, scope, true);
             let hub_key: string = hub_full + "@" + routine;
@@ -1942,17 +2081,17 @@ class BindBodiesPass {
                 // <hub> = new _Fanout<T>();
                 let new_hub: mut NewExpression = new NewExpression();
                 new_hub.type_name = "__builtin._Fanout";
-                new_hub.generic_args.push(m.bind_expressions_pass.spawn_type_spec(payload3));
+                new_hub.generic_args.push(m.bind_expressions_pass.spawn_type_spec_ex(payload3, false));
                 let hub_assign: mut AssignmentStatement = new AssignmentStatement();
-                hub_assign.target = new Option<Expression>.some(hub_ast);
+                hub_assign.target = new Option<mut Expression>.some(hub_ast);
                 hub_assign.operator_value = new AssignmentOperator.Assign();
-                hub_assign.value = new Option<Expression>.some(new Expression.new_expr(new_hub));
-                hub_assign.location = loc;
+                hub_assign.value = new Option<mut Expression>.some(new Expression.new_expr(new_hub));
+                hub_assign.location = loc.mutable_copy();
                 stmts.push(new Statement.assignment(hub_assign));
                 // <hub>.set_seed(<var>, true); — the connect-time value counts
                 // as one delivery (a subscriber's first wait wakes at time 0;
                 // a real write supersedes it).
-                let seed_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+                let seed_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
                 seed_args.push(var_ast);
                 let seed_true: mut BoolLiteralExpression = new BoolLiteralExpression();
                 seed_true.value = "true";
@@ -1961,9 +2100,9 @@ class BindBodiesPass {
             }
             let wire_n3: i64 = next_synth_counter(this.model.some.connect_wire_counter, this.model.some.index_current_file);
             let wire_name3: string = "__conn_wire_" + synth_name_file_tag(this.model.some.index_current_file) + "_" + cast<string>(wire_n3);
-            let sub_call3: Expression = this.mk_member_call_expr(hub_ast, "subscribe", new _utils.List<Expression>());
+            let sub_call3: mut Expression = this.mk_member_call_expr(hub_ast, "subscribe", new _utils.List<mut Expression>());
             stmts.push(this.mk_typed_let_stmt(wire_name3, "LatestChannel", payload3, sub_call3, loc));
-            return new Option<Expression>.some(this.mk_ident_expr(wire_name3));
+            return new Option<mut Expression>.some(this.mk_ident_expr(wire_name3));
         }
         // Not a port/event/net: a bare variable that is not channel-like is a
         // wiring mistake (a global or a non-construct local); anything else
@@ -1973,60 +2112,60 @@ class BindBodiesPass {
                 this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                     "connect source '" + net_var.some.name + "' must be declared inside the construct block (implicit nets are for construct lets and class fields)",
                     loc);
-                return new Option<Expression>.none();
+                return new Option<mut Expression>.none();
             }
         }
-        return new Option<Expression>.some(source);
+        return new Option<mut Expression>.some(source);
     }
 
     // The Event<T> generic argument when `source` is Event-typed, else none.
-    fun probe_event_type(mut this, source: Expression, scope: mut BoundScope) -> Option<BoundType> {
+    fun probe_event_type(mut this, source: mut Expression, scope: mut BoundScope) -> mut Option<mut BoundType> {
         let m: mut SemanticModel = this.model.some;
-        let probe: Option<BoundExpression> = m.bind_expressions_pass.bind_expr_no_port_sugar(source, scope);
-        if (probe.is_none()) { return new Option<BoundType>.none(); }
+        let probe: Option<mut BoundExpression> = m.bind_expressions_pass.bind_expr_no_port_sugar(source, scope);
+        if (probe.is_none()) { return new Option<mut BoundType>.none(); }
         return m.bind_expressions_pass.find_event_class_type(probe.some.get_bound_type());
     }
 
     // The variable symbol a connect source names: a bare identifier, or a
     // `this.<field>` member access (ports excluded — they take the
     // passthrough/subscribe paths).
-    fun resolve_net_var(mut this, source: Expression, scope: mut BoundScope) -> Option<BoundVariableSymbol> {
+    fun resolve_net_var(mut this, source: mut Expression, scope: mut BoundScope) -> mut Option<mut BoundVariableSymbol> {
         let m: mut SemanticModel = this.model.some;
         if (source is Expression.identifier) {
-            let rsym: Option<BoundSymbol> = scope.lookup_symbol(source.identifier.name);
+            let rsym: Option<mut BoundSymbol> = scope.lookup_symbol(source.identifier.name);
             if (rsym.is_some()) {
                 if (rsym.some is BoundSymbol.variable) {
-                    return new Option<BoundVariableSymbol>.some(rsym.some.variable);
+                    return new Option<mut BoundVariableSymbol>.some(rsym.some.variable);
                 }
             }
-            return new Option<BoundVariableSymbol>.none();
+            return new Option<mut BoundVariableSymbol>.none();
         }
         if (source is Expression.member_access && source.member_access.base_expr.is_some()) {
-            let nma: MemberAccessExpression = source.member_access;
-            if (!(nma.base_expr.some is Expression.identifier)) { return new Option<BoundVariableSymbol>.none(); }
-            if (nma.base_expr.some.identifier.name != "this") { return new Option<BoundVariableSymbol>.none(); }
-            if (m.bind_expressions_pass.resolve_port_access(nma, scope).is_some()) { return new Option<BoundVariableSymbol>.none(); }
-            let cls_sym: Option<BoundSymbol> = scope.lookup_symbol("this");
-            if (cls_sym.is_none()) { return new Option<BoundVariableSymbol>.none(); }
-            if (!(cls_sym.some is BoundSymbol.variable)) { return new Option<BoundVariableSymbol>.none(); }
-            let this_type: BoundType = cls_sym.some.variable.bound_type;
-            if (this_type.type_definition.is_none()) { return new Option<BoundVariableSymbol>.none(); }
-            if (!(this_type.type_definition.some is BoundDefinition.class_def)) { return new Option<BoundVariableSymbol>.none(); }
-            let cls2: BoundClassDefinition = this_type.type_definition.some.class_def;
-            if (cls2.scope.is_none()) { return new Option<BoundVariableSymbol>.none(); }
-            let fs2: Option<BoundSymbol> = cls2.scope.some.lookup_symbol(nma.member_name);
+            let nma: mut MemberAccessExpression = source.member_access;
+            if (!(nma.base_expr.some is Expression.identifier)) { return new Option<mut BoundVariableSymbol>.none(); }
+            if (nma.base_expr.some.identifier.name != "this") { return new Option<mut BoundVariableSymbol>.none(); }
+            if (m.bind_expressions_pass.resolve_port_access(nma, scope).is_some()) { return new Option<mut BoundVariableSymbol>.none(); }
+            let cls_sym: Option<mut BoundSymbol> = scope.lookup_symbol("this");
+            if (cls_sym.is_none()) { return new Option<mut BoundVariableSymbol>.none(); }
+            if (!(cls_sym.some is BoundSymbol.variable)) { return new Option<mut BoundVariableSymbol>.none(); }
+            let this_type: mut BoundType = cls_sym.some.variable.bound_type;
+            if (this_type.type_definition.is_none()) { return new Option<mut BoundVariableSymbol>.none(); }
+            if (!(this_type.type_definition.some is BoundDefinition.class_def)) { return new Option<mut BoundVariableSymbol>.none(); }
+            let cls2: mut BoundClassDefinition = this_type.type_definition.some.class_def;
+            if (cls2.scope.is_none()) { return new Option<mut BoundVariableSymbol>.none(); }
+            let fs2: Option<mut BoundSymbol> = cls2.scope.some.lookup_symbol(nma.member_name);
             if (fs2.is_some()) {
                 if (fs2.some is BoundSymbol.variable) {
-                    return new Option<BoundVariableSymbol>.some(fs2.some.variable);
+                    return new Option<mut BoundVariableSymbol>.some(fs2.some.variable);
                 }
             }
         }
-        return new Option<BoundVariableSymbol>.none();
+        return new Option<mut BoundVariableSymbol>.none();
     }
 
     // The hidden net hub for a netted variable (name or full name form),
     // or "".
-    fun net_hub_for(mut this, net_var: Option<BoundVariableSymbol>, scope: mut BoundScope, want_full: bool) -> string {
+    fun net_hub_for(mut this, net_var: Option<mut BoundVariableSymbol>, scope: mut BoundScope, want_full: bool) -> string {
         if (net_var.is_none()) { return ""; }
         if (want_full) {
             return this.model.some.find_net_hub(net_var.some, scope);
@@ -2036,7 +2175,7 @@ class BindBodiesPass {
 
     // True when the connect source is a `this.<field>` member access (a
     // class-field net; the hub is a hidden field).
-    fun source_is_this_field(mut this, source: Expression, scope: mut BoundScope) -> bool {
+    fun source_is_this_field(mut this, source: mut Expression, scope: mut BoundScope) -> bool {
         if (!(source is Expression.member_access)) { return false; }
         if (source.member_access.base_expr.is_none()) { return false; }
         if (!(source.member_access.base_expr.some is Expression.identifier)) { return false; }
@@ -2045,7 +2184,7 @@ class BindBodiesPass {
 
     // The hub name for an assignment hook: field nets resolve through the
     // field's own class scope, locals/globals through the binding scope.
-    fun net_hook_hub_name(mut this, var_sym: BoundVariableSymbol, is_field: bool, scope: mut BoundScope) -> string {
+    fun net_hook_hub_name(mut this, var_sym: mut BoundVariableSymbol, is_field: bool, scope: mut BoundScope) -> string {
         let m: mut SemanticModel = this.model.some;
         if (is_field) {
             if (var_sym.enclosing_scope.is_some()) {
@@ -2060,12 +2199,12 @@ class BindBodiesPass {
     // `<assignment base>.__net_f` for fields (the assignment's own base —
     // `obj.f = v` from outside writes obj's hub, `this.f = v` inside writes
     // this instance's).
-    fun net_hub_ref_ast(mut this, is_field: bool, hub_name: string, astmt: AssignmentStatement) -> Expression {
+    fun net_hub_ref_ast(mut this, is_field: bool, hub_name: string, astmt: mut AssignmentStatement) -> mut Expression {
         if (is_field && astmt.target.is_some() && astmt.target.some is Expression.member_access) {
-            let base_e: Option<Expression> = astmt.target.some.member_access.base_expr;
+            let base_e: Option<mut Expression> = astmt.target.some.member_access.base_expr;
             if (base_e.is_some()) {
                 let hma: mut MemberAccessExpression = new MemberAccessExpression();
-                hma.base_expr = new Option<Expression>.some(base_e.some);
+                hma.base_expr = new Option<mut Expression>.some(base_e.some);
                 hma.member_name = hub_name;
                 return new Expression.member_access(hma);
             }
@@ -2073,31 +2212,31 @@ class BindBodiesPass {
         return this.mk_net_hub_base(is_field, hub_name);
     }
 
-    fun mk_net_hub_base(mut this, is_field: bool, hub_name: string) -> Expression {
+    fun mk_net_hub_base(mut this, is_field: bool, hub_name: string) -> mut Expression {
         if (is_field) { return this.mk_this_member_expr(hub_name); }
         return this.mk_ident_expr(hub_name);
     }
 
-    fun mk_net_var_base(mut this, is_field: bool, source: Expression, var_name: string) -> Expression {
+    fun mk_net_var_base(mut this, is_field: bool, source: mut Expression, var_name: string) -> mut Expression {
         if (is_field) { return source; }
         return this.mk_ident_expr(var_name);
     }
 
     // Bind the connect desugaring's generated statements with port sugar
     // suppressed and wrap them in a block.
-    fun bind_generated_stmts(mut this, stmts: mut _utils.List<Statement>, scope: mut BoundScope) -> Option<BoundStatement> {
-        let bound_list: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+    fun bind_generated_stmts(mut this, stmts: mut _utils.List<mut Statement>, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
+        let bound_list: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         let i: mut i64 = 0;
         while (i < cast<i64>(stmts.size())) {
             this.model.some.port_sugar_suppressed = this.model.some.port_sugar_suppressed + 1;
-            let bs: Option<BoundStatement> = this.bind_statement(stmts.at(cast<u64>(i)).some, scope);
+            let bs: Option<mut BoundStatement> = this.bind_statement(stmts.at(cast<u64>(i)).some, scope);
             this.model.some.port_sugar_suppressed = this.model.some.port_sugar_suppressed - 1;
-            if (bs.is_none()) { return new Option<BoundStatement>.none(); }
+            if (bs.is_none()) { return new Option<mut BoundStatement>.none(); }
             bound_list.push(bs.some);
             i = i + 1;
         }
-        let block: mut BoundBlockStatement = new BoundBlockStatement(bound_list, new Option<BoundScope>.some(scope));
-        return new Option<BoundStatement>.some(new BoundStatement.block(block));
+        let block: mut BoundBlockStatement = new BoundBlockStatement(bound_list, new Option<mut BoundScope>.some(scope));
+        return new Option<mut BoundStatement>.some(new BoundStatement.block(block));
     }
 
     // E5 implicit-net assignment hook: after `x = v` (or `obj.f = v`) writes a
@@ -2107,57 +2246,57 @@ class BindBodiesPass {
     // non-netted symbols.
     // The variable symbol an assignment target names (identifier or member
     // access), for the net-hook lookup.
-    fun target_var_symbol(this, target: Option<BoundExpression>) -> Option<BoundVariableSymbol> {
-        if (target.is_none()) { return new Option<BoundVariableSymbol>.none(); }
+    fun target_var_symbol(this, target: Option<mut BoundExpression>) -> mut Option<mut BoundVariableSymbol> {
+        if (target.is_none()) { return new Option<mut BoundVariableSymbol>.none(); }
         if (target.some is BoundExpression.identifier) {
             if (target.some.identifier.symbol.is_some()) {
                 if (target.some.identifier.symbol.some is BoundSymbol.variable) {
-                    return new Option<BoundVariableSymbol>.some(target.some.identifier.symbol.some.variable);
+                    return new Option<mut BoundVariableSymbol>.some(target.some.identifier.symbol.some.variable);
                 }
             }
-            return new Option<BoundVariableSymbol>.none();
+            return new Option<mut BoundVariableSymbol>.none();
         }
         if (target.some is BoundExpression.member_access) {
             if (target.some.member_access.member_symbol.is_some()) {
                 if (target.some.member_access.member_symbol.some is BoundSymbol.variable) {
-                    return new Option<BoundVariableSymbol>.some(target.some.member_access.member_symbol.some.variable);
+                    return new Option<mut BoundVariableSymbol>.some(target.some.member_access.member_symbol.some.variable);
                 }
             }
         }
-        return new Option<BoundVariableSymbol>.none();
+        return new Option<mut BoundVariableSymbol>.none();
     }
 
-    fun target_is_member(this, target: Option<BoundExpression>) -> bool {
+    fun target_is_member(this, target: Option<mut BoundExpression>) -> bool {
         if (target.is_none()) { return false; }
         return target.some is BoundExpression.member_access;
     }
 
-    fun maybe_net_write_hook(mut this, assignment: BoundStatement, target: Option<BoundExpression>, astmt: AssignmentStatement, scope: mut BoundScope) -> Option<BoundStatement> {
+    fun maybe_net_write_hook(mut this, assignment: mut BoundStatement, target: Option<mut BoundExpression>, astmt: mut AssignmentStatement, scope: mut BoundScope) -> mut Option<mut BoundStatement> {
         let m: mut SemanticModel = this.model.some;
-        let var_sym: Option<BoundVariableSymbol> = this.target_var_symbol(target);
+        let var_sym: Option<mut BoundVariableSymbol> = this.target_var_symbol(target);
         let is_field: bool = this.target_is_member(target);
-        if (var_sym.is_none()) { return new Option<BoundStatement>.some(assignment); }
+        if (var_sym.is_none()) { return new Option<mut BoundStatement>.some(assignment); }
         // Channel-like variables are their own wiring objects — no hub hook.
-        if (this.is_channel_like_type(var_sym.some.bound_type, scope)) { return new Option<BoundStatement>.some(assignment); }
+        if (this.is_channel_like_type(var_sym.some.bound_type, scope)) { return new Option<mut BoundStatement>.some(assignment); }
         // A field net's hub is a hidden field of the same class: resolve it
         // through the FIELD's own class scope (an outside assignment
         // `obj.f = v` binds in a scope that cannot see the class's members),
         // and reference it through the assignment's base (`obj.__net_f`).
         let hub_name: string = this.net_hook_hub_name(var_sym.some, is_field, scope);
-        if (string_length(hub_name) == 0) { return new Option<BoundStatement>.some(assignment); }
+        if (string_length(hub_name) == 0) { return new Option<mut BoundStatement>.some(assignment); }
         // <base>.__net_f.write(<target AST>) — reads the variable
         // post-assignment (covers compound forms too).
-        let hub_base: Expression = this.net_hub_ref_ast(is_field, hub_name, astmt);
-        let w_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+        let hub_base: mut Expression = this.net_hub_ref_ast(is_field, hub_name, astmt);
+        let w_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
         w_args.push(astmt.target.some);
-        let hook_call: Expression = this.mk_member_call_expr(hub_base, "write", w_args);
-        let hook_bound: Option<BoundStatement> = this.bind_statement(this.mk_expr_stmt(hook_call, astmt.location), scope);
-        if (hook_bound.is_none()) { return new Option<BoundStatement>.some(assignment); }
-        let both: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+        let hook_call: mut Expression = this.mk_member_call_expr(hub_base, "write", w_args);
+        let hook_bound: Option<mut BoundStatement> = this.bind_statement(this.mk_expr_stmt(hook_call, astmt.location), scope);
+        if (hook_bound.is_none()) { return new Option<mut BoundStatement>.some(assignment); }
+        let both: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         both.push(assignment);
         both.push(hook_bound.some);
-        let block: mut BoundBlockStatement = new BoundBlockStatement(both, new Option<BoundScope>.some(scope));
-        return new Option<BoundStatement>.some(new BoundStatement.block(block));
+        let block: mut BoundBlockStatement = new BoundBlockStatement(both, new Option<mut BoundScope>.some(scope));
+        return new Option<mut BoundStatement>.some(new BoundStatement.block(block));
     }
 
 }

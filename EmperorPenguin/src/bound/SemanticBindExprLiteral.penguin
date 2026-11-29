@@ -9,23 +9,25 @@ class BindExprLiteral {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1
     // LLVMEmitter split): all shared binding state stays on
     // BindExpressionsPass (whose own model field is reached via owner).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
-    fun bind_constant(mut this, expr: ConstantExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_constant(mut this, expr: ConstantExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_constant");
         // Float literals (value contains '.' or 'e'/'E', optionally after a
         // leading '-', e.g. "3.5", "1e5", "-2.5") bind as f64 with FloatLiteral
-        // kind; everything else defaults to i64 + IntegerLiteral. Previously
-        // every numeric literal bound as i64, so the operand of `-3.5` was an
-        // i64 literal with value "3.5" — the IR emitted `add i64 0, 3.5`
-        // (float value in an i64 register) which clang rejected. Binding the
-        // float literal as f64 makes unary neg emit `fsub double 0.0, 3.5`
-        // (LLVMEmitter.emit_unaryop already dispatches on is_float_type).
+        // kind; everything else is an integer literal (i32 by default, see
+        // below). Previously every numeric literal bound as i64, so the operand
+        // of `-3.5` was an i64 literal with value "3.5" — the IR emitted
+        // `add i64 0, 3.5` (float value in an i64 register) which clang
+        // rejected. Binding the float literal as f64 makes unary neg emit
+        // `fsub double 0.0, 3.5` (LLVMEmitter.emit_unaryop already dispatches
+        // on is_float_type).
         let value: string = expr.value;
         // A char literal ('a', '\n') binds as its integer code point. The
         // quoted token text must never flow into the IR as-is ("add i32 0,
@@ -34,18 +36,40 @@ class BindExprLiteral {
         // the ordinary numeric implicit cast.
         if (string_length(value) >= 3 && string_char_code_at(value, 0) == 39 && string_char_code_at(value, string_length(value) - 1) == 39) {
             let ch_code: i64 = this.char_literal_code(value);
-            let bt_ch: BoundType = owner.model.some.type_registry.resolve_type("i64").some;
+            let bt_ch: mut BoundType = owner.model.some.type_registry.resolve_type("i64").some;
             let lit_ch: mut BoundLiteralExpression = new BoundLiteralExpression(cast<string>(ch_code), bt_ch, new LiteralKind.IntegerLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(lit_ch));
+            lit_ch.is_char_literal = true;
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit_ch));
         }
         if (string_find(value, ".") >= 0 || string_find(value, "e") >= 0 || string_find(value, "E") >= 0) {
-            let bt: BoundType = owner.model.some.type_registry.resolve_type("f64").some;
+            let bt: mut BoundType = owner.model.some.type_registry.resolve_type("f64").some;
             let result: mut BoundLiteralExpression = new BoundLiteralExpression(value, bt, new LiteralKind.FloatLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(result));
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(result));
         }
-        let bt: BoundType = owner.model.some.type_registry.resolve_type("i64").some;
+        // Integer literals: the unannotated default is i32 (the language rule),
+        // falling back to i64 and then u64 by VALUE when the literal does not fit
+        // (F2i). A magnitude that fits none of the three is out of range: report
+        // it at bind time instead of letting the IR layer truncate silently.
+        // The negative half of a negated literal is a unary minus over this
+        // positive magnitude, so it is classified here and judged by its signed
+        // value at the store sites (literal_mismatch_reason).
+        let int_type_name: mut string = "i32";
+        if (!uint_text_within(value, "2147483647")) {
+            if (uint_text_within(value, "9223372036854775807")) {
+                int_type_name = "i64";
+            } else if (uint_text_within(value, "18446744073709551615")) {
+                int_type_name = "u64";
+            } else {
+                owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "integer literal " + value + " is out of range (it does not fit i32, i64 or u64)",
+                    new SourceLocation("", 0, 0));
+                let bad: mut BoundLiteralExpression = new BoundLiteralExpression(expr.value, new BoundType(), new LiteralKind.IntegerLiteral());
+                return new Option<mut BoundExpression>.some(new BoundExpression.literal(bad));
+            }
+        }
+        let bt: mut BoundType = owner.model.some.type_registry.resolve_type(int_type_name).some;
         let result: mut BoundLiteralExpression = new BoundLiteralExpression(expr.value, bt, new LiteralKind.IntegerLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(result));
     }
 
 
@@ -69,30 +93,30 @@ class BindExprLiteral {
         }
         return string_char_code_at(inner, 0);
     }
-    fun bind_string_literal(mut this, expr: StringLiteralExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_string_literal(mut this, expr: StringLiteralExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_string_literal");
-        let bt: BoundType = owner.model.some.type_registry.resolve_type("string").some;
+        let bt: mut BoundType = owner.model.some.type_registry.resolve_type("string").some;
         let result: mut BoundLiteralExpression = new BoundLiteralExpression(expr.value, bt, new LiteralKind.StringLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(result));
     }
-    fun bind_bool_literal(mut this, expr: BoolLiteralExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_bool_literal(mut this, expr: BoolLiteralExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_bool_literal");
-        let bt: BoundType = owner.model.some.type_registry.resolve_type("bool").some;
+        let bt: mut BoundType = owner.model.some.type_registry.resolve_type("bool").some;
         let result: mut BoundLiteralExpression = new BoundLiteralExpression(expr.value, bt, new LiteralKind.BoolLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(result));
     }
-    fun bind_void_literal(mut this, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_void_literal(mut this, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_void_literal");
         let result: mut BoundLiteralExpression = new BoundLiteralExpression("void", owner.model.some.type_registry.void_type, new LiteralKind.VoidLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(result));
     }
-    fun bind_identifier(mut this, expr: IdentifierExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_identifier(mut this, expr: IdentifierExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_identifier");
-        let sym: Option<BoundSymbol> = scope.lookup_symbol(expr.name);
+        let sym: Option<mut BoundSymbol> = scope.lookup_symbol(expr.name);
         // Batch 3.1: users index — record the resolution hit (body-binding
         // window only; index_note_user filters empty-file appends).
         if (sym.is_some()) { owner.model.some.index_note_user(sym.some); }
@@ -103,7 +127,7 @@ class BindExprLiteral {
         // Only applies when `expr.name` is actually a TYPE (not a generic function
         // like `count_fields<Point>(...)`, which must bind as a function call).
         if (cast<i64>(expr.generic_args.size()) > 0 && this.identifier_is_type_name(expr.name, scope)) {
-            let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+            let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
             let ok: mut bool = true;
             let gi: mut i64 = 0;
             while (gi < cast<i64>(expr.generic_args.size())) {
@@ -115,22 +139,22 @@ class BindExprLiteral {
             if (ok) {
                 // Full base from the type symbol (mangle encodes the qualified name).
                 let base_full: mut string = expr.name;
-                let tsrc: Option<BoundSymbol> = scope.lookup_type_in_scope(expr.name);
+                let tsrc: Option<mut BoundSymbol> = scope.lookup_type_in_scope(expr.name);
                 if (tsrc.is_some() && tsrc.some is BoundSymbol.type_sym) {
-                    let tbt: BoundType = tsrc.some.type_sym.bound_type;
+                    let tbt: mut BoundType = tsrc.some.type_sym.bound_type;
                     if (tbt.type_definition.is_some()) {
-                        let td2: BoundDefinition = tbt.type_definition.some;
+                        let td2: mut BoundDefinition = tbt.type_definition.some;
                         if (td2 is BoundDefinition.class_def) { base_full = td2.class_def.full_name; }
                         if (td2 is BoundDefinition.enum_def) { base_full = td2.enum_def.full_name; }
                         if (td2 is BoundDefinition.interface_def) { base_full = td2.interface_def.full_name; }
                     }
                 }
                 let mangled: string = MonomorphizePass.mangle_generic_name(base_full, resolved_args);
-                let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(mangled);
+                let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(mangled);
                 if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-                    let spec_type: BoundType = spec_sym.some.type_sym.bound_type;
+                    let spec_type: mut BoundType = spec_sym.some.type_sym.bound_type;
                     let pr: mut BoundIdentifierExpression = new BoundIdentifierExpression(spec_type, spec_sym);
-                    return new Option<BoundExpression>.some(new BoundExpression.identifier(pr));
+                    return new Option<mut BoundExpression>.some(new BoundExpression.identifier(pr));
                 }
                 let ts2: mut TypeSpecifier = new TypeSpecifier();
                 ts2.name = expr.name;
@@ -142,22 +166,22 @@ class BindExprLiteral {
                 let tmpl_bt: mut BoundType = owner.model.some.resolve_type_specifier(ts2, scope);
                 let tsym2: mut BoundTypeSymbol = new BoundTypeSymbol(expr.name, expr.name);
                 tsym2.bound_type = tmpl_bt;
-                let pr2: mut BoundIdentifierExpression = new BoundIdentifierExpression(tmpl_bt, new Option<BoundSymbol>.some(new BoundSymbol.type_sym(tsym2)));
-                return new Option<BoundExpression>.some(new BoundExpression.identifier(pr2));
+                let pr2: mut BoundIdentifierExpression = new BoundIdentifierExpression(tmpl_bt, new Option<mut BoundSymbol>.some(new BoundSymbol.type_sym(tsym2)));
+                return new Option<mut BoundExpression>.some(new BoundExpression.identifier(pr2));
             }
         }
         // A primitive-type name used as an expression (`i64.bar("5")` static impl
         // call): the type isn't a scope symbol, so fall back to the type registry
         // and bind a type reference.
         if (sym.is_none()) {
-            let prim_opt: Option<BoundType> = owner.model.some.type_registry.resolve_type(expr.name);
+            let prim_opt: mut Option<mut BoundType> = owner.model.some.type_registry.resolve_type(expr.name);
             if (prim_opt.is_some()) {
                 let prim_bt: mut BoundType = prim_opt.some;
                 if (prim_bt.kind is TypeKind.PrimitiveKind && !(prim_bt.primitive is PrimitiveType.VoidType)) {
                     let ts: mut BoundTypeSymbol = new BoundTypeSymbol(expr.name, expr.name);
                     ts.bound_type = prim_bt;
-                    let pr: mut BoundIdentifierExpression = new BoundIdentifierExpression(prim_bt, new Option<BoundSymbol>.some(new BoundSymbol.type_sym(ts)));
-                    return new Option<BoundExpression>.some(new BoundExpression.identifier(pr));
+                    let pr: mut BoundIdentifierExpression = new BoundIdentifierExpression(prim_bt, new Option<mut BoundSymbol>.some(new BoundSymbol.type_sym(ts)));
+                    return new Option<mut BoundExpression>.some(new BoundExpression.identifier(pr));
                 }
             }
         }
@@ -169,19 +193,19 @@ class BindExprLiteral {
             // for the field. Catch it early with a proper E_RESOLVE_SYMBOL error.
             if (sym.some is BoundSymbol.variable) {
                 if (sym.some.variable.variable_kind is VariableSymbolKind.Field) {
-                    let this_sym: Option<BoundSymbol> = scope.lookup_symbol("this");
+                    let this_sym: Option<mut BoundSymbol> = scope.lookup_symbol("this");
                     if (this_sym.is_none()) {
                         owner.model.some.report_error(new ErrorCode.E_RESOLVE_SYMBOL(),
                             "Cannot access field '" + expr.name + "' without a 'this' reference; add 'this.' prefix or add a 'this' parameter to the function",
                             new SourceLocation("", 0, 0));
-                        let result: mut BoundIdentifierExpression = new BoundIdentifierExpression(new BoundType(), new Option<BoundSymbol>.none());
-                        return new Option<BoundExpression>.some(new BoundExpression.identifier(result));
+                        let result: mut BoundIdentifierExpression = new BoundIdentifierExpression(new BoundType(), new Option<mut BoundSymbol>.none());
+                        return new Option<mut BoundExpression>.some(new BoundExpression.identifier(result));
                     }
                 }
             }
-            let bt: BoundType = this.resolve_symbol_type(sym.some);
+            let bt: mut BoundType = this.resolve_symbol_type(sym.some);
             let result: mut BoundIdentifierExpression = new BoundIdentifierExpression(bt, sym);
-            return new Option<BoundExpression>.some(new BoundExpression.identifier(result));
+            return new Option<mut BoundExpression>.some(new BoundExpression.identifier(result));
         }
         let result: mut BoundIdentifierExpression = new BoundIdentifierExpression(new BoundType(), sym);
         // Report E_RESOLVE_SYMBOL for undefined identifiers instead of
@@ -189,7 +213,7 @@ class BindExprLiteral {
         owner.model.some.report_error(new ErrorCode.E_RESOLVE_SYMBOL(),
             "Cannot resolve symbol '" + expr.name + "'",
             new SourceLocation("", 0, 0));
-        return new Option<BoundExpression>.some(new BoundExpression.identifier(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.identifier(result));
     }
 
 
@@ -197,14 +221,14 @@ class BindExprLiteral {
     // primitive) rather than a function/variable — used to disambiguate a generic
     // type-name expression (`Box<i64>.bar(...)`) from a generic function call
     // (`count_fields<Point>(...)`).
-    fun identifier_is_type_name(this, name: string, scope: BoundScope) -> bool {
+    fun identifier_is_type_name(this, name: string, scope: mut BoundScope) -> bool {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (owner.model.some.type_registry.resolve_type(name).is_some()) { return true; }
-        let tsym: Option<BoundSymbol> = scope.lookup_type_in_scope(name);
+        let tsym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(name);
         if (tsym.is_some()) { return true; }
         return false;
     }
-    fun resolve_symbol_type(this, sym: BoundSymbol) -> BoundType {
+    fun resolve_symbol_type(this, sym: mut BoundSymbol) -> mut BoundType {
         _utils.trace_enter("Enter resolve_symbol_type");
         if (sym is BoundSymbol.variable) {
             return sym.variable.bound_type;
@@ -220,7 +244,7 @@ class BindExprLiteral {
         }
         return new BoundType();
     }
-    fun bind_logical_chain(mut this, expr: BinaryExpression, scope: mut BoundScope, is_and: bool) -> Option<BoundExpression> {
+    fun bind_logical_chain(mut this, expr: mut BinaryExpression, scope: mut BoundScope, is_and: bool) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_logical_chain");
         let operators: mut _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
@@ -229,43 +253,43 @@ class BindExprLiteral {
             operators.push(expr.operators.at(cast<u64>(j)).some);
             j = j + 1;
         }
-        let operands: mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+        let operands: mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
         if (is_and) {
             if (scope.is_condition_region) {
                 // Whole if/while condition is the region: bind operands directly
                 // so bindings promote into the then-branch.
                 let i: mut i64 = 0;
                 while (i < cast<i64>(expr.operands.size())) {
-                    let bound_op: Option<BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, scope);
+                    let bound_op: Option<mut BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, scope);
                     if (bound_op.is_some()) { operands.push(bound_op.some); }
                     i = i + 1;
                 }
             } else {
-                let chain_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-and>", scope.full_name + ".<logical-and>", new Option<BoundScope>.some(scope));
+                let chain_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-and>", scope.full_name + ".<logical-and>", new Option<mut BoundScope>.some(scope));
                 chain_scope.is_region = true;
                 let i: mut i64 = 0;
                 while (i < cast<i64>(expr.operands.size())) {
-                    let bound_op: Option<BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, chain_scope);
+                    let bound_op: Option<mut BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, chain_scope);
                     if (bound_op.is_some()) { operands.push(bound_op.some); }
                     i = i + 1;
                 }
             }
         } else {
-            let chain_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-or>", scope.full_name + ".<logical-or>", new Option<BoundScope>.some(scope));
+            let chain_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-or>", scope.full_name + ".<logical-or>", new Option<mut BoundScope>.some(scope));
             chain_scope.is_region = true;
             let i: mut i64 = 0;
             while (i < cast<i64>(expr.operands.size())) {
-                let op_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-or-operand>", scope.full_name + ".<logical-or-operand>", new Option<BoundScope>.some(chain_scope));
+                let op_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<logical-or-operand>", scope.full_name + ".<logical-or-operand>", new Option<mut BoundScope>.some(chain_scope));
                 op_scope.is_region = true;
-                let bound_op: Option<BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, op_scope);
+                let bound_op: Option<mut BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, op_scope);
                 if (bound_op.is_some()) { operands.push(bound_op.some); }
                 i = i + 1;
             }
         }
         let result: mut BoundBinaryExpression = new BoundBinaryExpression(owner.model.some.type_registry.bool_type, operators, operands);
-        return new Option<BoundExpression>.some(new BoundExpression.binary(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.binary(result));
     }
-    fun bind_binary(mut this, expr: BinaryExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_binary(mut this, expr: mut BinaryExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_binary");
         // P2: a logical chain containing try-binds needs region scoping.
@@ -284,12 +308,12 @@ class BindExprLiteral {
             owner.model.some.report_error(new ErrorCode.E_UNSUPPORTED(),
                 "try-bind in a mixed && / || chain is not supported yet",
                 new SourceLocation("", 0, 0));
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
-        let operands: mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+        let operands: mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
         let i: mut i64 = 0;
         while (i < cast<i64>(expr.operands.size())) {
-            let bound_op: Option<BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, scope);
+            let bound_op: Option<mut BoundExpression> = owner.bind_expression(expr.operands.at(cast<u64>(i)).some, scope);
             if (bound_op.is_some()) {
                 operands.push(bound_op.some);
             }
@@ -301,44 +325,43 @@ class BindExprLiteral {
             operators.push(expr.operators.at(cast<u64>(j)).some);
             j = j + 1;
         }
-        // Integer-literal FIRST operand: `1 + b` binds the literal as i64,
-        // and the binary result type is operand 0's type — so `return 1+b` in
-        // an i32 function fails while `b+1` compiles. Mirror the
-        // literal-second behavior: re-type a leading integer literal to the
-        // first non-literal integer operand's type.
+        // Integer literal operands — plain (`1`) or negated (`-1`, bound as a
+        // unary minus over the literal) — are i32 by default (F2i), while the
+        // binary result type is operand 0's type and comparisons coerce to the
+        // first operand's type. `b + 1` in an i64 expression and `x == -1` would
+        // therefore mix widths and rely on the IR layer's conversion (which used
+        // to be a plain zext, turning -1 into 4294967295). Re-type every literal
+        // operand to the first non-literal integer operand's type when its VALUE
+        // fits (a negated literal is judged with its sign), so the whole
+        // expression stays in ONE type.
         if (cast<i64>(operands.size()) >= 2) {
-            let op0: BoundExpression = operands.at(cast<u64>(0)).some;
-            if (op0 is BoundExpression.literal && op0.literal.literal_kind is LiteralKind.IntegerLiteral) {
-                let t0: BoundType = op0.get_bound_type();
-                if (t0.kind is TypeKind.PrimitiveKind) {
-                    // Track the operand INDEX (not the BoundType itself):
-                    // get_bound_type() yields an immutable reference, which
-                    // cannot be assigned into a mut slot.
-                    let hit: mut i64 = -1;
-                    let k: mut i64 = 1;
-                    while (k < cast<i64>(operands.size())) {
-                        let cand: BoundExpression = operands.at(cast<u64>(k)).some;
-                        let is_lit: bool = if (cand is BoundExpression.literal) {
-                            cand.literal.literal_kind is LiteralKind.IntegerLiteral
-                        } else {
-                            false
-                        };
-                        if (!is_lit) {
-                            let tk: BoundType = cand.get_bound_type();
-                            if (tk.kind is TypeKind.PrimitiveKind && owner.model.some.type_registry.is_integer(tk)) {
-                                hit = k;
-                            }
-                            k = cast<i64>(operands.size());
-                        }
-                        k = k + 1;
+            let hit: mut i64 = -1;
+            let k: mut i64 = 0;
+            while (k < cast<i64>(operands.size())) {
+                let cand: mut BoundExpression = operands.at(cast<u64>(k)).some;
+                let cinfo: LiteralValueInfo = literal_value_info(cand);
+                if (!(cinfo.is_numeric && !cinfo.is_float && !cinfo.is_char)) {
+                    let tk: mut BoundType = cand.get_bound_type();
+                    if (tk.kind is TypeKind.PrimitiveKind && owner.model.some.type_registry.is_integer(tk)) {
+                        hit = k;
+                        k = cast<i64>(operands.size());
                     }
-                    if (hit >= 0) {
-                        let target: BoundType = operands.at(cast<u64>(hit)).some.get_bound_type();
-                        if (!target.is_same_type(t0)) {
-                            let re_lit: mut BoundLiteralExpression = new BoundLiteralExpression(op0.literal.value, target, new LiteralKind.IntegerLiteral());
-                            operands.set(cast<u64>(0), new BoundExpression.literal(re_lit));
-                        }
+                }
+                k = k + 1;
+            }
+            if (hit >= 0) {
+                let target: mut BoundType = operands.at(cast<u64>(hit)).some.get_bound_type();
+                let li: mut i64 = 0;
+                while (li < cast<i64>(operands.size())) {
+                    let op: mut BoundExpression = operands.at(cast<u64>(li)).some;
+                    let info: LiteralValueInfo = literal_value_info(op);
+                    if (info.is_numeric && !info.is_float && !info.is_char
+                        && target.kind is TypeKind.PrimitiveKind
+                        && !op.get_bound_type().is_same_type(target)
+                        && int_literal_fits(info.text, info.is_negated, target.primitive)) {
+                        operands.set(cast<u64>(li), retype_literal_value(info, target));
                     }
+                    li = li + 1;
                 }
             }
         }
@@ -347,11 +370,11 @@ class BindExprLiteral {
         // _emperor_string_concat heap allocation per evaluation.
         if (this.fold_string_literal_concats(operands, operators)) {
             if (cast<i64>(operands.size()) == 1 && cast<i64>(operators.size()) == 0) {
-                return new Option<BoundExpression>.some(operands.at(cast<u64>(0)).some);
+                return new Option<mut BoundExpression>.some(operands.at(cast<u64>(0)).some);
             }
         }
         if (cast<i64>(operands.size()) > 0) {
-            let bt: BoundType = operands.at(cast<u64>(0)).some.get_bound_type();
+            let bt: mut BoundType = operands.at(cast<u64>(0)).some.get_bound_type();
             // Comparison and `is` operators produce bool result
             if (cast<i64>(operators.size()) > 0) {
                 let first_op: BinaryOperator = operators.at(cast<u64>(0)).some;
@@ -366,7 +389,7 @@ class BindExprLiteral {
                 if (first_op is BinaryOperator.Is
                     && cast<i64>(operators.size()) == 1
                     && cast<i64>(operands.size()) == 2) {
-                    let rhs_expr: BoundExpression = operands.at(cast<u64>(1)).some;
+                    let rhs_expr: mut BoundExpression = operands.at(cast<u64>(1)).some;
                     if (rhs_expr is BoundExpression.identifier) {
                         let id_e: BoundIdentifierExpression = rhs_expr.identifier;
                         if (let tsym := id_e.symbol.some) {
@@ -376,7 +399,7 @@ class BindExprLiteral {
                                     if (let fv := folded.some) {
                                         let text: string = if (fv) { "true" } else { "false" };
                                         let lit: mut BoundLiteralExpression = new BoundLiteralExpression(text, owner.model.some.type_registry.bool_type, new LiteralKind.BoolLiteral());
-                                        return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+                                        return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
                                     }
                                 }
                             }
@@ -390,21 +413,51 @@ class BindExprLiteral {
                     || first_op is BinaryOperator.GreaterThan
                     || first_op is BinaryOperator.LessThanOrEqual
                     || first_op is BinaryOperator.GreaterThanOrEqual) {
-                    let bool_type: BoundType = owner.model.some.type_registry.resolve_type("bool").some;
+                    let bool_type: mut BoundType = owner.model.some.type_registry.resolve_type("bool").some;
                     let result: mut BoundBinaryExpression = new BoundBinaryExpression(bool_type, operators, operands);
-                    return new Option<BoundExpression>.some(new BoundExpression.binary(result));
+                    return new Option<mut BoundExpression>.some(new BoundExpression.binary(result));
                 }
             }
-            let result: mut BoundBinaryExpression = new BoundBinaryExpression(bt, operators, operands);
-            return new Option<BoundExpression>.some(new BoundExpression.binary(result));
+            // Mixed int/float ARITHMETIC promotes to the FLOAT operand's type
+            // (f64 wins over f32) — BabyPenguin's observable rule: with
+            // `f: f64`, `1 + f` / `f + 1` both evaluate as doubles (2.5), and
+            // `let x : i32 = 1 + f` is a type error. Without this the result
+            // type stayed operand 0's (i32), so `1 + f` was computed as an
+            // integer and the LLVM layer saw a double operand against an i32
+            // result. Pure-integer / pure-float expressions keep operand 0's
+            // type (incl. f32/f64 widening between float operands).
+            // Only NUMERIC results promote: `"f64:" + d` is a string
+            // concatenation (operand 0 is ref<string>) whose right operand is
+            // stringified by the LLVM layer — promoting it to f64 would turn
+            // the concat into a float add of a pointer.
+            let has_f32: mut bool = false;
+            let has_f64: mut bool = false;
+            let nf: mut i64 = 0;
+            while (nf < cast<i64>(operands.size())) {
+                let ft: mut BoundType = operands.at(cast<u64>(nf)).some.get_bound_type();
+                if (ft.kind is TypeKind.PrimitiveKind) {
+                    if (ft.primitive is PrimitiveType.F64) { has_f64 = true; }
+                    if (ft.primitive is PrimitiveType.F32) { has_f32 = true; }
+                }
+                nf = nf + 1;
+            }
+            let numeric_bt: bool = (bt.kind is TypeKind.PrimitiveKind)
+                && owner.model.some.type_registry.is_numeric(bt);
+            let rbt: mut BoundType = if (numeric_bt && has_f64) {
+                owner.model.some.type_registry.f64_type
+            } else {
+                if (numeric_bt && has_f32) { owner.model.some.type_registry.f32_type } else { bt }
+            };
+            let result: mut BoundBinaryExpression = new BoundBinaryExpression(rbt, operators, operands);
+            return new Option<mut BoundExpression>.some(new BoundExpression.binary(result));
         }
         let result: mut BoundBinaryExpression = new BoundBinaryExpression(new BoundType(), operators, operands);
-        return new Option<BoundExpression>.some(new BoundExpression.binary(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.binary(result));
     }
 
     // True when `e` is a plain string literal. `value` holds the raw quoted
     // token text with escape sequences still encoded (bind_string_literal).
-    fun is_string_literal_expr(this, e: BoundExpression) -> bool {
+    fun is_string_literal_expr(this, e: mut BoundExpression) -> bool {
         if (e is BoundExpression.literal) {
             if (e.literal.literal_kind is LiteralKind.StringLiteral) {
                 return true;
@@ -416,7 +469,7 @@ class BindExprLiteral {
     // The inner text of a string literal's value: quotes stripped, escape
     // sequences kept VERBATIM. Concatenating inner texts therefore produces
     // exactly what the merged source literal would lex to.
-    fun string_literal_inner(this, e: BoundExpression) -> string {
+    fun string_literal_inner(this, e: mut BoundExpression) -> string {
         let v: string = e.literal.value;
         let len: i64 = string_length(v);
         if (len >= 2 && string_char_at(v, 0) == "\"" && string_char_at(v, len - 1) == "\"") {
@@ -432,15 +485,15 @@ class BindExprLiteral {
     // no runtime _emperor_string_concat, no GC allocation. Mixed chains
     // ("lit" + x + "a" + "b") keep their non-literal operands; only the
     // adjacent literal runs merge. Returns true when anything folded.
-    fun fold_string_literal_concats(mut this, operands: mut _utils.List<BoundExpression>, operators: mut _utils.List<BinaryOperator>) -> bool {
+    fun fold_string_literal_concats(mut this, operands: mut _utils.List<mut BoundExpression>, operators: mut _utils.List<BinaryOperator>) -> bool {
         if (cast<i64>(operands.size()) < 2) { return false; }
         if (cast<i64>(operators.size()) != cast<i64>(operands.size()) - 1) { return false; }
         let folded_any: mut bool = false;
-        let out_operands: mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+        let out_operands: mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
         let out_operators: mut _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
         let i: mut i64 = 0;
         while (i < cast<i64>(operands.size())) {
-            let cur: BoundExpression = operands.at(cast<u64>(i)).some;
+            let cur: mut BoundExpression = operands.at(cast<u64>(i)).some;
             let merge: mut bool = false;
             if (i > 0 && this.is_string_literal_expr(cur) && cast<i64>(out_operands.size()) > 0) {
                 let prev_op: BinaryOperator = operators.at(cast<u64>(i - 1)).some;
@@ -450,7 +503,7 @@ class BindExprLiteral {
                 }
             }
             if (merge) {
-                let last: BoundExpression = out_operands.pop().some;
+                let last: mut BoundExpression = out_operands.pop().some;
                 let merged_inner: string = this.string_literal_inner(last) + this.string_literal_inner(cur);
                 let merged: mut BoundLiteralExpression = new BoundLiteralExpression("\"" + merged_inner + "\"", last.literal.bound_type, new LiteralKind.StringLiteral());
                 out_operands.push(new BoundExpression.literal(merged));
@@ -480,21 +533,21 @@ class BindExprLiteral {
         }
         return folded_any;
     }
-    fun bind_unary(mut this, expr: UnaryExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_unary(mut this, expr: mut UnaryExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_unary");
         if (expr.operand.is_some()) {
-            let bound_inner: Option<BoundExpression> = owner.bind_expression(expr.operand.some, scope);
+            let bound_inner: Option<mut BoundExpression> = owner.bind_expression(expr.operand.some, scope);
             if (bound_inner.is_some()) {
-                let bt: BoundType = bound_inner.some.get_bound_type();
+                let bt: mut BoundType = bound_inner.some.get_bound_type();
                 let result: mut BoundUnaryExpression = new BoundUnaryExpression(bt, expr.operator_value, bound_inner);
-                return new Option<BoundExpression>.some(new BoundExpression.unary(result));
+                return new Option<mut BoundExpression>.some(new BoundExpression.unary(result));
             }
         }
-        let result: mut BoundUnaryExpression = new BoundUnaryExpression(new BoundType(), expr.operator_value, new Option<BoundExpression>.none());
-        return new Option<BoundExpression>.some(new BoundExpression.unary(result));
+        let result: mut BoundUnaryExpression = new BoundUnaryExpression(new BoundType(), expr.operator_value, new Option<mut BoundExpression>.none());
+        return new Option<mut BoundExpression>.some(new BoundExpression.unary(result));
     }
-    fun bind_if_expr(mut this, expr: IfExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_if_expr(mut this, expr: mut IfExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_if_expr");
         if (expr.condition.is_some() && expr.condition.some is Expression.try_bind) {
@@ -503,47 +556,47 @@ class BindExprLiteral {
         // P2: bind the condition in a fresh condition-region so try-bind pattern
         // variables from `&&` chains are visible in the then-branch (definitely
         // assigned when the condition is true) but not in else or after.
-        let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<BoundScope>.some(scope));
+        let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<mut BoundScope>.some(scope));
         cond_region.is_region = true;
         cond_region.is_condition_region = true;
-        let condition: Option<BoundExpression> = this.bind_optional_expr(expr.condition, cond_region);
-        let then_block: Option<BoundExpression> = this.bind_optional_expr(expr.then_block, cond_region);
-        let else_block: Option<BoundExpression> = this.bind_optional_expr(expr.else_block, scope);
+        let condition: Option<mut BoundExpression> = this.bind_optional_expr(expr.condition, cond_region);
+        let then_block: Option<mut BoundExpression> = this.bind_optional_expr(expr.then_block, cond_region);
+        let else_block: Option<mut BoundExpression> = this.bind_optional_expr(expr.else_block, scope);
         if (then_block.is_some()) {
-            let bt: BoundType = then_block.some.get_bound_type();
+            let bt: mut BoundType = then_block.some.get_bound_type();
             let result: mut BoundIfExpression = new BoundIfExpression(bt, condition, then_block, else_block);
-            return new Option<BoundExpression>.some(new BoundExpression.if_expr(result));
+            return new Option<mut BoundExpression>.some(new BoundExpression.if_expr(result));
         }
         let result: mut BoundIfExpression = new BoundIfExpression(new BoundType(), condition, then_block, else_block);
-        return new Option<BoundExpression>.some(new BoundExpression.if_expr(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.if_expr(result));
     }
-    fun bind_while_expr(mut this, expr: WhileExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_while_expr(mut this, expr: mut WhileExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_while_expr");
         if (expr.condition.is_some() && expr.condition.some is Expression.try_bind) {
             return owner.castnew.bind_try_bind_while_expr(expr, scope);
         }
         // P2: same condition-region promotion as bind_if_expr.
-        let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<BoundScope>.some(scope));
+        let cond_region: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<cond>", scope.full_name + ".<cond>", new Option<mut BoundScope>.some(scope));
         cond_region.is_region = true;
         cond_region.is_condition_region = true;
-        let condition: Option<BoundExpression> = this.bind_optional_expr(expr.condition, cond_region);
-        let body: Option<BoundExpression> = this.bind_optional_expr(expr.body, cond_region);
+        let condition: Option<mut BoundExpression> = this.bind_optional_expr(expr.condition, cond_region);
+        let body: Option<mut BoundExpression> = this.bind_optional_expr(expr.body, cond_region);
         let result: mut BoundWhileExpression = new BoundWhileExpression(owner.model.some.type_registry.void_type, condition, body);
-        return new Option<BoundExpression>.some(new BoundExpression.while_expr(result));
+        return new Option<mut BoundExpression>.some(new BoundExpression.while_expr(result));
     }
 
 
     // Prepend a `let a = EXT` statement into a bound code block (or wrap a
     // non-block expression) so the try-bind payload write executes before the
     // then/body statements. The variable is registered in `new_scope`.
-    fun bind_optional_expr(mut this, opt: Option<Expression>, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_optional_expr(mut this, opt: Option<mut Expression>, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_optional_expr");
         if (opt.is_some()) {
             return owner.bind_expression(opt.some, scope);
         }
-        return new Option<BoundExpression>.none();
+        return new Option<mut BoundExpression>.none();
     }
 
 
@@ -552,15 +605,15 @@ class BindExprLiteral {
     // enum variant member access (`let x := opt.some`); other shapes report an
     // error. The variable is NOT registered here — the caller registers it into
     // the true-branch scope so it is visible only where the check holds.
-    fun bind_code_block(mut this, expr: CodeBlockExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_code_block(mut this, expr: mut CodeBlockExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_code_block");
-        let block_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<block>", scope.full_name + ".<block>", new Option<BoundScope>.some(scope));
-        let stmts: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
+        let block_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<block>", scope.full_name + ".<block>", new Option<mut BoundScope>.some(scope));
+        let stmts: mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
         let i: mut i64 = 0;
         while (i < cast<i64>(expr.statements.size())) {
-            let stmt: Statement = expr.statements.at(cast<u64>(i)).some;
-            let bound_stmt: Option<BoundStatement> = owner.model.some.bind_bodies_pass.bind_statement(stmt, block_scope);
+            let stmt: mut Statement = expr.statements.at(cast<u64>(i)).some;
+            let bound_stmt: Option<mut BoundStatement> = owner.model.some.bind_bodies_pass.bind_statement(stmt, block_scope);
             if (bound_stmt.is_some()) {
                 stmts.push(bound_stmt.some);
             }
@@ -576,16 +629,16 @@ class BindExprLiteral {
         // such as `fun f() -> T { if c { return a; } else { return b; } }` are unaffected.
         if (expr.trailing_expr.is_none()) {
             if (cast<i64>(stmts.size()) > 0) {
-                let last_stmt: BoundStatement = stmts.at(stmts.size() - 1).some;
+                let last_stmt: mut BoundStatement = stmts.at(stmts.size() - 1).some;
                 if (last_stmt is BoundStatement.expression) {
-                    let inner_opt: Option<BoundExpression> = last_stmt.expression.expression;
+                    let inner_opt: Option<mut BoundExpression> = last_stmt.expression.expression;
                     if (inner_opt.is_some()) {
                         if (inner_opt.some is BoundExpression.if_expr) {
-                            let ift: BoundType = inner_opt.some.get_bound_type();
+                            let ift: mut BoundType = inner_opt.some.get_bound_type();
                             if (ift.display_name() != "void") {
-                                let _discarded: __builtin.Option<BoundStatement> = stmts.pop();
-                                let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(ift, stmts, inner_opt, new Option<BoundScope>.some(block_scope));
-                                return new Option<BoundExpression>.some(new BoundExpression.code_block(result));
+                                let _discarded: __builtin.Option<mut BoundStatement> = stmts.pop();
+                                let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(ift, stmts, inner_opt, new Option<mut BoundScope>.some(block_scope));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.code_block(result));
                             }
                         }
                     }
@@ -593,15 +646,15 @@ class BindExprLiteral {
             }
         }
         if (expr.trailing_expr.is_some()) {
-            let trailing: Option<BoundExpression> = owner.bind_expression(expr.trailing_expr.some, block_scope);
+            let trailing: Option<mut BoundExpression> = owner.bind_expression(expr.trailing_expr.some, block_scope);
             if (trailing.is_some()) {
-                let bt: BoundType = trailing.some.get_bound_type();
-                let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(bt, stmts, trailing, new Option<BoundScope>.some(block_scope));
-                return new Option<BoundExpression>.some(new BoundExpression.code_block(result));
+                let bt: mut BoundType = trailing.some.get_bound_type();
+                let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(bt, stmts, trailing, new Option<mut BoundScope>.some(block_scope));
+                return new Option<mut BoundExpression>.some(new BoundExpression.code_block(result));
             }
         }
-        let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(owner.model.some.type_registry.void_type, stmts, new Option<BoundExpression>.none(), new Option<BoundScope>.some(block_scope));
-        return new Option<BoundExpression>.some(new BoundExpression.code_block(result));
+        let result: mut BoundCodeBlockExpression = new BoundCodeBlockExpression(owner.model.some.type_registry.void_type, stmts, new Option<mut BoundExpression>.none(), new Option<mut BoundScope>.some(block_scope));
+        return new Option<mut BoundExpression>.some(new BoundExpression.code_block(result));
     }
 
 

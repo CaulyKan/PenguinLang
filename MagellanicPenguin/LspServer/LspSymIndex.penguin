@@ -151,10 +151,10 @@ fun index_defs(defs: _utils.List<emperor.BoundDefinition>, out: mut std.Vector<S
                     let m: emperor.BoundEnumMemberDefinition = ed.members.at(cast<u64>(mi)).some;
                     // Member symbols carry no location (bound tree gap) —
                     // variants resolve to the enum declaration itself.
-                    let mloc: mut emperor.SourceLocation = loc;
+                    let mloc: mut emperor.SourceLocation = loc.mutable_copy();
                     if (m.member_symbol.is_some()) {
                         if (m.member_symbol.some.location.line > 0) {
-                            mloc = m.member_symbol.some.location;
+                            mloc = m.member_symbol.some.location.mutable_copy();
                         }
                     }
                     let me: mut SymEntry = make_entry(m.name, SYM_ENUM_MEMBER, CIK_ENUM_MEMBER, mloc);

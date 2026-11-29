@@ -56,6 +56,18 @@ A `wait` keyword without an expression pauses the current job and reschedules it
 
 The operand must be an integer (a timer), an `Event`, an `IFuture`, a channel, or a port. A bool operand and a `change(x)` operand are compile errors (`E_TYPE_MISMATCH`) — a condition has no wake source (the writer of the condition cannot know who waits on it); wait on an Event, a channel, a future or a port transaction instead.
 
+### `wait f()` on a Function Call
+
+When the operand is a function call, the callee's declared return type selects the wait form:
+
+| Callee's return type | What `wait f()` means |
+|---|---|
+| an integer type (`i8`…`u64`) | the timer form: call `f()` first, then wait the returned number of ticks (`wait (f());`) |
+| `IFuture<T>` (including `mut IFuture<T>`) | wait for that future to complete; the expression's type is `T` |
+| anything else, with a stateful callee | compile error (`E_TYPE_MISMATCH`): a suspending function must return `IFuture<T>` — spawn it with `async` and wait on that future |
+
+A stateful function is one whose body contains `wait`/`yield` (implicit async) or that is declared `async`, including a function that calls a stateful function. Bare calls are unaffected: `f();` keeps its documented implicit-wait shorthand meaning. A stateless callee returning neither an integer nor an `IFuture` keeps the plain sequential-call behavior.
+
 ## Scheduling Model
 
 The runtime schedules jobs cooperatively on a single thread: each suspension point (`wait`, event parking, channel polling) yields control to the scheduler, which resumes the next runnable job. There is no preemption and no data racing within a program.

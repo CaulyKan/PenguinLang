@@ -46,9 +46,9 @@ enum ValueArgSubKind {
 }
 
 // D5: a TYPE template argument (the T in Foo<T>). Thin wrapper so generic_args
-// is a uniform List<BoundTypeArg> holding both type and value args.
+// is a uniform List<mut BoundTypeArg> holding both type and value args.
 class BoundTypeArgType {
-    bound_type: BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
 }
 
 // D5: a VALUE (non-type) template argument (the 5/true/"hi"/2.5/#make_list(...)
@@ -58,17 +58,21 @@ class BoundTypeArgType {
 // "" for scalar args (mangled by value). object_handle is the object_values
 // registry handle for ObjectArg (the live reference itself never leaves the
 // registry). Replaces the former is_template_value_arg hack fields.
+// Value-arg payload (M4): fields follow the receiver (Auto) — the ONLY
+// writers are the make_*_value_arg constructors, which hold the object in
+// a mut local right after `new`; every reader (as_i64/as_text/display_name/
+// is_same/serialize) is an immutable read.
 class BoundTypeArgValue {
-    value_type: BoundType = new BoundType();
-    unique_name: mut string = "";
-    value_arg_kind: mut ValueArgSubKind = new ValueArgSubKind.IntArg();
-    int_val: mut i64 = 0;
-    bool_val: mut bool = false;
+    value_type: mut BoundType = new BoundType();
+    unique_name: string = "";
+    value_arg_kind: ValueArgSubKind = new ValueArgSubKind.IntArg();
+    int_val: i64 = 0;
+    bool_val: bool = false;
     // StringArg: the string content. DoubleArg: the source text (cast<string> of a
     // double does not round-trip, so the canonical mangle text is kept here).
-    string_val: mut string = "";
-    double_val: mut double = 0.0;
-    object_handle: mut i64 = 0;
+    string_val: string = "";
+    double_val: double = 0.0;
+    object_handle: i64 = 0;
 
     // The (value, text, kind) triple consumed by make_value_literal when
     // substituting a value param -> its constant inside a specialized body.
@@ -127,7 +131,7 @@ class BoundTypeArgValue {
 }
 
 // D5: a generic-template argument — either a TYPE arg or a VALUE arg.
-// generic_args: List<BoundTypeArg>.
+// generic_args: List<mut BoundTypeArg>.
 enum BoundTypeArg {
     type_arg: BoundTypeArgType;
     value_arg: BoundTypeArgValue;
@@ -138,13 +142,13 @@ enum BoundTypeArg {
 // immutable value to a field is rejected by the binder (mirrors
 // BoundEnumMemberDefinition's `mut BoundType` constructor param).
 
-fun make_type_arg(bt: mut BoundType) -> BoundTypeArg {
+fun make_type_arg(bt: mut BoundType) -> mut BoundTypeArg {
     let t: mut BoundTypeArgType = new BoundTypeArgType();
     t.bound_type = bt;
     return new BoundTypeArg.type_arg(t);
 }
 
-fun make_int_value_arg(val: i64) -> BoundTypeArg {
+fun make_int_value_arg(val: i64) -> mut BoundTypeArg {
     let v: mut BoundTypeArgValue = new BoundTypeArgValue();
     v.value_arg_kind = new ValueArgSubKind.IntArg();
     v.int_val = val;
@@ -154,21 +158,21 @@ fun make_int_value_arg(val: i64) -> BoundTypeArg {
 // Takes 0/1 (i64) rather than bool: the LLVMEmitter doesn't zext an inline i1
 // (e.g. a `==` result) to the i8 bool ABI on call args, so callers pass an i64
 // and we branch on it to assign bool literals (no i1 store).
-fun make_bool_value_arg(val: i64) -> BoundTypeArg {
+fun make_bool_value_arg(val: i64) -> mut BoundTypeArg {
     let v: mut BoundTypeArgValue = new BoundTypeArgValue();
     v.value_arg_kind = new ValueArgSubKind.BoolArg();
     if (val != 0) { v.bool_val = true; } else { v.bool_val = false; }
     return new BoundTypeArg.value_arg(v);
 }
 
-fun make_string_value_arg(val: string) -> BoundTypeArg {
+fun make_string_value_arg(val: string) -> mut BoundTypeArg {
     let v: mut BoundTypeArgValue = new BoundTypeArgValue();
     v.value_arg_kind = new ValueArgSubKind.StringArg();
     v.string_val = val;
     return new BoundTypeArg.value_arg(v);
 }
 
-fun make_double_value_arg(val: double, text: string) -> BoundTypeArg {
+fun make_double_value_arg(val: double, text: string) -> mut BoundTypeArg {
     let v: mut BoundTypeArgValue = new BoundTypeArgValue();
     v.value_arg_kind = new ValueArgSubKind.DoubleArg();
     v.double_val = val;
@@ -176,7 +180,7 @@ fun make_double_value_arg(val: double, text: string) -> BoundTypeArg {
     return new BoundTypeArg.value_arg(v);
 }
 
-fun make_object_value_arg(vt: mut BoundType, unique_name: string, object_handle: i64) -> BoundTypeArg {
+fun make_object_value_arg(vt: mut BoundType, unique_name: string, object_handle: i64) -> mut BoundTypeArg {
     let v: mut BoundTypeArgValue = new BoundTypeArgValue();
     v.value_type = vt;
     v.value_arg_kind = new ValueArgSubKind.ObjectArg();
@@ -207,6 +211,15 @@ fun arg_display_name(a: BoundTypeArg) -> string {
 fun arg_is_same(a: BoundTypeArg, b: BoundTypeArg) -> bool {
     if (a is BoundTypeArg.type_arg) {
         if (b is BoundTypeArg.type_arg) {
+            // Type-argument mutability participates in identity, EXACTLY as
+            // serialize_bound_type_arg encodes it: a Mutable argument is a
+            // different type from an immutable one, while Auto and Immutable
+            // both serialize WITHOUT a tag — so they must compare equal here
+            // too. Otherwise a type key (SemanticTypeInterner's "S:"+mangle)
+            // could fold two types is_same_type distinguishes (bad_folds).
+            let am: bool = a.type_arg.bound_type.mutability is Mutability.Mutable;
+            let bm: bool = b.type_arg.bound_type.mutability is Mutability.Mutable;
+            if (am != bm) { return false; }
             return a.type_arg.bound_type.is_same_type(b.type_arg.bound_type);
         }
         return false;
@@ -258,7 +271,9 @@ fun mutability_to_string(m: Mutability) -> string {
 // The serialization is a plain string over an identifier-safe alphabet:
 //     <qualified base name> "<" <arg> ("," <arg>)* ">"
 // where each arg is a type arg (recursive) or a value arg prefixed by its kind
-// tag (i64:/bool:/string:/double:/obj: + the value's stable text). The
+// tag (i64:/bool:/string:/double:/obj: + the value's stable text). A TYPE arg
+// declared `mut` is prefixed with "mut:" (type-argument mutability is part of
+// the specialization identity; immutable args keep the plain spelling). The
 // identifier-safe alphabet means the serialization itself needs no escaping —
 // the encoding is what makes it symbol-safe.
 //
@@ -354,7 +369,7 @@ fun bound_type_qualified_name(bt: BoundType) -> string {
         return "array<?>";
     }
     if (bt.type_definition.is_some()) {
-        let td: BoundDefinition = bt.type_definition.some;
+        let td: mut BoundDefinition = bt.type_definition.some;
         if (td is BoundDefinition.class_def) { return td.class_def.full_name; }
         if (td is BoundDefinition.enum_def) { return td.enum_def.full_name; }
         if (td is BoundDefinition.interface_def) { return td.interface_def.full_name; }
@@ -368,6 +383,7 @@ fun bound_type_qualified_name(bt: BoundType) -> string {
 // serialization alphabet. Type args recurse; value args are tagged by kind so
 // `Foo<5>` (int) and `Foo<"5">` (string) serialize differently:
 //   type   → <qualified name>[<args>]
+//   type (mutable) → "mut:" <qualified name>[<args>]   (type-arg mutability)
 //   int    → "i64:" <decimal>
 //   bool   → "bool:" true|false
 //   string → "string:" <content>       (content is identifier-safe by contract)
@@ -375,7 +391,19 @@ fun bound_type_qualified_name(bt: BoundType) -> string {
 //   object → "obj:" <IUniqueMangleName canonical name>
 fun serialize_bound_type_arg(arg: BoundTypeArg) -> string {
     if (arg is BoundTypeArg.type_arg) {
-        return serialize_bound_type(arg.type_arg.bound_type);
+        // Type-argument MUTABILITY is part of the specialization identity:
+        // `List<mut RFoo>` and `List<RFoo>` are different types, so a mutable
+        // argument carries a "mut:" tag. An immutable argument serializes
+        // byte-for-byte as before (existing specialization names, immutable
+        // library symbols and the mangle tool's golden cases stay unchanged).
+        // The tag is injective: no type spelling can start with "mut:" (a
+        // qualified name starts with "<global>." or a primitive name, and the
+        // serialization alphabet has no escapes).
+        let bt: mut BoundType = arg.type_arg.bound_type;
+        if (bt.mutability is Mutability.Mutable) {
+            return "mut:" + serialize_bound_type(bt);
+        }
+        return serialize_bound_type(bt);
     }
     if (arg is BoundTypeArg.value_arg) {
         let v: BoundTypeArgValue = arg.value_arg;
@@ -418,7 +446,7 @@ fun serialize_bound_type(bt: BoundType) -> string {
 // namespaces (n1.Wrap vs n2.Wrap) can never collide. This is the single
 // implementation every layer (SemanticModel, IRGenerator, LLVMEmitter) must
 // use.
-fun mangle_specialization(full_base_name: string, generic_args: _utils.List<BoundTypeArg>) -> string {
+fun mangle_specialization(full_base_name: string, generic_args: _utils.List<mut BoundTypeArg>) -> string {
     // Short base = the segment after the last '.'.
     let short_base: mut string = full_base_name;
     let dot: mut i64 = string_find(full_base_name, ".");
@@ -463,10 +491,17 @@ fun byte_size_visiting_contains(visiting: _utils.List<string>, key: string) -> b
 class BoundType {
     kind: TypeKind = new TypeKind.PrimitiveKind();
     primitive: PrimitiveType = new PrimitiveType.VoidType();
-    type_definition: Option<BoundDefinition> = new Option<BoundDefinition>.none();
-    // D5: template args (type AND value) as a uniform List<BoundTypeArg>. Value
+    type_definition: mut Option<mut BoundDefinition> = new Option<mut BoundDefinition>.none();
+    // D5: template args (type AND value) as a uniform List<mut BoundTypeArg>. Value
     // args are BoundTypeArgValue (no longer hack fields on BoundType).
-    generic_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+    // interior: reads happen off immutable receivers and feed `mut` sinks —
+    // IRGenerator assigns `receiver_type.generic_args` to a `mut
+    // List<mut BoundTypeArg>` local (1019/1027), and the type-arg list is filled
+    // via `result.generic_args.push(...)` inside the immutable-this
+    // with_mutability/with_generic_args helpers. Both shapes need a mutable
+    // view that only the mut-field channel gives through an immutable
+    // receiver, so keep `mut`.
+    generic_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
     mutability: Mutability = new Mutability.Immutable();
     is_async_function: bool = false;
 
@@ -543,7 +578,7 @@ class BoundType {
         return result;
     }
 
-    fun with_generic_args(this, args: _utils.List<BoundTypeArg>) -> mut BoundType {
+    fun with_generic_args(this, args: _utils.List<mut BoundTypeArg>) -> mut BoundType {
         let result: mut BoundType = new BoundType();
         result.kind = this.kind;
         result.primitive = this.primitive;
@@ -587,8 +622,8 @@ class BoundType {
             // namespaces (n1.B vs n2.B) are distinct. get_name() is the short
             // name, which would wrongly dedup them (the mangle distinguishes
             // them, so the dedup must too).
-            let td: BoundDefinition = this.type_definition.some;
-            let od: BoundDefinition = other.type_definition.some;
+            let td: mut BoundDefinition = this.type_definition.some;
+            let od: mut BoundDefinition = other.type_definition.some;
             if (td is BoundDefinition.class_def && od is BoundDefinition.class_def) {
                 return td.class_def.full_name == od.class_def.full_name;
             }
@@ -615,12 +650,12 @@ class BoundType {
     // `this` is template+args (Foo<X>, type_def = template, has generic_args) and
     // `other` is its specialized def (Foo__X, type_def = specialized, no args)?
     fun _is_template_args_of(this, other: BoundType) -> bool {
-        let td_a: Option<BoundDefinition> = this.type_definition;
-        let td_b: Option<BoundDefinition> = other.type_definition;
+        let td_a: Option<mut BoundDefinition> = this.type_definition;
+        let td_b: Option<mut BoundDefinition> = other.type_definition;
         if (td_a.is_none() || td_b.is_none()) { return false; }
         if (td_a.some is BoundDefinition.class_def && td_b.some is BoundDefinition.class_def) {
-            let ca: BoundClassDefinition = td_a.some.class_def;
-            let cb: BoundClassDefinition = td_b.some.class_def;
+            let ca: mut BoundClassDefinition = td_a.some.class_def;
+            let cb: mut BoundClassDefinition = td_b.some.class_def;
             if (ca.is_generic_template && !cb.is_generic_template
                 && cast<i64>(this.generic_args.size()) > 0
                 && cast<i64>(other.generic_args.size()) == 0) {
@@ -639,13 +674,30 @@ class BoundType {
             // #__load(Option<T>, ...) intrinsic resolves through the mangled
             // symbol — and meets a declared template+args type (a method's
             // return type).
-            let ea: BoundEnumDefinition = td_a.some.enum_def;
-            let eb: BoundEnumDefinition = td_b.some.enum_def;
+            let ea: mut BoundEnumDefinition = td_a.some.enum_def;
+            let eb: mut BoundEnumDefinition = td_b.some.enum_def;
             if (cast<i64>(ea.generic_params.size()) > 0 && cast<i64>(eb.generic_params.size()) == 0
                 && cast<i64>(this.generic_args.size()) > 0
                 && cast<i64>(other.generic_args.size()) == 0) {
                 let mangled: string = mangle_specialization(ea.full_name, this.generic_args);
                 return mangled == eb.name;
+            }
+        }
+        if (td_a.some is BoundDefinition.interface_def && td_b.some is BoundDefinition.interface_def) {
+            // Same unification for INTERFACES (e.g. IIterator<T>): a specialized
+            // class's field of a generic interface type carries the specialized
+            // def (resolve_field_specialization resolves the template+args form
+            // to that sibling), while a method's parameter of the same written
+            // type keeps the template+args form. Classes and enums had the
+            // branch; without it `this.src = src` on `src: IIterator<T>` judged
+            // the two spellings of IIterator<i64> unrelated.
+            let ia: mut BoundInterfaceDefinition = td_a.some.interface_def;
+            let ib: mut BoundInterfaceDefinition = td_b.some.interface_def;
+            if (cast<i64>(ia.generic_params.size()) > 0 && cast<i64>(ib.generic_params.size()) == 0
+                && cast<i64>(this.generic_args.size()) > 0
+                && cast<i64>(other.generic_args.size()) == 0) {
+                let mangled: string = mangle_specialization(ia.full_name, this.generic_args);
+                return mangled == ib.name;
             }
         }
         return false;
@@ -660,7 +712,7 @@ class BoundType {
         if (this.kind is TypeKind.ClassKind) {
             if (let def := this.type_definition.some) {
                 if (def is BoundDefinition.class_def) {
-                    let cls: BoundClassDefinition = def.class_def;
+                    let cls: mut BoundClassDefinition = def.class_def;
                     if (let vc := cls.is_value_class.some) {
                         return vc;
                     }
@@ -680,7 +732,7 @@ class BoundType {
         if (this.kind is TypeKind.ClassKind) {
             if (let def := this.type_definition.some) {
                 if (def is BoundDefinition.class_def) {
-                    let cls: BoundClassDefinition = def.class_def;
+                    let cls: mut BoundClassDefinition = def.class_def;
                     if (let vc := cls.is_value_class.some) {
                         return !vc;
                     }
@@ -708,55 +760,55 @@ class BoundType {
         return this.kind is TypeKind.PrimitiveKind;
     }
 
-    fun class_def(this) -> Option<BoundClassDefinition> {
+    fun class_def(this) -> mut Option<mut BoundClassDefinition> {
         if (let def := this.type_definition.some) {
             if (def is BoundDefinition.class_def) {
-                return new Option<BoundClassDefinition>.some(def.class_def);
+                return new Option<mut BoundClassDefinition>.some(def.class_def);
             }
         }
-        return new Option<BoundClassDefinition>.none();
+        return new Option<mut BoundClassDefinition>.none();
     }
 
-    fun enum_def(this) -> Option<BoundEnumDefinition> {
+    fun enum_def(this) -> mut Option<mut BoundEnumDefinition> {
         if (let def := this.type_definition.some) {
             if (def is BoundDefinition.enum_def) {
-                return new Option<BoundEnumDefinition>.some(def.enum_def);
+                return new Option<mut BoundEnumDefinition>.some(def.enum_def);
             }
         }
-        return new Option<BoundEnumDefinition>.none();
+        return new Option<mut BoundEnumDefinition>.none();
     }
 
-    fun interface_def(this) -> Option<BoundInterfaceDefinition> {
+    fun interface_def(this) -> mut Option<mut BoundInterfaceDefinition> {
         if (let def := this.type_definition.some) {
             if (def is BoundDefinition.interface_def) {
-                return new Option<BoundInterfaceDefinition>.some(def.interface_def);
+                return new Option<mut BoundInterfaceDefinition>.some(def.interface_def);
             }
         }
-        return new Option<BoundInterfaceDefinition>.none();
+        return new Option<mut BoundInterfaceDefinition>.none();
     }
 
-    fun fields(this) -> _utils.List<BoundClassFieldDefinition> {
-        let cd_opt: Option<BoundClassDefinition> = this.class_def();
+    fun fields(this) -> _utils.List<mut BoundClassFieldDefinition> {
+        let cd_opt: Option<mut BoundClassDefinition> = this.class_def();
         if (let cd := cd_opt.some) {
             return cd.typed_fields();
         }
-        return new _utils.List<BoundClassFieldDefinition>();
+        return new _utils.List<mut BoundClassFieldDefinition>();
     }
 
-    fun methods(this) -> _utils.List<BoundFunctionDefinition> {
+    fun methods(this) -> _utils.List<mut BoundFunctionDefinition> {
         if (this.kind is TypeKind.ClassKind) {
-            let cd_opt: Option<BoundClassDefinition> = this.class_def();
+            let cd_opt: Option<mut BoundClassDefinition> = this.class_def();
             if (let cd := cd_opt.some) {
                 return cd.typed_methods();
             }
         }
         if (this.kind is TypeKind.InterfaceKind) {
-            let id_opt: Option<BoundInterfaceDefinition> = this.interface_def();
+            let id_opt: Option<mut BoundInterfaceDefinition> = this.interface_def();
             if (let iface := id_opt.some) {
-                let result: mut _utils.List<BoundFunctionDefinition> = new _utils.List<BoundFunctionDefinition>();
+                let result: mut _utils.List<mut BoundFunctionDefinition> = new _utils.List<mut BoundFunctionDefinition>();
                 let i: mut i64 = 0;
                 while (i < cast<i64>(iface.methods.size())) {
-                    let d: BoundDefinition = iface.methods.at(cast<u64>(i)).some;
+                    let d: mut BoundDefinition = iface.methods.at(cast<u64>(i)).some;
                     if (d is BoundDefinition.function_def) {
                         result.push(d.function_def);
                     }
@@ -765,15 +817,15 @@ class BoundType {
                 return result;
             }
         }
-        return new _utils.List<BoundFunctionDefinition>();
+        return new _utils.List<mut BoundFunctionDefinition>();
     }
 
-    fun variants(this) -> _utils.List<BoundEnumMemberDefinition> {
-        let ed_opt: Option<BoundEnumDefinition> = this.enum_def();
+    fun variants(this) -> _utils.List<mut BoundEnumMemberDefinition> {
+        let ed_opt: Option<mut BoundEnumDefinition> = this.enum_def();
         if (let ed := ed_opt.some) {
             return ed.members;
         }
-        return new _utils.List<BoundEnumMemberDefinition>();
+        return new _utils.List<mut BoundEnumMemberDefinition>();
     }
 
     // Compile-time byte-size mirroring LLVMEmitter.llvm_type_size /
@@ -846,11 +898,11 @@ class BoundType {
                 if (byte_size_visiting_contains(visiting, key)) { return byte_size_cycle_sentinel(); }
                 visiting.push(key);
                 let offset: mut i64 = 8;
-                let flds: _utils.List<BoundClassFieldDefinition> = this.fields();
+                let flds: _utils.List<mut BoundClassFieldDefinition> = this.fields();
                 let fi: mut i64 = 0;
                 let cycled: mut bool = false;
                 while (fi < cast<i64>(flds.size())) {
-                    let f: BoundClassFieldDefinition = flds.at(cast<u64>(fi)).some;
+                    let f: mut BoundClassFieldDefinition = flds.at(cast<u64>(fi)).some;
                     let fsize: i64 = f.bound_type.byte_size_rec(visiting);
                     if (fsize == byte_size_cycle_sentinel()) { cycled = true; break; }
                     let falign: i64 = this.byte_align(f.bound_type);
@@ -869,14 +921,14 @@ class BoundType {
             visiting.push(key);
             // Largest payload wins (mirrors build_enum_layout's max-size pick,
             // first strictly-greater replaces).
-            let largest_bt: mut Option<BoundType> = new Option<BoundType>.none();
+            let largest_bt: mut Option<mut BoundType> = new Option<mut BoundType>.none();
             let largest: mut i64 = 0;
-            let vs: _utils.List<BoundEnumMemberDefinition> = this.variants();
+            let vs: _utils.List<mut BoundEnumMemberDefinition> = this.variants();
             let vi: mut i64 = 0;
             let cycled: mut bool = false;
             while (vi < cast<i64>(vs.size())) {
-                let vm: BoundEnumMemberDefinition = vs.at(cast<u64>(vi)).some;
-                let mt: BoundType = vm.member_type;
+                let vm: mut BoundEnumMemberDefinition = vs.at(cast<u64>(vi)).some;
+                let mt: mut BoundType = vm.member_type;
                 let is_void: bool = mt.kind is TypeKind.PrimitiveKind && mt.primitive is PrimitiveType.VoidType;
                 // Tag-only variants (like Option.none) carry member_type == the
                 // enum's OWN type — a sentinel set by resolve_enum_types, NOT a
@@ -890,7 +942,7 @@ class BoundType {
                     if (sz == byte_size_cycle_sentinel()) { cycled = true; break; }
                     if (largest_bt.is_none() || sz > largest) {
                         largest = sz;
-                        largest_bt = new Option<BoundType>.some(mt);
+                        largest_bt = new Option<mut BoundType>.some(mt);
                     }
                 }
                 vi = vi + 1;

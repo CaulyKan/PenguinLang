@@ -9,14 +9,16 @@ namespace emperor {
 class BindMetaCallsPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
 
-    fun bind_meta_call(mut this, expr: MetaCallExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_meta_call(mut this, expr: mut MetaCallExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         _utils.trace_enter("Enter bind_meta_call");
         // Compile-time intrinsic — dispatched before the #fun probe so it never
         // enters the meta-JIT path. #sizeof splices an integer literal
@@ -31,7 +33,7 @@ class BindMetaCallsPass {
         // in an IRGenerator E_INTERNAL + exit(1).
         if (expr.func_name == "compiler") {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "#compiler() is only available inside a #fun body", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         // Phase 5c: if this is a call to a registered #fun, JIT-execute it at
         // compile time and splice the result (integer literal, or a returned ast
@@ -48,7 +50,7 @@ class BindMetaCallsPass {
             if (!this.model.some.is_unit_b) {
                 this.model.some.report_error(new ErrorCode.E_RESOLVE_SYMBOL(), "unknown meta function '#" + expr.func_name + "' (no #fun with this name is defined)", expr.location);
             }
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         let bmf: BoundMetaFunctionDefinition = bmf_opt.some;
         // req1: if a type-typed argument is a template type parameter that is not
@@ -60,11 +62,11 @@ class BindMetaCallsPass {
         if (this.meta_call_has_deferred_type_arg(expr, bmf, scope)) {
             return this.deferred_meta_call_placeholder(bmf);
         }
-        let spliced: Option<BoundExpression> = this.try_splice_meta_fun_call(bmf, expr, scope);
+        let spliced: mut Option<mut BoundExpression> = this.try_splice_meta_fun_call(bmf, expr, scope);
         if (spliced.is_some()) {
             return spliced;
         }
-        return new Option<BoundExpression>.none();
+        return new Option<mut BoundExpression>.none();
     }
 
 
@@ -73,11 +75,11 @@ class BindMetaCallsPass {
     // kind: ast -> resolve token -> rebind the AST Expression at the call site;
     // i64/bool -> integer literal; type -> not yet supported (error). `expr` is
     // the original MetaCallExpression (carries args + trailing_block_raw + location).
-    fun try_splice_meta_fun_call(mut this, bmf: BoundMetaFunctionDefinition, expr: MetaCallExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun try_splice_meta_fun_call(mut this, bmf: BoundMetaFunctionDefinition, expr: mut MetaCallExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         this.model.some.meta_rewriter.seed_meta_engine();
         let args_opt: Option<_utils.List<i64>> = this.bind_meta_args(expr, bmf, scope);
         if (args_opt.is_none()) {
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         let args: _utils.List<i64> = args_opt.some;
         let result_i64: mut i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args);
@@ -93,38 +95,38 @@ class BindMetaCallsPass {
         // boundary.
         if (bmf.return_type.is_some() && bmf.return_type.some.is_function_type) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + bmf.name + "' returns a function type; function values cannot be spliced into runtime code; call it inside another #fun instead", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         if (ret_kind == "ast") {
-            let node_opt: Option<Expression> = this.model.some.meta_engine.get_ast_expression(cast<u64>(result_i64));
+            let node_opt: Option<mut Expression> = this.model.some.meta_engine.get_ast_expression(cast<u64>(result_i64));
             if (node_opt.is_some()) {
                 return this.model.some.bind_expressions_pass.bind_expression(node_opt.some, scope);
             }
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta #" + bmf.name + " did not return an expression ast in expression position", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         if (ret_kind == "string") {
             // Phase 5: the caller-stub stored the #fun's returned string into the
             // host global active_string_result (returning i64 0). Splice it as a
             // string literal. (Simple strings only — no quote/escape handling.)
             let s: string = penguin_meta_get_string_result();
-            let bt: BoundType = this.model.some.type_registry.resolve_type("string").some;
-            let lit: BoundLiteralExpression = new BoundLiteralExpression("\"" + s + "\"", bt, new LiteralKind.StringLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+            let bt: mut BoundType = this.model.some.type_registry.resolve_type("string").some;
+            let lit: mut BoundLiteralExpression = new BoundLiteralExpression("\"" + s + "\"", bt, new LiteralKind.StringLiteral());
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
         }
         if (ret_kind == "type") {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta #" + bmf.name + " type-return splice is not supported in expression position (use a type-specifier position)", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         // bool returns splice as a BOOL literal ("true"/"false"), not an integer
         // literal — an IntegerLiteral carrying bool type would otherwise emit the
         // wrong constant through cast<string>.
         if (ret_kind == "bool") {
-            let bt: BoundType = this.model.some.type_registry.resolve_type("bool").some;
+            let bt: mut BoundType = this.model.some.type_registry.resolve_type("bool").some;
             let val: mut string = "false";
             if (result_i64 != 0) { val = "true"; }
-            let lit: BoundLiteralExpression = new BoundLiteralExpression(val, bt, new LiteralKind.BoolLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+            let lit: mut BoundLiteralExpression = new BoundLiteralExpression(val, bt, new LiteralKind.BoolLiteral());
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
         }
         if (ret_kind == "double" || ret_kind == "f64" || ret_kind == "float" || ret_kind == "f32") {
             // M6: the caller-stub stored the #fun's returned double into the host
@@ -132,10 +134,10 @@ class BindMetaCallsPass {
             // (f64) literal. Format via cast<string> (VM: DoubleValue.ToString,
             // native: %g) — the value text is a valid LLVM double constant.
             let d: f64 = penguin_meta_get_double_result();
-            let bt: BoundType = this.model.some.type_registry.resolve_type("double").some;
+            let bt: mut BoundType = this.model.some.type_registry.resolve_type("double").some;
             let text: string = cast<string>(d);
-            let lit: BoundLiteralExpression = new BoundLiteralExpression(text, bt, new LiteralKind.FloatLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+            let lit: mut BoundLiteralExpression = new BoundLiteralExpression(text, bt, new LiteralKind.FloatLiteral());
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
         }
         // M6-step2 4c: a REFERENCE-typed return (e.g. -> List<i64>) may NOT be
         // spliced into runtime code — the stub hands back the compile-time address,
@@ -146,11 +148,11 @@ class BindMetaCallsPass {
             && ret_kind != "u8" && ret_kind != "u16" && ret_kind != "u32" && ret_kind != "u64"
             && ret_kind != "char" && ret_kind != "void") {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + bmf.name + "' returns a reference type ('" + ret_kind + "'); reference returns cannot be spliced into runtime code; use it as a template argument or introspect it inside another #fun", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
-        let ret_type: BoundType = this.resolve_meta_return_type(bmf);
-        let lit: BoundLiteralExpression = new BoundLiteralExpression(cast<string>(result_i64), ret_type, new LiteralKind.IntegerLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+        let ret_type: mut BoundType = this.resolve_meta_return_type(bmf);
+        let lit: mut BoundLiteralExpression = new BoundLiteralExpression(cast<string>(result_i64), ret_type, new LiteralKind.IntegerLiteral());
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
     }
 
 
@@ -159,10 +161,10 @@ class BindMetaCallsPass {
     // the returned Definition into `out` so it flows through the normal passes as
     // if originally in source. Returns true if handled (caller skips the default
     // push); false to fall through and push the raw def.
-    fun try_splice_meta_fun_def(mut this, d: MetaCallDefinition, out: mut _utils.List<Definition>) -> bool {
+    fun try_splice_meta_fun_def(mut this, d: mut MetaCallDefinition, out: mut _utils.List<mut Definition>) -> bool {
         if (let call := d.call.some) {
             if (call is Expression.meta_call) {
-                let mc: MetaCallExpression = call.meta_call;
+                let mc: mut MetaCallExpression = call.meta_call;
                 let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function(mc.func_name);
                 if (let bmf := bmf_opt.some) {
                     this.model.some.meta_rewriter.seed_meta_engine();
@@ -176,9 +178,9 @@ class BindMetaCallsPass {
                     // multi-definition #create_definition — e.g. an annotation
                     // #fun returning "generated marker + re-emitted field");
                     // expand every element in order.
-                    let defs_opt: Option<_utils.List<Definition>> = this.model.some.meta_engine.get_ast_definition_list(cast<u64>(result_i64));
+                    let defs_opt: Option<_utils.List<mut Definition>> = this.model.some.meta_engine.get_ast_definition_list(cast<u64>(result_i64));
                     if (defs_opt.is_some()) {
-                        let single: _utils.List<Definition> = defs_opt.some;
+                        let single: _utils.List<mut Definition> = defs_opt.some;
                         let stamp_from: i64 = cast<i64>(out.size());
                         this.model.some.meta_rewriter.collect_resolved_definitions(single, out);
                         // Stamp the CALLING file onto the spliced defs (they
@@ -190,7 +192,7 @@ class BindMetaCallsPass {
                         let owner_file: string = mc.location.filename;
                         let oi2: mut i64 = stamp_from;
                         while (oi2 < cast<i64>(out.size())) {
-                            let od: Definition = out.at(cast<u64>(oi2)).some;
+                            let od: mut Definition = out.at(cast<u64>(oi2)).some;
                             set_def_source_file(od, owner_file);
                             oi2 = oi2 + 1;
                         }
@@ -219,7 +221,7 @@ class BindMetaCallsPass {
     // i64); integer args must be compile-time integer constants. A trailing code
     // block supplies the last ast-typed parameter when not given positionally.
     // Returns none (error reported) if an argument cannot be converted.
-    fun bind_meta_args(mut this, expr: MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: mut BoundScope) -> Option<_utils.List<i64>> {
+    fun bind_meta_args(mut this, expr: mut MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: mut BoundScope) -> Option<_utils.List<i64>> {
         this.model.some.meta_rewriter.seed_meta_engine();
         let result: mut _utils.List<i64> = new _utils.List<i64>();
         let nparams: i64 = cast<i64>(bmf.parameters.size());
@@ -240,7 +242,7 @@ class BindMetaCallsPass {
                 return new Option<_utils.List<i64>>.none();
             }
             let kind: string = bmf.parameters.at(cast<u64>(pi)).some.kind;
-            let arg: Expression = expr.arguments.at(cast<u64>(pi)).some;
+            let arg: mut Expression = expr.arguments.at(cast<u64>(pi)).some;
             let v: Option<i64> = this.bind_meta_arg_value(arg, kind, expr.location, scope);
             if (v.is_none()) {
                 return new Option<_utils.List<i64>>.none();
@@ -277,7 +279,7 @@ class BindMetaCallsPass {
 
 
     // Convert one meta argument to its i64 token/value according to param kind.
-    fun bind_meta_arg_value(mut this, arg: Expression, kind: string, loc: SourceLocation, scope: mut BoundScope) -> Option<i64> {
+    fun bind_meta_arg_value(mut this, arg: mut Expression, kind: string, loc: SourceLocation, scope: mut BoundScope) -> Option<i64> {
         if (kind == "type") {
             // Accept either a bare type name (Point) or #typeof(Point). Resolve via
             // the MetaEngine (which consults the global scope for user types, not
@@ -294,7 +296,7 @@ class BindMetaCallsPass {
                 if (concrete_opt.is_some()) {
                     resolve_name = concrete_opt.some;
                 }
-                let bt_opt: Option<BoundType> = this.model.some.meta_engine.resolve_type_by_name(resolve_name);
+                let bt_opt: Option<mut BoundType> = this.model.some.meta_engine.resolve_type_by_name(resolve_name);
                 if (bt_opt.is_some()) {
                     let token: u64 = this.model.some.meta_engine.get_or_assign_type_token(resolve_name);
                     return new Option<i64>.some(cast<i64>(token));
@@ -338,7 +340,7 @@ class BindMetaCallsPass {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta double argument must be a numeric literal", loc);
             return new Option<i64>.none();
         }
-        let bound_opt: Option<BoundExpression> = this.model.some.bind_expressions_pass.bind_expression(arg, scope);
+        let bound_opt: Option<mut BoundExpression> = this.model.some.bind_expressions_pass.bind_expression(arg, scope);
         if (bound_opt.is_some()) {
             let iv: Option<i64> = this.model.some.bind_expressions_pass.bound_literal_i64_value(bound_opt.some);
             if (iv.is_some()) {
@@ -352,8 +354,8 @@ class BindMetaCallsPass {
 
     // Resolve a type name (primitive via registry, or user type via scope) to its
     // BoundType, for use by the #sizeof / #__load / #__store intrinsics.
-    fun resolve_intrinsic_boundtype(mut this, name: string, scope: BoundScope) -> Option<BoundType> {
-        return this.resolve_intrinsic_boundtype_ge(name, new _utils.List<TypeSpecifier>(), scope);
+    fun resolve_intrinsic_boundtype(mut this, name: string, scope: mut BoundScope) -> mut Option<mut BoundType> {
+        return this.resolve_intrinsic_boundtype_ge(name, new _utils.List<mut TypeSpecifier>(), scope);
     }
 
     // Same, but honoring generic type arguments written at the intrinsic's type
@@ -372,18 +374,18 @@ class BindMetaCallsPass {
     // args (template bodies pre-specialization) keep the template fallback;
     // those bodies are re-bound with concrete args during specialization
     // catch-up.
-    fun resolve_intrinsic_boundtype_ge(mut this, name: string, generic_specs: _utils.List<TypeSpecifier>, scope: BoundScope) -> Option<BoundType> {
-        let base: Option<BoundType> = this.resolve_intrinsic_boundtype_base(name, scope);
+    fun resolve_intrinsic_boundtype_ge(mut this, name: string, generic_specs: _utils.List<mut TypeSpecifier>, scope: mut BoundScope) -> mut Option<mut BoundType> {
+        let base: mut Option<mut BoundType> = this.resolve_intrinsic_boundtype_base(name, scope);
         if (base.is_none()) { return base; }
         if (cast<i64>(generic_specs.size()) == 0) { return base; }
         if (base.some.type_definition.is_none()) { return base; }
-        let td: BoundDefinition = base.some.type_definition.some;
+        let td: mut BoundDefinition = base.some.type_definition.some;
         let def_full: mut string = "";
         if (td is BoundDefinition.class_def) { def_full = td.class_def.full_name; }
         if (td is BoundDefinition.enum_def) { def_full = td.enum_def.full_name; }
         if (td is BoundDefinition.interface_def) { def_full = td.interface_def.full_name; }
         if (def_full == "") { return base; }
-        let type_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let type_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let all_concrete: mut bool = true;
         let gi: mut i64 = 0;
         while (gi < cast<i64>(generic_specs.size())) {
@@ -393,7 +395,7 @@ class BindMetaCallsPass {
             gi = gi + 1;
         }
         let mangled: string = MonomorphizePass.mangle_generic_name(def_full, type_args);
-        let spec_sym: Option<BoundSymbol> = this.model.some.global_scope.lookup_type_in_scope(mangled);
+        let spec_sym: Option<mut BoundSymbol> = this.model.some.global_scope.lookup_type_in_scope(mangled);
         if (spec_sym.is_none() && all_concrete) {
             // On-demand specialization: create it (idempotent) and append it to
             // the unit so the running pass loop binds its method bodies in due
@@ -402,25 +404,25 @@ class BindMetaCallsPass {
             // The member/field types are resolved at creation, which is all the
             // size/layout queries below need.
             let m: mut SemanticModel = this.model.some;
-            let inst: BoundType = base.some.with_generic_args(type_args);
+            let inst: mut BoundType = base.some.with_generic_args(type_args);
             m.monomorphize_pass.b1_site = "intrinsic";
-            let spec: Option<BoundDefinition> = m.monomorphize_pass.ensure_specialized_def(inst, m.global_scope);
+            let spec: Option<mut BoundDefinition> = m.monomorphize_pass.ensure_specialized_def(inst, m.global_scope);
             if (spec.is_some() && m.current_unit.is_some()) {
                 m.current_unit.some.definitions.push(spec.some);
             }
-            let now: Option<BoundSymbol> = m.global_scope.lookup_type_in_scope(mangled);
+            let now: Option<mut BoundSymbol> = m.global_scope.lookup_type_in_scope(mangled);
             if (now.is_some() && now.some is BoundSymbol.type_sym) {
-                let spec_bt: BoundType = now.some.type_sym.bound_type;
+                let spec_bt: mut BoundType = now.some.type_sym.bound_type;
                 if (spec_bt.type_definition.is_some()) {
-                    return new Option<BoundType>.some(spec_bt);
+                    return new Option<mut BoundType>.some(spec_bt);
                 }
             }
             return base;
         }
         if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-            let spec_bt: BoundType = spec_sym.some.type_sym.bound_type;
+            let spec_bt: mut BoundType = spec_sym.some.type_sym.bound_type;
             if (spec_bt.type_definition.is_some()) {
-                return new Option<BoundType>.some(spec_bt);
+                return new Option<mut BoundType>.some(spec_bt);
             }
         }
         return base;
@@ -431,10 +433,10 @@ class BindMetaCallsPass {
     // (no scope, no fields). Such args appear when a template body referencing
     // e.g. #sizeof(Option<T>) is bound pre-specialization; they must not trigger
     // on-demand specialization (the specialized re-binding resolves T for real).
-    fun is_placeholder_type_arg(this, bt: BoundType) -> bool {
+    fun is_placeholder_type_arg(this, bt: mut BoundType) -> bool {
         if (bt.kind is TypeKind.ClassKind) {
             if (bt.type_definition.is_some()) {
-                let td: BoundDefinition = bt.type_definition.some;
+                let td: mut BoundDefinition = bt.type_definition.some;
                 if (td is BoundDefinition.class_def) {
                     return td.class_def.scope.is_none();
                 }
@@ -446,8 +448,8 @@ class BindMetaCallsPass {
     // Extract the generic type arguments of a meta type operand (the `<...>`
     // part of e.g. Option<T>), parsed by the expression parser into
     // IdentifierExpression.generic_args. Empty for bare type names.
-    fun meta_type_arg_generic_specs(this, arg: Expression) -> _utils.List<TypeSpecifier> {
-        let result: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+    fun meta_type_arg_generic_specs(this, arg: mut Expression) -> _utils.List<mut TypeSpecifier> {
+        let result: mut _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
         if (arg is Expression.identifier) {
             let gi: mut i64 = 0;
             while (gi < cast<i64>(arg.identifier.generic_args.size())) {
@@ -460,59 +462,59 @@ class BindMetaCallsPass {
 
     // Bare-name resolution (no generic arguments): primitive via registry,
     // otherwise the scope-visible type symbol's BoundType.
-    fun resolve_intrinsic_boundtype_base(mut this, name: string, scope: BoundScope) -> Option<BoundType> {
-        let prim: Option<BoundType> = this.model.some.type_registry.resolve_type(name);
+    fun resolve_intrinsic_boundtype_base(mut this, name: string, scope: mut BoundScope) -> mut Option<mut BoundType> {
+        let prim: mut Option<mut BoundType> = this.model.some.type_registry.resolve_type(name);
         if (prim.is_some()) { return prim; }
-        let sym_opt: Option<BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
+        let sym_opt: Option<mut BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
         if (sym_opt.is_some()) {
             if (sym_opt.some is BoundSymbol.type_sym) {
-                return new Option<BoundType>.some(sym_opt.some.type_sym.bound_type);
+                return new Option<mut BoundType>.some(sym_opt.some.type_sym.bound_type);
             }
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
 
     // #sizeof(T) -> i64 integer literal = T.byte_size() (compile-time).
-    fun bind_sizeof_intrinsic(mut this, expr: MetaCallExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_sizeof_intrinsic(mut this, expr: mut MetaCallExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         if (cast<i64>(expr.arguments.size()) < 1) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "#sizeof expects 1 type argument", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         let type_name: string = this.meta_type_arg_name(expr.arguments.at(cast<u64>(0)).some);
         if (type_name == "") {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "#sizeof argument must be a type name", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
-        let type_specs: _utils.List<TypeSpecifier> = this.meta_type_arg_generic_specs(expr.arguments.at(cast<u64>(0)).some);
-        let bt_opt: Option<BoundType> = this.resolve_intrinsic_boundtype_ge(type_name, type_specs, scope);
+        let type_specs: _utils.List<mut TypeSpecifier> = this.meta_type_arg_generic_specs(expr.arguments.at(cast<u64>(0)).some);
+        let bt_opt: Option<mut BoundType> = this.resolve_intrinsic_boundtype_ge(type_name, type_specs, scope);
         if (bt_opt.is_none()) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "#sizeof: unknown type '" + type_name + "'", expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         let sz: i64 = bt_opt.some.byte_size();
         if (sz == byte_size_cycle_sentinel()) {
             this.model.some.report_error(new ErrorCode.E_SIZE_CYCLE(),
                 "Cannot compute size of '" + bt_opt.some.display_name() + "': the value-type layout recursively contains itself",
                 expr.location);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
-        let i64_bt: BoundType = this.model.some.type_registry.resolve_type("i64").some;
-        let lit: BoundLiteralExpression = new BoundLiteralExpression(cast<string>(sz), i64_bt, new LiteralKind.IntegerLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+        let i64_bt: mut BoundType = this.model.some.type_registry.resolve_type("i64").some;
+        let lit: mut BoundLiteralExpression = new BoundLiteralExpression(cast<string>(sz), i64_bt, new LiteralKind.IntegerLiteral());
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
     }
 
 
     // req1: extract the type name carried by a meta type-argument expression —
     // either a bare identifier (Point) or #typeof(Point).
-    fun meta_type_arg_name(this, arg: Expression) -> string {
+    fun meta_type_arg_name(this, arg: mut Expression) -> string {
         if (arg is Expression.identifier) {
             return arg.identifier.name;
         }
         if (arg is Expression.meta_call) {
             if (arg.meta_call.func_name == "typeof") {
                 if (cast<i64>(arg.meta_call.arguments.size()) >= 1) {
-                    let inner: Expression = arg.meta_call.arguments.at(cast<u64>(0)).some;
+                    let inner: mut Expression = arg.meta_call.arguments.at(cast<u64>(0)).some;
                     if (inner is Expression.identifier) {
                         return inner.identifier.name;
                     }
@@ -530,11 +532,11 @@ class BindMetaCallsPass {
     // assigned token is identical to #typeof(ConcreteType). Returns none when
     // `name` is not a scope-visible template param bound to a concrete type (the
     // caller then falls back to ordinary global resolution).
-    fun meta_type_arg_concrete_name(this, name: string, scope: BoundScope) -> Option<string> {
-        let sym_opt: Option<BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
+    fun meta_type_arg_concrete_name(this, name: string, scope: mut BoundScope) -> Option<string> {
+        let sym_opt: Option<mut BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
         if (sym_opt.is_none()) { return new Option<string>.none(); }
         if (sym_opt.some is BoundSymbol.type_sym) {
-            let bt: BoundType = sym_opt.some.type_sym.bound_type;
+            let bt: mut BoundType = sym_opt.some.type_sym.bound_type;
             if (bt.kind is TypeKind.PrimitiveKind && !(bt.primitive is PrimitiveType.VoidType)) {
                 return new Option<string>.some(primitive_type_to_string(bt.primitive));
             }
@@ -555,11 +557,11 @@ class BindMetaCallsPass {
     // in its unspecialized (dummy) form — visible in the local scope but not yet
     // bound to a concrete type. Such a call cannot be JIT-evaluated yet and must be
     // deferred until specialization re-binds the body.
-    fun meta_type_arg_is_deferred(this, name: string, scope: BoundScope) -> bool {
-        let sym_opt: Option<BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
+    fun meta_type_arg_is_deferred(this, name: string, scope: mut BoundScope) -> bool {
+        let sym_opt: Option<mut BoundSymbol> = this.model.some.bind_expressions_pass.resolve_type_by_name(name, scope);
         if (sym_opt.is_none()) { return false; }
         if (sym_opt.some is BoundSymbol.type_sym) {
-            let bt: BoundType = sym_opt.some.type_sym.bound_type;
+            let bt: mut BoundType = sym_opt.some.type_sym.bound_type;
             if (bt.kind is TypeKind.PrimitiveKind && !(bt.primitive is PrimitiveType.VoidType)) {
                 return false;
             }
@@ -569,7 +571,7 @@ class BindMetaCallsPass {
                 // template-param placeholder (T). The placeholder is NOT present in the
                 // global scope — only the real type is — so that distinguishes them.
                 // Anywhere-scan: real types may live in named or file namespaces.
-                let g: Option<BoundSymbol> = this.model.some.global_scope.lookup_type_anywhere(name);
+                let g: Option<mut BoundSymbol> = this.model.some.global_scope.lookup_type_anywhere(name);
                 if (g.is_some()) {
                     return false;
                 }
@@ -583,14 +585,14 @@ class BindMetaCallsPass {
     // req1: does this meta call have any type-typed argument that is an
     // unspecialized template type parameter? Used to defer splicing in generic
     // template bodies (where T is still the dummy placeholder).
-    fun meta_call_has_deferred_type_arg(this, expr: MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: BoundScope) -> bool {
+    fun meta_call_has_deferred_type_arg(this, expr: mut MetaCallExpression, bmf: BoundMetaFunctionDefinition, scope: mut BoundScope) -> bool {
         let nparams: i64 = cast<i64>(bmf.parameters.size());
         let nargs: i64 = cast<i64>(expr.arguments.size());
         let pi: mut i64 = 0;
         while (pi < nargs && pi < nparams) {
             let kind: string = bmf.parameters.at(cast<u64>(pi)).some.kind;
             if (kind == "type") {
-                let arg: Expression = expr.arguments.at(cast<u64>(pi)).some;
+                let arg: mut Expression = expr.arguments.at(cast<u64>(pi)).some;
                 let name: string = this.meta_type_arg_name(arg);
                 if (name != "") {
                     if (this.meta_type_arg_is_deferred(name, scope)) {
@@ -608,28 +610,28 @@ class BindMetaCallsPass {
     // yet specialized. The generic template body is never monomorphized, so this
     // value is never executed — it only lets the body bind without error. Typed to
     // match the #fun's declared return type where possible.
-    fun deferred_meta_call_placeholder(this, bmf: BoundMetaFunctionDefinition) -> Option<BoundExpression> {
-        let rt: BoundType = this.resolve_meta_return_type(bmf);
+    fun deferred_meta_call_placeholder(this, bmf: BoundMetaFunctionDefinition) -> mut Option<mut BoundExpression> {
+        let rt: mut BoundType = this.resolve_meta_return_type(bmf);
         if (rt.kind is TypeKind.PrimitiveKind) {
             if (rt.primitive is PrimitiveType.StringType) {
-                let lit: BoundLiteralExpression = new BoundLiteralExpression("\"\"", rt, new LiteralKind.StringLiteral());
-                return new Option<BoundExpression>.some(new BoundExpression.literal(lit));
+                let lit: mut BoundLiteralExpression = new BoundLiteralExpression("\"\"", rt, new LiteralKind.StringLiteral());
+                return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
             }
-            let ilit: BoundLiteralExpression = new BoundLiteralExpression("0", rt, new LiteralKind.IntegerLiteral());
-            return new Option<BoundExpression>.some(new BoundExpression.literal(ilit));
+            let ilit: mut BoundLiteralExpression = new BoundLiteralExpression("0", rt, new LiteralKind.IntegerLiteral());
+            return new Option<mut BoundExpression>.some(new BoundExpression.literal(ilit));
         }
-        let i64t: BoundType = this.model.some.type_registry.i64_type;
-        let ilit2: BoundLiteralExpression = new BoundLiteralExpression("0", i64t, new LiteralKind.IntegerLiteral());
-        return new Option<BoundExpression>.some(new BoundExpression.literal(ilit2));
+        let i64t: mut BoundType = this.model.some.type_registry.i64_type;
+        let ilit2: mut BoundLiteralExpression = new BoundLiteralExpression("0", i64t, new LiteralKind.IntegerLiteral());
+        return new Option<mut BoundExpression>.some(new BoundExpression.literal(ilit2));
     }
 
 
     // Resolve a #fun's declared return type to a BoundType for the spliced
     // literal; falls back to an empty BoundType if it can't be resolved.
-    fun resolve_meta_return_type(this, bmf: BoundMetaFunctionDefinition) -> BoundType {
+    fun resolve_meta_return_type(this, bmf: BoundMetaFunctionDefinition) -> mut BoundType {
         if (bmf.return_type.is_some()) {
             let rt_name: string = bmf.return_type.some.name;
-            let rt_opt: Option<BoundType> = this.model.some.type_registry.resolve_type(rt_name);
+            let rt_opt: Option<mut BoundType> = this.model.some.type_registry.resolve_type(rt_name);
             if (rt_opt.is_some()) {
                 return rt_opt.some;
             }
@@ -682,20 +684,20 @@ class BindMetaCallsPass {
     // is unavailable (pass1/dotnet — value meta args are native-JIT-only).
     // Immutable `this` (arg evaluation goes through eval_meta_type_call_args, not
     // bind_expression — same contract as try_resolve_meta_type_specifier).
-    fun try_eval_meta_value_arg(this, ts: TypeSpecifier, scope: BoundScope) -> Option<BoundTypeArg> {
-        if (ts.meta_call.is_none()) { return new Option<BoundTypeArg>.none(); }
-        if (!meta_runtime_available()) { return new Option<BoundTypeArg>.none(); }
-        let mc: MetaCallExpression = ts.meta_call.some;
+    fun try_eval_meta_value_arg(this, ts: mut TypeSpecifier, scope: mut BoundScope) -> mut Option<mut BoundTypeArg> {
+        if (ts.meta_call.is_none()) { return new Option<mut BoundTypeArg>.none(); }
+        if (!meta_runtime_available()) { return new Option<mut BoundTypeArg>.none(); }
+        let mc: mut MetaCallExpression = ts.meta_call.some;
         let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function(mc.func_name);
-        if (bmf_opt.is_none()) { return new Option<BoundTypeArg>.none(); }
+        if (bmf_opt.is_none()) { return new Option<mut BoundTypeArg>.none(); }
         let bmf: BoundMetaFunctionDefinition = bmf_opt.some;
         // Discriminate by the DECLARED return type: `type` -> the req2 type path
         // (try_resolve_meta_type_specifier) owns it; anything else is a value.
         if (bmf.return_type.is_some()) {
-            if (bmf.return_type.some.name == "type") { return new Option<BoundTypeArg>.none(); }
+            if (bmf.return_type.some.name == "type") { return new Option<mut BoundTypeArg>.none(); }
         }
         let args_opt: Option<_utils.List<i64>> = this.model.some.resolve_types_pass.eval_meta_type_call_args(mc, bmf, scope);
-        if (args_opt.is_none()) { return new Option<BoundTypeArg>.none(); }
+        if (args_opt.is_none()) { return new Option<mut BoundTypeArg>.none(); }
         let result: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args_opt.some);
         // An OBJECT-typed #fun return is an OBJECT value arg — the i64 is the
         // registry HANDLE (the stub registered the reference before returning
@@ -717,9 +719,9 @@ class BindMetaCallsPass {
             // qualified_parts=["_utils"], which a bare simple-name lookup
             // misses under file-namespace isolation (master's global child
             // scan used to find it). Falls back to the simple-name lookup.
-            let vt_opt: mut Option<BoundType> = new Option<BoundType>.none();
+            let vt_opt: mut Option<mut BoundType> = new Option<mut BoundType>.none();
             if (bmf.return_type.is_some()) {
-                let rt_spec: TypeSpecifier = bmf.return_type.some;
+                let rt_spec: mut TypeSpecifier = bmf.return_type.some;
                 let base_ts: mut TypeSpecifier = new TypeSpecifier();
                 base_ts.name = rt_spec.name;
                 let qi: mut i64 = 0;
@@ -727,13 +729,13 @@ class BindMetaCallsPass {
                     base_ts.qualified_parts.push(rt_spec.qualified_parts.at(cast<u64>(qi)).some);
                     qi = qi + 1;
                 }
-                let rt_qual: Option<BoundType> = this.model.some.try_resolve_qualified_type(base_ts, scope);
+                let rt_qual: Option<mut BoundType> = this.model.some.try_resolve_qualified_type(base_ts, scope);
                 if (rt_qual.is_some()) {
-                    vt_opt = new Option<BoundType>.some(rt_qual.some);
+                    vt_opt = new Option<mut BoundType>.some(rt_qual.some);
                 } else {
-                    let sym: Option<BoundSymbol> = scope.lookup_type_in_scope(ret_name);
+                    let sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(ret_name);
                     if (sym.is_some() && sym.some is BoundSymbol.type_sym) {
-                        vt_opt = new Option<BoundType>.some(sym.some.type_sym.bound_type);
+                        vt_opt = new Option<mut BoundType>.some(sym.some.type_sym.bound_type);
                     }
                 }
             }
@@ -746,19 +748,19 @@ class BindMetaCallsPass {
                 // simply reports the not-implemented error.
                 if (bmf.return_type.is_some()) {
                     if (cast<i64>(bmf.return_type.some.generic_args.size()) > 0) {
-                        let spec_args: _utils.List<BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(bmf.return_type.some, scope);
+                        let spec_args: _utils.List<mut BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(bmf.return_type.some, scope);
                         // Full base from the template def (mangle encodes it).
                         let ret_full: mut string = ret_name;
                         if (vt_opt.some.type_definition.is_some()) {
-                            let rtd: BoundDefinition = vt_opt.some.type_definition.some;
+                            let rtd: mut BoundDefinition = vt_opt.some.type_definition.some;
                             if (rtd is BoundDefinition.class_def) { ret_full = rtd.class_def.full_name; }
                             if (rtd is BoundDefinition.enum_def) { ret_full = rtd.enum_def.full_name; }
                             if (rtd is BoundDefinition.interface_def) { ret_full = rtd.interface_def.full_name; }
                         }
                         let spec_mangled: string = MonomorphizePass.mangle_generic_name(ret_full, spec_args);
-                        let spec_sym: Option<BoundSymbol> = this.model.some.global_scope.lookup_type_in_scope(spec_mangled);
+                        let spec_sym: Option<mut BoundSymbol> = this.model.some.global_scope.lookup_type_in_scope(spec_mangled);
                         if (spec_sym.is_some() && spec_sym.some is BoundSymbol.type_sym) {
-                            vt_opt = new Option<BoundType>.some(spec_sym.some.type_sym.bound_type);
+                            vt_opt = new Option<mut BoundType>.some(spec_sym.some.type_sym.bound_type);
                         }
                     }
                 }
@@ -771,10 +773,10 @@ class BindMetaCallsPass {
             let gate_ok: mut bool = false;
             if (vt_opt.is_some()) {
                 if (cast<i64>(bmf.return_type.some.generic_args.size()) > 0) {
-                    let gargs: _utils.List<BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(bmf.return_type.some, scope);
+                    let gargs: _utils.List<mut BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(bmf.return_type.some, scope);
                     let gk: mut i64 = 0;
                     while (gk < cast<i64>(gargs.size())) {
-                        let ga: BoundTypeArg = gargs.at(cast<u64>(gk)).some;
+                        let ga: mut BoundTypeArg = gargs.at(cast<u64>(gk)).some;
                         if (!arg_is_value(ga)) {
                             if (!this.model.some.monomorphize_pass.native_umangleable_type(arg_as_bound_type(ga))) {
                                 gate_ok = false;
@@ -795,14 +797,14 @@ class BindMetaCallsPass {
                 // silently instead of erroring; a later pass re-evaluates and
                 // succeeds. From pass 4 on, the gate is authoritative: report.
                 if (this.model.some.current_pass_index < 4) {
-                    return new Option<BoundTypeArg>.none();
+                    return new Option<mut BoundTypeArg>.none();
                 }
                 this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "object template argument '#" + mc.func_name + "()' returns '" + ret_name + "', which does not implement IUniqueMangleName; object value-template args need a canonical get_unique_name for stable mangling", mc.location);
                 // Return the int-wrapped arg anyway so the caller does NOT fall
                 // into the type path (an object-returning stub yields a HANDLE;
                 // the type-result channel holds no type and a stale value would
                 // be read as garbage). The reported error fails the compile.
-                return new Option<BoundTypeArg>.some(make_int_value_arg(result));
+                return new Option<mut BoundTypeArg>.some(make_int_value_arg(result));
             }
             // Per-type STATIC trampoline: a synthesized #fun taking the object as
             // its DECLARED static type and calling get_unique_name() statically
@@ -818,7 +820,7 @@ class BindMetaCallsPass {
             let un_bmf: Option<BoundMetaFunctionDefinition> = this.find_unique_name_trampoline(bmf.return_type.some, scope, mc.location);
             if (un_bmf.is_none()) {
                 this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "object template argument '#" + mc.func_name + "()' returns '" + ret_name + "': its IUniqueMangleName impl is not callable from the meta runtime (only stdlib class-body impls, e.g. StringBuilder, can name object args)", mc.location);
-                return new Option<BoundTypeArg>.some(make_int_value_arg(result));
+                return new Option<mut BoundTypeArg>.some(make_int_value_arg(result));
             }
             let un_args: mut _utils.List<i64> = new _utils.List<i64>();
             un_args.push(result);
@@ -826,7 +828,7 @@ class BindMetaCallsPass {
             let unique_name: string = penguin_meta_get_string_result();
             if (string_length(unique_name) == 0) {
                 this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "object template argument '#" + mc.func_name + "()' returns '" + ret_name + "': its IUniqueMangleName impl is not callable from the meta runtime (only stdlib class-body impls, e.g. StringBuilder, can name object args)", mc.location);
-                return new Option<BoundTypeArg>.some(make_int_value_arg(result));
+                return new Option<mut BoundTypeArg>.some(make_int_value_arg(result));
             }
             // with_mutability re-wrap yields a MUT BoundType (an immutable ref
             // can't be assigned to make_object_value_arg's mut param).
@@ -834,9 +836,9 @@ class BindMetaCallsPass {
             if (vt_opt.is_some()) {
                 vt = vt_opt.some.with_mutability(vt_opt.some.mutability);
             }
-            return new Option<BoundTypeArg>.some(make_object_value_arg(vt, unique_name, result));
+            return new Option<mut BoundTypeArg>.some(make_object_value_arg(vt, unique_name, result));
         }
-        return new Option<BoundTypeArg>.some(make_int_value_arg(result));
+        return new Option<mut BoundTypeArg>.some(make_int_value_arg(result));
     }
 
 
@@ -853,17 +855,17 @@ class BindMetaCallsPass {
     // compilation and the caller reports a clean E_UNSUPPORTED instead of the
     // SEGV a virtual dispatch on the unit-B object would produce (missing
     // vtable entry).
-    fun find_unique_name_trampoline(this, ret_ts: TypeSpecifier, scope: BoundScope, location: SourceLocation) -> Option<BoundMetaFunctionDefinition> {
-        let spec_args: _utils.List<BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(ret_ts, scope);
+    fun find_unique_name_trampoline(this, ret_ts: mut TypeSpecifier, scope: mut BoundScope, location: SourceLocation) -> Option<BoundMetaFunctionDefinition> {
+        let spec_args: _utils.List<mut BoundTypeArg> = this.model.some.resolve_types_pass.resolve_generic_args(ret_ts, scope);
         // Sanitize the mangled type name (it contains the `$` separator, which
         // is not a valid identifier char in unit-B source).
         // Full base from the template def (mangle encodes the qualified name).
         let tramp_full: mut string = ret_ts.name;
-        let tramp_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(ret_ts.name);
+        let tramp_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(ret_ts.name);
         if (tramp_sym.is_some() && tramp_sym.some is BoundSymbol.type_sym) {
-            let tbt: BoundType = tramp_sym.some.type_sym.bound_type;
+            let tbt: mut BoundType = tramp_sym.some.type_sym.bound_type;
             if (tbt.type_definition.is_some()) {
-                let ttd: BoundDefinition = tbt.type_definition.some;
+                let ttd: mut BoundDefinition = tbt.type_definition.some;
                 if (ttd is BoundDefinition.class_def) { tramp_full = ttd.class_def.full_name; }
                 if (ttd is BoundDefinition.enum_def) { tramp_full = ttd.enum_def.full_name; }
                 if (ttd is BoundDefinition.interface_def) { tramp_full = ttd.interface_def.full_name; }
@@ -881,12 +883,12 @@ class BindMetaCallsPass {
         let mp: mut MetaParameter = new MetaParameter();
         mp.name = "v";
         mp.kind = "object";
-        mp.param_type = new Option<TypeSpecifier>.some(ret_ts);
+        mp.param_type = new Option<mut TypeSpecifier>.some(ret_ts);
         bmf.parameters.push(mp);
         let rt: mut TypeSpecifier = new TypeSpecifier();
         rt.name = "string";
-        bmf.return_type = new Option<TypeSpecifier>.some(rt);
-        bmf.location = location;
+        bmf.return_type = new Option<mut TypeSpecifier>.some(rt);
+        bmf.location = location.mutable_copy();
         let mut body_block = this.model.some.build_scopes_pass.parse_code_block_text("return v.get_unique_name();", location);
         if (body_block.is_none()) { return new Option<BoundMetaFunctionDefinition>.none(); }
         bmf.body = body_block;
@@ -919,13 +921,13 @@ class BindMetaCallsPass {
     //     create-on-resolve (ensure_specialized_type, site=meta-type) is
     //     the behavior-preserving form, regression-locked by
     //     Tests/MetaProgramming/MetaTemplateValueLetAnnotation.md.
-    fun try_resolve_template_instantiation(this, type_name: string, generic_args: _utils.List<TypeSpecifier>, scope: BoundScope) -> Option<BoundType> {
-        if (cast<i64>(generic_args.size()) == 0) { return new Option<BoundType>.none(); }
+    fun try_resolve_template_instantiation(this, type_name: string, generic_args: _utils.List<mut TypeSpecifier>, scope: mut BoundScope) -> mut Option<mut BoundType> {
+        if (cast<i64>(generic_args.size()) == 0) { return new Option<mut BoundType>.none(); }
         // Only activate in JIT-linked binaries (Full project build). Without this,
         // the routing would fire for common template instantiations and call the JIT
         // in non-linked builds (VM / pass1 / dotnet test) where penguin_jit_* throws.
-        if (!meta_runtime_available()) { return new Option<BoundType>.none(); }
-        if (this.model.some.current_pass_index < 4) { return new Option<BoundType>.none(); }
+        if (!meta_runtime_available()) { return new Option<mut BoundType>.none(); }
+        if (this.model.some.current_pass_index < 4) { return new Option<mut BoundType>.none(); }
         // OOM guard — M4's real remit: route ONLY instantiations with a value/object
         // template arg. Type-only instantiations are fully handled by the fixpoint
         // (pass 3), so routing them too is redundant AND OOMs the bootstrap — the
@@ -938,15 +940,15 @@ class BindMetaCallsPass {
         // on the type path). Resolve args ONCE here (single JIT evaluation per
         // meta-call arg) and derive has_value_arg from the result.
         let has_value_arg: mut bool = false;
-        let args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let ci: mut i64 = 0;
         while (ci < cast<i64>(generic_args.size())) {
-            let arg_ts: TypeSpecifier = generic_args.at(cast<u64>(ci)).some;
+            let arg_ts: mut TypeSpecifier = generic_args.at(cast<u64>(ci)).some;
             if (arg_ts.is_value_arg) {
                 has_value_arg = true;
                 args.push(make_int_value_arg(string_to_int(arg_ts.value_arg_text)));
             } else {
-                let mv: Option<BoundTypeArg> = this.try_eval_meta_value_arg(arg_ts, scope);
+                let mv: Option<mut BoundTypeArg> = this.try_eval_meta_value_arg(arg_ts, scope);
                 if (mv.is_some()) {
                     has_value_arg = true;
                     args.push(mv.some);
@@ -956,10 +958,10 @@ class BindMetaCallsPass {
             }
             ci = ci + 1;
         }
-        if (!has_value_arg) { return new Option<BoundType>.none(); }
+        if (!has_value_arg) { return new Option<mut BoundType>.none(); }
         let meta_name: string = "_template_" + type_name;
         let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_template_meta_function(meta_name);
-        if (bmf_opt.is_none()) { return new Option<BoundType>.none(); }
+        if (bmf_opt.is_none()) { return new Option<mut BoundType>.none(); }
         // Caller-stub args: value args bake their integer value (param kind i64);
         // type args bake their type token (param kind type → the stub marshals via
         // get_type). The body ignores its params; the responder reads the real
@@ -967,7 +969,7 @@ class BindMetaCallsPass {
         let tokens: mut _utils.List<i64> = new _utils.List<i64>();
         let ai: mut i64 = 0;
         while (ai < cast<i64>(args.size())) {
-            let arg: BoundTypeArg = args.at(cast<u64>(ai)).some;
+            let arg: mut BoundTypeArg = args.at(cast<u64>(ai)).some;
             if (arg is BoundTypeArg.value_arg) {
                 tokens.push(arg.value_arg.as_i64());
             } else {
@@ -981,11 +983,11 @@ class BindMetaCallsPass {
         penguin_meta_set_specialize_args(type_name, args);
         // JIT-call _template_X (lazily compiled; body calls penguin_meta_specialize).
         let _ignored: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf_opt.some, tokens);
-        let bt: BoundType = penguin_meta_get_type_result();
+        let bt: mut BoundType = penguin_meta_get_type_result();
         if (bt.type_definition.is_none() && (bt.kind is TypeKind.PrimitiveKind) && (bt.primitive is PrimitiveType.VoidType)) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
-        return new Option<BoundType>.some(bt);
+        return new Option<mut BoundType>.some(bt);
     }
 
 

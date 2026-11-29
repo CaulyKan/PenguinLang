@@ -13,9 +13,12 @@ namespace emperor {
 // seeds = a stale seed = a wrong compile) needs a simultaneous collision in
 // BOTH chains. PenguinLang has no closures, so the accumulator is a class.
 
+// h1/h2 follow the receiver (Auto): updated only inside the mut-this
+// fold/section methods through plain assignments; the accumulator is held
+// in a mut local by compute_meta_seed_fingerprint, and key() only reads.
 class MetaSeedFp {
-    h1: mut i64 = 5381;
-    h2: mut i64 = 97;
+    h1: i64 = 5381;
+    h2: i64 = 97;
     // Batch 5 debug: verbose >= 2 prints the running key per section so a
     // false MISS between two compilations of the same inputs is attributable
     // to its component (flip -vv on both runs and diff the section keys).
@@ -136,10 +139,12 @@ fun meta_fun_seed_text(bmf: BoundMetaFunctionDefinition) -> string {
 class MetaRewriter {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // ------------------------------------------------------------------
@@ -215,7 +220,7 @@ class MetaRewriter {
     // the factory; display_name (mangle) and body substitution use the real value.
     // Mirrors resolve_generic_args's is_value_arg handling but for Expression args
     // (value_generic_args).
-    fun value_expr_to_bound_type(this, varg: Expression) -> BoundTypeArg {
+    fun value_expr_to_bound_type(this, varg: mut Expression) -> mut BoundTypeArg {
         if (varg is Expression.constant) {
             let txt: string = varg.constant.value;
             if (string_find(txt, ".") >= 0 || string_find(txt, "e") >= 0 || string_find(txt, "E") >= 0) {
@@ -241,7 +246,7 @@ class MetaRewriter {
     //   "bool"   -> bool literal
     //   "string" -> string literal (re-quoted)
     //   "double" -> double constant (text)
-    fun make_value_literal(this, i64_val: i64, text: string, kind: string) -> Expression {
+    fun make_value_literal(this, i64_val: i64, text: string, kind: string) -> mut Expression {
         if (kind == "bool") {
             let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
             bl.value = text;
@@ -269,7 +274,7 @@ class MetaRewriter {
     // folds to its define VALUE; an undefined name does not fold, so the
     // caller rejects the condition as non-constant). Returns none if the
     // expression isn't foldable.
-    fun eval_meta_string(this, expr: Expression, file: string) -> Option<string> {
+    fun eval_meta_string(this, expr: mut Expression, file: string) -> Option<string> {
         if (expr is Expression.string_literal) {
             return new Option<string>.some(this.meta_strip_quotes(expr.string_literal.value));
         }
@@ -284,17 +289,17 @@ class MetaRewriter {
         return new Option<string>.none();
     }
 
-    fun eval_meta_bool(this, expr: Expression, file: string) -> Option<bool> {
+    fun eval_meta_bool(this, expr: mut Expression, file: string) -> Option<bool> {
         if (expr is Expression.bool_literal) {
             if (expr.bool_literal.value == "true") { return new Option<bool>.some(true); }
             if (expr.bool_literal.value == "false") { return new Option<bool>.some(false); }
             return new Option<bool>.none();
         }
         if (expr is Expression.meta_call) {
-            let mc: MetaCallExpression = expr.meta_call;
+            let mc: mut MetaCallExpression = expr.meta_call;
             if (mc.func_name == "defined") {
                 if (cast<i64>(mc.arguments.size()) == 1) {
-                    let arg: Expression = mc.arguments.at(cast<u64>(0)).some;
+                    let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
                     if (arg is Expression.string_literal) {
                         let key: string = this.meta_strip_quotes(arg.string_literal.value);
                         return new Option<bool>.some(this.meta_has_option(file, key));
@@ -310,7 +315,7 @@ class MetaRewriter {
             return new Option<bool>.none();
         }
         if (expr is Expression.unary) {
-            let u: UnaryExpression = expr.unary;
+            let u: mut UnaryExpression = expr.unary;
             if (u.operator_value is UnaryOperator.Not) {
                 if (u.operand.is_some()) {
                     let inner: Option<bool> = this.eval_meta_bool(u.operand.some, file);
@@ -323,7 +328,7 @@ class MetaRewriter {
             return new Option<bool>.none();
         }
         if (expr is Expression.binary) {
-            let b: BinaryExpression = expr.binary;
+            let b: mut BinaryExpression = expr.binary;
             if (cast<i64>(b.operands.size()) != 2) { return new Option<bool>.none(); }
             let op: BinaryOperator = b.operators.at(cast<u64>(0)).some;
             // String equality first: bare define NAME == "literal" (and !=).
@@ -376,14 +381,14 @@ class MetaRewriter {
     // Redefining a key that is already a CODE define in the same file is
     // E_DUPLICATE_SYMBOL (the first value stays); overwriting a CLI --define
     // seed is allowed (code wins). Otherwise return false (keep as-is).
-    fun try_consume_meta_define(mut this, d: MetaCallDefinition) -> bool {
+    fun try_consume_meta_define(mut this, d: mut MetaCallDefinition) -> bool {
         if (let call := d.call.some) {
             if (call is Expression.meta_call) {
-                let mc: MetaCallExpression = call.meta_call;
+                let mc: mut MetaCallExpression = call.meta_call;
                 if (mc.func_name == "define") {
                     if (cast<i64>(mc.arguments.size()) == 2) {
-                        let arg_k: Expression = mc.arguments.at(cast<u64>(0)).some;
-                        let arg_v: Expression = mc.arguments.at(cast<u64>(1)).some;
+                        let arg_k: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                        let arg_v: mut Expression = mc.arguments.at(cast<u64>(1)).some;
                         if (arg_k is Expression.string_literal) {
                             if (arg_v is Expression.string_literal) {
                                 // Rebind the Option payload to a mutable binding
@@ -409,8 +414,8 @@ class MetaRewriter {
     // Resolve a #if definition: fold the condition (against the #if's OWN
     // file's define view), splice the taken branch's definitions (recursively
     // resolving nested meta) into `out`.
-    fun splice_meta_if(mut this, d: MetaIfDefinition, out: mut _utils.List<Definition>) {
-        let picked: mut _utils.List<Definition> = new _utils.List<Definition>();
+    fun splice_meta_if(mut this, d: mut MetaIfDefinition, out: mut _utils.List<mut Definition>) {
+        let picked: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
         let decided: mut bool = false;
         if (let cond := d.condition.some) {
             let c: Option<bool> = this.eval_meta_bool(cond, d.source_file);
@@ -454,7 +459,7 @@ class MetaRewriter {
     // Resolve a #while definition: repeatedly evaluate the condition and
     // splice body definitions until the condition becomes false.
     // A safety cap prevents infinite compile-time loops.
-    fun splice_meta_while(mut this, d: MetaWhileDefinition, out: mut _utils.List<Definition>) {
+    fun splice_meta_while(mut this, d: mut MetaWhileDefinition, out: mut _utils.List<mut Definition>) {
         let max_iterations: i64 = 10000;
         let iteration: mut i64 = 0;
         while (iteration < max_iterations) {
@@ -464,7 +469,7 @@ class MetaRewriter {
                     this.model.some.trace("meta #while at line " + cast<string>(d.location.line) + ": iteration " + cast<string>(iteration) + " condition = " + (if (cv) { "true" } else { "false" }));
                     if (cv) {
                         // Emit body definitions (resolving nested meta recursively)
-                        let body_copy: mut _utils.List<Definition> = new _utils.List<Definition>();
+                        let body_copy: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
                         for (let def in d.body) {
                             body_copy.push(def);
                         }
@@ -487,7 +492,7 @@ class MetaRewriter {
     }
 
     // Walk `src` definitions; resolve meta constructs, appending plain defs to `out`.
-    fun collect_resolved_definitions(mut this, src: _utils.List<Definition>, out: mut _utils.List<Definition>) {
+    fun collect_resolved_definitions(mut this, src: _utils.List<mut Definition>, out: mut _utils.List<mut Definition>) {
         // try_splice_meta_fun_def takes `mut this`: rebind the (immutably-typed)
         // Option payload to a mutable binding first.
         let m: mut SemanticModel = this.model.some;
@@ -528,7 +533,7 @@ class MetaRewriter {
                 // real runtime class in unit A; it flows through all 9 passes
                 // from here. (BuildScopes keeps its placeholder branch as a
                 // fallback for meta_class_defs that never pass this rewrite.)
-                let cd: Definition = new Definition.class_def(d.meta_class_def);
+                let cd: mut Definition = new Definition.class_def(d.meta_class_def);
                 this.rewrite_meta_in_def_container(cd);
                 out.push(cd);
             } else {
@@ -544,7 +549,7 @@ class MetaRewriter {
     // at the def's position in the SAME ordered walk, so a statement-level
     // #define is visible to later definitions'/statements' #if conditions in
     // its file (aligned with BabyPenguin's single ordered splice walk).
-    fun rewrite_meta_in_def_container(mut this, d: Definition) {
+    fun rewrite_meta_in_def_container(mut this, d: mut Definition) {
         if (d is Definition.namespace_def) {
             this.rewrite_meta_definitions(d.namespace_def.children);
         } else if (d is Definition.class_def) {
@@ -566,8 +571,8 @@ class MetaRewriter {
 
     // Top-level entry: resolve meta constructs in `defs` IN PLACE so downstream
     // parallel-indexed passes see a flattened, meta-free definition list.
-    fun rewrite_meta_definitions(mut this, defs: mut _utils.List<Definition>) {
-        let resolved: mut _utils.List<Definition> = new _utils.List<Definition>();
+    fun rewrite_meta_definitions(mut this, defs: mut _utils.List<mut Definition>) {
+        let resolved: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
         this.collect_resolved_definitions(defs, resolved);
         while (cast<i64>(defs.size()) > 0) { defs.pop(); }
         for (let rd in resolved) {
@@ -582,7 +587,7 @@ class MetaRewriter {
     // (name/parameters/return_type/body/location); pass_build_scopes registers
     // them again later (duplicates harmless — find_meta_function returns first,
     // JIT compile cached by name).
-    fun collect_meta_function_defs(mut this, defs: _utils.List<Definition>) {
+    fun collect_meta_function_defs(mut this, defs: _utils.List<mut Definition>) {
         // File-level `using X;` list (parallel filenames), used to give each
         // synthesized #fun the same imports inside its namespace wrap.
         let u_files: mut _utils.List<string> = new _utils.List<string>();
@@ -600,11 +605,11 @@ class MetaRewriter {
     // synthesized into unit B WRAPPED in the same namespace (compile_meta_function),
     // so its body resolves sibling user functions when unit B includes the
     // listed user sources (--meta-src / meta-sources).
-    fun collect_meta_function_defs_ns(mut this, defs: _utils.List<Definition>, ns: string,
+    fun collect_meta_function_defs_ns(mut this, defs: _utils.List<mut Definition>, ns: string,
                                        u_files: _utils.List<string>, u_names: _utils.List<string>) {
         for (let d in defs) {
             if (d is Definition.meta_function_def) {
-                let mfd: MetaFunctionDefinition = d.meta_function_def;
+                let mfd: mut MetaFunctionDefinition = d.meta_function_def;
                 if (this.model.some.bind_meta_calls_pass.find_meta_function(mfd.name).is_none()) {
                     let bmf: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(mfd.name, mfd.name);
                     for (let p in mfd.parameters) {
@@ -612,7 +617,7 @@ class MetaRewriter {
                     }
                     bmf.return_type = mfd.return_type;
                     bmf.body = mfd.body;
-                    bmf.location = mfd.location;
+                    bmf.location = mfd.location.mutable_copy();
                     bmf.enclosing_ns = ns;
                     let ui: mut i64 = 0;
                     while (ui < u_files.size()) {
@@ -668,7 +673,7 @@ class MetaRewriter {
     // collect_meta_function_defs): registered but never JIT-compiled until M4.
     // Parse failure is a silent skip (never happens for valid identifier names) to
     // guarantee zero behavior change.
-    fun synthesize_template_meta_function(mut this, def_name: string, template_decl: Option<TemplateDeclaration>, location: SourceLocation) -> Option<BoundMetaFunctionDefinition> {
+    fun synthesize_template_meta_function(mut this, def_name: string, template_decl: Option<mut TemplateDeclaration>, location: SourceLocation) -> Option<BoundMetaFunctionDefinition> {
         if (template_decl.is_none()) { return new Option<BoundMetaFunctionDefinition>.none(); }
         let meta_name: string = "_template_" + def_name;
         // Dedup against the isolated template-meta list (NOT meta_function_defs, which
@@ -679,7 +684,7 @@ class MetaRewriter {
             }
         }
         let bmf: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(meta_name, meta_name);
-        let td: TemplateDeclaration = template_decl.some;
+        let td: mut TemplateDeclaration = template_decl.some;
         for (let tp in td.parameters) {
             let mp: mut MetaParameter = new MetaParameter();
             mp.name = tp.name;
@@ -692,8 +697,8 @@ class MetaRewriter {
         }
         let ret_ts: mut TypeSpecifier = new TypeSpecifier();
         ret_ts.name = "type";
-        bmf.return_type = new Option<TypeSpecifier>.some(ret_ts);
-        bmf.location = location;
+        bmf.return_type = new Option<mut TypeSpecifier>.some(ret_ts);
+        bmf.location = location.mutable_copy();
         let body_text: string = "return emperor.penguin_meta_specialize(\"" + def_name + "\");\n";
         let mut body_block = this.model.some.build_scopes_pass.parse_code_block_text(body_text, location);
         if (body_block.is_none()) {
@@ -706,7 +711,7 @@ class MetaRewriter {
     // Phase 6 v2: collect `#class` definitions (meta-only data structures) from
     // unit A so they can be fed into unit B as a <meta_classes> source input.
     // Recurses into namespace/class/impl exactly like collect_meta_function_defs.
-    fun collect_meta_class_defs(mut this, defs: _utils.List<Definition>) {
+    fun collect_meta_class_defs(mut this, defs: _utils.List<mut Definition>) {
         for (let d in defs) {
             if (d is Definition.meta_class_def) {
                 this.model.some.meta_class_defs.push(d.meta_class_def);
@@ -728,7 +733,7 @@ class MetaRewriter {
     // Def level + statement level + nested containers + #if/#while branches.
     // Read-only: nothing is consumed or rewritten here.
 
-    fun collect_meta_define_texts(mut this, defs: _utils.List<Definition>) {
+    fun collect_meta_define_texts(mut this, defs: _utils.List<mut Definition>) {
         for (let d in defs) {
             if (d is Definition.meta_call_def) {
                 this.model.some.meta_define_texts.push(d.meta_call_def.source_file + "|" + d.build_text());
@@ -759,7 +764,7 @@ class MetaRewriter {
     // Statement level: mirror the prepass statement walk (collect_resolved_
     // statements + rewrite_one_statement) but read-only, keeping only #define
     // statements (the only statement-shape that writes the define store).
-    fun collect_define_texts_in_body(mut this, body: Option<Expression>, file: string) {
+    fun collect_define_texts_in_body(mut this, body: Option<mut Expression>, file: string) {
         if (let body_expr := body.some) {
             if (body_expr is Expression.code_block) {
                 this.collect_define_texts_in_stmts(body_expr.code_block.statements, file);
@@ -767,7 +772,7 @@ class MetaRewriter {
         }
     }
 
-    fun collect_define_texts_in_stmts(mut this, stmts: _utils.List<Statement>, file: string) {
+    fun collect_define_texts_in_stmts(mut this, stmts: _utils.List<mut Statement>, file: string) {
         for (let s in stmts) {
             if (s is Statement.meta_if_stmt) {
                 if (let ts := s.meta_if_stmt.then_statement.some) {
@@ -799,7 +804,7 @@ class MetaRewriter {
     // plain block statement): a block's inner statement list is walked; an
     // if/while/for has its own sub-bodies. Mirrors rewrite_meta_in_substatement
     // plus the for/while/if arms of rewrite_one_statement.
-    fun collect_define_texts_in_substmt(mut this, stmt: Statement, file: string) {
+    fun collect_define_texts_in_substmt(mut this, stmt: mut Statement, file: string) {
         if (stmt is Statement.if_stmt) {
             if (let then := stmt.if_stmt.then_statement.some) {
                 this.collect_define_texts_in_substmt(then, file);
@@ -825,7 +830,7 @@ class MetaRewriter {
             this.model.some.meta_define_texts.push(file + "|" + stmt.build_text());
             return;
         }
-        let blk_opt: Option<_utils.List<Statement>> = this.stmt_inner_code_block(stmt);
+        let blk_opt: Option<mut _utils.List<mut Statement>> = this.stmt_inner_code_block(stmt);
         if (let blk := blk_opt.some) {
             this.collect_define_texts_in_stmts(blk, file);
         }
@@ -834,7 +839,7 @@ class MetaRewriter {
     // #define("K","V"); as a statement — the fingerprint-relevant shape of
     // try_consume_meta_define_stmt (literal key/value check omitted: raw text
     // is hashed verbatim, so non-literal shapes fold too — conservative).
-    fun stmt_is_meta_define(this, s: Statement) -> bool {
+    fun stmt_is_meta_define(this, s: mut Statement) -> bool {
         if (s is Statement.expression) {
             if (let inner := s.expression.expression.some) {
                 if (inner is Expression.meta_call) {
@@ -857,7 +862,7 @@ class MetaRewriter {
     // #fun calls DURING that walk (create_definition output, stamped with the
     // calling file) arrive after their position — this pass catches their
     // bodies. Each def is processed against its own source_file view.
-    fun rewrite_meta_in_function_bodies(mut this, defs: _utils.List<Definition>) {
+    fun rewrite_meta_in_function_bodies(mut this, defs: _utils.List<mut Definition>) {
         for (let d in defs) {
             if (d is Definition.function_def) {
                 this.rewrite_meta_in_body_expr(d.function_def.body, d.function_def.source_file);
@@ -873,7 +878,7 @@ class MetaRewriter {
         }
     }
 
-    fun rewrite_meta_in_body_expr(mut this, body: Option<Expression>, file: string) {
+    fun rewrite_meta_in_body_expr(mut this, body: Option<mut Expression>, file: string) {
         if (let body_expr := body.some) {
             if (body_expr is Expression.code_block) {
                 this.rewrite_meta_statements_inplace(body_expr.code_block.statements, file);
@@ -885,8 +890,8 @@ class MetaRewriter {
     // place (empties via pop, then repushes resolved). `file` is the owning
     // source file of the enclosing function — every define read/write in the
     // walk is keyed to it.
-    fun rewrite_meta_statements_inplace(mut this, stmts: mut _utils.List<Statement>, file: string) {
-        let resolved: mut _utils.List<Statement> = new _utils.List<Statement>();
+    fun rewrite_meta_statements_inplace(mut this, stmts: mut _utils.List<mut Statement>, file: string) {
+        let resolved: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
         this.collect_resolved_statements(stmts, resolved, file);
         while (cast<i64>(stmts.size()) > 0) { stmts.pop(); }
         for (let rs in resolved) {
@@ -894,7 +899,7 @@ class MetaRewriter {
         }
     }
 
-    fun collect_resolved_statements(mut this, src: _utils.List<Statement>, out: mut _utils.List<Statement>, file: string) {
+    fun collect_resolved_statements(mut this, src: _utils.List<mut Statement>, out: mut _utils.List<mut Statement>, file: string) {
         for (let s in src) {
             if (s is Statement.meta_if_stmt) {
                 this.splice_meta_if_stmt(s.meta_if_stmt, out, file);
@@ -913,15 +918,15 @@ class MetaRewriter {
     // (consume). Same rule as the def level: redefining a code define in the
     // same file reports E_DUPLICATE_SYMBOL and keeps the first value; a CLI
     // seed may be overwritten freely.
-    fun try_consume_meta_define_stmt(mut this, s: Statement, file: string) -> bool {
+    fun try_consume_meta_define_stmt(mut this, s: mut Statement, file: string) -> bool {
         if (s is Statement.expression) {
             if (let inner := s.expression.expression.some) {
                 if (inner is Expression.meta_call) {
-                    let mc: MetaCallExpression = inner.meta_call;
+                    let mc: mut MetaCallExpression = inner.meta_call;
                     if (mc.func_name == "define") {
                         if (cast<i64>(mc.arguments.size()) == 2) {
-                            let arg_k: Expression = mc.arguments.at(cast<u64>(0)).some;
-                            let arg_v: Expression = mc.arguments.at(cast<u64>(1)).some;
+                            let arg_k: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                            let arg_v: mut Expression = mc.arguments.at(cast<u64>(1)).some;
                             if (arg_k is Expression.string_literal) {
                                 if (arg_v is Expression.string_literal) {
                                     // Rebind the Option payload to a mutable
@@ -949,7 +954,7 @@ class MetaRewriter {
     // Resolve a #while statement: repeatedly evaluate the condition and
     // splice body statements until the condition becomes false.
     // A safety cap prevents infinite compile-time loops.
-    fun splice_meta_while_stmt(mut this, s: MetaWhileStatement, out: mut _utils.List<Statement>, file: string) {
+    fun splice_meta_while_stmt(mut this, s: mut MetaWhileStatement, out: mut _utils.List<mut Statement>, file: string) {
         let max_iterations: i64 = 10000;
         let iteration: mut i64 = 0;
         while (iteration < max_iterations) {
@@ -980,8 +985,8 @@ class MetaRewriter {
     // Resolve a #if statement: fold the condition (against the enclosing
     // function's file define view), splice the taken branch's statements
     // (flattening a braced block; recursively resolving nested meta).
-    fun splice_meta_if_stmt(mut this, s: MetaIfStatement, out: mut _utils.List<Statement>, file: string) {
-        let picked: mut Option<Statement> = new Option<Statement>.none();
+    fun splice_meta_if_stmt(mut this, s: mut MetaIfStatement, out: mut _utils.List<mut Statement>, file: string) {
+        let picked: mut Option<mut Statement> = new Option<mut Statement>.none();
         let decided: mut bool = false;
         if (let cond := s.condition.some) {
             let c: Option<bool> = this.eval_meta_bool(cond, file);
@@ -1020,8 +1025,8 @@ class MetaRewriter {
 
     // Append `stmt` to `out`. If it wraps a braced code block, flatten the
     // block's statements (recursively resolved); otherwise rewrite+push as one.
-    fun flatten_statement_into(mut this, stmt: Statement, out: mut _utils.List<Statement>, file: string) {
-        let blk_opt: Option<_utils.List<Statement>> = this.stmt_inner_code_block(stmt);
+    fun flatten_statement_into(mut this, stmt: mut Statement, out: mut _utils.List<mut Statement>, file: string) {
+        let blk_opt: Option<mut _utils.List<mut Statement>> = this.stmt_inner_code_block(stmt);
         if (blk_opt.is_some()) {
             this.collect_resolved_statements(blk_opt.some, out, file);
             return;
@@ -1031,28 +1036,28 @@ class MetaRewriter {
 
     // If `stmt` wraps a code_block (Statement.block_expr, or Statement.expression
     // wrapping an ExpressionStatement(code_block)), return its statements list.
-    fun stmt_inner_code_block(this, stmt: Statement) -> Option<_utils.List<Statement>> {
+    fun stmt_inner_code_block(this, stmt: mut Statement) -> Option<mut _utils.List<mut Statement>> {
         if (stmt is Statement.block_expr) {
             if (let inner := stmt.block_expr.expression.some) {
                 if (inner is Expression.code_block) {
-                    return new Option<_utils.List<Statement>>.some(inner.code_block.statements);
+                    return new Option<mut _utils.List<mut Statement>>.some(inner.code_block.statements);
                 }
             }
         }
         if (stmt is Statement.expression) {
             if (let inner := stmt.expression.expression.some) {
                 if (inner is Expression.code_block) {
-                    return new Option<_utils.List<Statement>>.some(inner.code_block.statements);
+                    return new Option<mut _utils.List<mut Statement>>.some(inner.code_block.statements);
                 }
             }
         }
-        return new Option<_utils.List<Statement>>.none();
+        return new Option<mut _utils.List<mut Statement>>.none();
     }
 
     // Recurse into a kept (non-meta) statement's nested control-flow bodies so
     // meta inside regular if/while/for/{...} is resolved. Returns the same
     // statement object (sub-contents mutated in place).
-    fun rewrite_one_statement(mut this, stmt: Statement, file: string) -> Statement {
+    fun rewrite_one_statement(mut this, stmt: mut Statement, file: string) -> mut Statement {
         if (stmt is Statement.if_stmt) {
             if (let then := stmt.if_stmt.then_statement.some) {
                 this.rewrite_meta_in_substatement(then, file);
@@ -1074,7 +1079,7 @@ class MetaRewriter {
             }
             return stmt;
         }
-        let blk_opt: Option<_utils.List<Statement>> = this.stmt_inner_code_block(stmt);
+        let blk_opt: Option<mut _utils.List<mut Statement>> = this.stmt_inner_code_block(stmt);
         if (let blk := blk_opt.some) {
             this.rewrite_meta_statements_inplace(blk, file);
         }
@@ -1083,8 +1088,8 @@ class MetaRewriter {
 
     // Rewrite meta inside a single sub-statement (the body/then/else of regular
     // control flow): if it wraps a code block, resolve that block in place.
-    fun rewrite_meta_in_substatement(mut this, stmt: Statement, file: string) {
-        let blk_opt: Option<_utils.List<Statement>> = this.stmt_inner_code_block(stmt);
+    fun rewrite_meta_in_substatement(mut this, stmt: mut Statement, file: string) {
+        let blk_opt: Option<mut _utils.List<mut Statement>> = this.stmt_inner_code_block(stmt);
         if (let blk := blk_opt.some) {
             this.rewrite_meta_statements_inplace(blk, file);
         }
@@ -1229,7 +1234,7 @@ class MetaRewriter {
             let fp: string = this.compute_meta_seed_fingerprint();
             let cached: Option<MetaEngine> = meta_engine_cache_lookup(fp);
             if (cached.is_some()) {
-                this.adopt_cached_meta_engine(cached.some);
+                this.adopt_cached_meta_engine(cast<mut MetaEngine>(cached.some));
                 if (this.model.some.verbose >= 1) {
                     __builtin.eprintln("[MetaEngine] seed memo HIT (" + fp + "): reusing whole seed (JIT session + compiled #funs), no unit B recompile");
                 }
@@ -1257,10 +1262,10 @@ class MetaRewriter {
         // Phase 6: give MetaEngine access to the global scope so it can resolve
         // user-defined types (BoundTypeRegistry only knows primitives). It's a
         // reference, populated by pass_build_scopes before reflection runs.
-        this.model.some.meta_engine.global_scope = new Option<BoundScope>.some(this.model.some.global_scope);
+        this.model.some.meta_engine.global_scope = new Option<mut BoundScope>.some(this.model.some.global_scope);
         // R3b: AST definitions fallback — for reflection at def-splice time
         // (before types are bound in global_scope).
-        this.model.some.meta_engine.ast_definitions = new Option<_utils.List<Definition>>.some(this.model.some.ast_definitions);
+        this.model.some.meta_engine.ast_definitions = new Option<_utils.List<mut Definition>>.some(this.model.some.ast_definitions);
         // req3+4: give the MetaEngine the full #fun set so a JIT-compiled #fun
         // can synthesize the other #funs it calls into its unit B.
         for (let mf in this.model.some.meta_function_defs) {
@@ -1279,7 +1284,7 @@ class MetaRewriter {
         penguin_meta_set_active(this.model.some.meta_engine);
         // R1: also set the owner_model back-ref + active_model so #error/#warn/#info
         // host callbacks can reach this SemanticModel's report_error/warning/info.
-        this.model.some.meta_engine.owner_model = new Option<SemanticModel>.some(this.model.some);
+        this.model.some.meta_engine.owner_model = new Option<mut SemanticModel>.some(this.model.some);
         penguin_meta_set_active_model(this.model.some);
         this.model.some.trace("meta engine seeded: " + cast<string>(this.model.some.meta_function_defs.size()) + " meta function(s), " + cast<string>(this.model.some.template_meta_function_defs.size()) + " template function(s)");
     }
@@ -1301,8 +1306,8 @@ class MetaRewriter {
         eng.user_inputs = m.meta_user_inputs;
         eng.host_coroutine = m.enable_coroutine;
         eng.host_type_registry = m.type_registry;
-        eng.global_scope = new Option<BoundScope>.some(m.global_scope);
-        eng.ast_definitions = new Option<_utils.List<Definition>>.some(m.ast_definitions);
+        eng.global_scope = new Option<mut BoundScope>.some(m.global_scope);
+        eng.ast_definitions = new Option<_utils.List<mut Definition>>.some(m.ast_definitions);
         eng.all_meta_function_defs = new _utils.List<BoundMetaFunctionDefinition>();
         for (let mf in m.meta_function_defs) {
             eng.all_meta_function_defs.push(mf);
@@ -1324,7 +1329,7 @@ class MetaRewriter {
         // exactly the fresh-seed tail (owner_model + active_model included).
         m.meta_engine = eng;
         penguin_meta_set_active(eng);
-        eng.owner_model = new Option<SemanticModel>.some(m);
+        eng.owner_model = new Option<mut SemanticModel>.some(m);
         penguin_meta_set_active_model(m);
     }
 

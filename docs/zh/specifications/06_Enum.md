@@ -51,6 +51,36 @@ if (cast<string>(a) == cast<string>(b)) { ... }
 ```
 `match` 只按变体分派——不比较载荷，枚举相等仍按上面的 `cast<string>` 方式处理。
 
+## 载荷视图的可变性
+通过变体名读取载荷（`e.some`）得到的是一个视图，它的可变性取决于载荷的声明方式：
+
+*   **不写标记**（`some: Leaf;`）：视图跟随枚举值自身的视图。经 `mut` 枚举绑定读出的载荷可变；经不可变绑定读出的载荷不可变。
+*   **`mut`**（`some: mut Leaf;`）：载荷恒可变，无论经哪种视图访问枚举值。
+*   **`!mut`**（`some: !mut Leaf;`）：载荷恒不可变。
+*   **泛型参数**（`#template` 枚举里的 `some: T;`）：视图来自类型实参——`Box<mut Leaf>` 给出可变载荷，`Box<Leaf>` 给出不可变载荷。
+
+可变的载荷视图就是可变的接收者：可以在它上面调用 `mut this` 方法，也可以给它的字段赋值。不可变的视图这两种操作都会被拒绝。
+```
+class Leaf {
+	v: i32 = 0;
+	fun inc(mut this) { this.v = this.v + 1; }
+}
+enum Box {
+	some: Leaf;
+	none;
+}
+initial {
+	let e : mut Box = new Box.some(new Leaf());
+	e.some.inc();                      // OK：e 可变，所以 e.some 是可变视图
+	e.some.v = e.some.v + 10;          // OK
+	println(cast<string>(e.some.v));   // 11
+
+	let f : Box = new Box.some(new Leaf());
+	f.some.inc();                      // 编译错误：f.some 是不可变视图
+}
+```
+视图跟随的是枚举值的类型，而不是读取它的写法。从容器里读出的元素具有容器的元素类型：`List<Box>` 的载荷不可变，`List<mut Box>` 的载荷可变。
+
 ## 枚举成员
 与类一样，枚举可以有自己的成员：
 ```

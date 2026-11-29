@@ -18,13 +18,14 @@ class BindExprLinear {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1
     // LLVMEmitter split): all shared binding state stays on
     // BindExpressionsPass (whose own model field is reached via owner).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
-    fun ownership_arg_is_fresh(mut this, a: Expression) -> bool {
+    fun ownership_arg_is_fresh(mut this, a: mut Expression) -> bool {
         // Primitive literals carry no aliases by construction (values are
         // copied; the design doc's Imm basis).
         if (a is Expression.constant) {
@@ -40,9 +41,9 @@ class BindExprLinear {
             return true;
         }
         if (a is Expression.function_call) {
-            let fc: FunctionCallExpression = a.function_call;
+            let fc: mut FunctionCallExpression = a.function_call;
             if (fc.callee.is_some()) {
-                let callee: Expression = fc.callee.some;
+                let callee: mut Expression = fc.callee.some;
                 if (callee is Expression.member_access) {
                     if (callee.member_access.member_name == "move") {
                         return true;
@@ -88,13 +89,13 @@ class BindExprLinear {
         if (owner.model.some.current_fn_ast_body.is_none()) {
             return false;
         }
-        let body: Expression = owner.model.some.current_fn_ast_body.some;
+        let body: mut Expression = owner.model.some.current_fn_ast_body.some;
         // A same-named let anywhere OTHER than the top-level statement list
         // of the body block means shadowing — refuse the name outright.
         if (this.ownership_body_has_shadowing_let(body, name)) {
             return false;
         }
-        let init: Option<Expression> = this.ownership_find_let_init(body, name);
+        let init: Option<mut Expression> = this.ownership_find_let_init(body, name);
         if (init.is_none()) {
             return false;
         }
@@ -104,15 +105,15 @@ class BindExprLinear {
         // Audit every use outside the initializer and the wrap itself.
         return this.ownership_uses_are_linear(body, name, init.some);
     }
-    fun ownership_arg_is_fresh_inner(mut this, a: Expression, visited: mut _utils.List<string>) -> bool {
+    fun ownership_arg_is_fresh_inner(mut this, a: mut Expression, visited: mut _utils.List<string>) -> bool {
         if (a is Expression.constant) { return true; }
         if (a is Expression.string_literal) { return true; }
         if (a is Expression.bool_literal) { return true; }
         if (a is Expression.new_expr) { return true; }
         if (a is Expression.function_call) {
-            let fc: FunctionCallExpression = a.function_call;
+            let fc: mut FunctionCallExpression = a.function_call;
             if (fc.callee.is_some()) {
-                let callee: Expression = fc.callee.some;
+                let callee: mut Expression = fc.callee.some;
                 if (callee is Expression.member_access) {
                     if (callee.member_access.member_name == "move") {
                         return true;
@@ -128,14 +129,14 @@ class BindExprLinear {
 
     // The body's top-level lets (the only binding level we trust): a let in
     // any nested block/branch/loop with the same name = shadow ambiguity.
-    fun ownership_body_has_shadowing_let(this, body: Expression, name: string) -> bool {
+    fun ownership_body_has_shadowing_let(this, body: mut Expression, name: string) -> bool {
         if (!(body is Expression.code_block)) {
             return false;
         }
-        let cb: CodeBlockExpression = body.code_block;
+        let cb: mut CodeBlockExpression = body.code_block;
         let i: mut i64 = 0;
         while (i < cast<i64>(cb.statements.size())) {
-            let st: Statement = cb.statements.at(cast<u64>(i)).some;
+            let st: mut Statement = cb.statements.at(cast<u64>(i)).some;
             if (st is Statement.let_decl) {
                 if (st.let_decl.variable_name == name) {
                     return false; // the top-level binding itself
@@ -151,17 +152,17 @@ class BindExprLinear {
         }
         return false;
     }
-    fun ownership_find_let_init(this, body: Expression, name: string) -> Option<Expression> {
+    fun ownership_find_let_init(this, body: mut Expression, name: string) -> mut Option<mut Expression> {
         // The LAST top-level binding wins (a later `let x = ...` rebinds;
         // the wrap textually follows it).
         if (!(body is Expression.code_block)) {
-            return new Option<Expression>.none();
+            return new Option<mut Expression>.none();
         }
-        let cb: CodeBlockExpression = body.code_block;
-        let found: mut Option<Expression> = new Option<Expression>.none();
+        let cb: mut CodeBlockExpression = body.code_block;
+        let found: mut Option<mut Expression> = new Option<mut Expression>.none();
         let i: mut i64 = 0;
         while (i < cast<i64>(cb.statements.size())) {
-            let st: Statement = cb.statements.at(cast<u64>(i)).some;
+            let st: mut Statement = cb.statements.at(cast<u64>(i)).some;
             if (st is Statement.let_decl) {
                 if (st.let_decl.variable_name == name) {
                     found = st.let_decl.initializer;
@@ -173,7 +174,7 @@ class BindExprLinear {
     }
 
     // Nested-block let/for/try-catch binders with the same name.
-    fun ownership_stmt_declares_name(this, st: Statement, name: string) -> bool {
+    fun ownership_stmt_declares_name(this, st: mut Statement, name: string) -> bool {
         if (st is Statement.let_decl) {
             return st.let_decl.variable_name == name;
         }
@@ -204,9 +205,9 @@ class BindExprLinear {
         }
         return false;
     }
-    fun ownership_expr_declares_name(this, e: Expression, name: string) -> bool {
+    fun ownership_expr_declares_name(this, e: mut Expression, name: string) -> bool {
         if (e is Expression.code_block) {
-            let cb: CodeBlockExpression = e.code_block;
+            let cb: mut CodeBlockExpression = e.code_block;
             let i: mut i64 = 0;
             while (i < cast<i64>(cb.statements.size())) {
                 if (this.ownership_stmt_declares_name(cb.statements.at(cast<u64>(i)).some, name)) {
@@ -241,10 +242,10 @@ class BindExprLinear {
     // base of a member access, (b) an operand of an all-==/!= binary, (c)
     // inside the let's own initializer (the freshness check covers it), or
     // (d) an Ownership wrap argument. Everything else escapes.
-    fun ownership_uses_are_linear(mut this, body: Expression, name: string, init: Expression) -> bool {
+    fun ownership_uses_are_linear(mut this, body: mut Expression, name: string, init: mut Expression) -> bool {
         return this.ownership_walk_expr_linear(body, name, init, false);
     }
-    fun ownership_walk_expr_linear(mut this, e: Expression, name: string, init: Expression, recv_ok: bool) -> bool {
+    fun ownership_walk_expr_linear(mut this, e: mut Expression, name: string, init: mut Expression, recv_ok: bool) -> bool {
         if (e is Expression.identifier) {
             if (e.identifier.name != name) {
                 return true;
@@ -261,7 +262,7 @@ class BindExprLinear {
             return base_ok;
         }
         if (e is Expression.function_call) {
-            let fc: FunctionCallExpression = e.function_call;
+            let fc: mut FunctionCallExpression = e.function_call;
             if (fc.callee.is_some()) {
                 if (!this.ownership_walk_expr_linear(fc.callee.some, name, init, false)) {
                     return false;
@@ -277,7 +278,7 @@ class BindExprLinear {
             return true;
         }
         if (e is Expression.binary) {
-            let b: BinaryExpression = e.binary;
+            let b: mut BinaryExpression = e.binary;
             let all_eq: mut bool = true;
             let oi: mut i64 = 0;
             while (oi < cast<i64>(b.operators.size())) {
@@ -301,7 +302,7 @@ class BindExprLinear {
             return this.ownership_walk_expr_linear(e.unary.operand.some, name, init, false);
         }
         if (e is Expression.code_block) {
-            let cb: CodeBlockExpression = e.code_block;
+            let cb: mut CodeBlockExpression = e.code_block;
             let i: mut i64 = 0;
             while (i < cast<i64>(cb.statements.size())) {
                 if (!this.ownership_walk_stmt_linear(cb.statements.at(cast<u64>(i)).some, name, init)) {
@@ -315,11 +316,11 @@ class BindExprLinear {
             return true;
         }
         if (e is Expression.new_expr) {
-            let ne: NewExpression = e.new_expr;
+            let ne: mut NewExpression = e.new_expr;
             // The wrap itself: the freshness check judged the argument.
             if (new_type_is_builtin_ownership(ne.type_name) &&
                 cast<i64>(ne.arguments.size()) == 1) {
-                let arg: Expression = ne.arguments.at(cast<u64>(0)).some;
+                let arg: mut Expression = ne.arguments.at(cast<u64>(0)).some;
                 if (arg is Expression.identifier && arg.identifier.name == name) {
                     return true;
                 }
@@ -340,7 +341,7 @@ class BindExprLinear {
             return true;
         }
         if (e is Expression.if_expr) {
-            let ie: IfExpression = e.if_expr;
+            let ie: mut IfExpression = e.if_expr;
             if (ie.condition.is_some() &&
                 !this.ownership_walk_expr_linear(ie.condition.some, name, init, false)) {
                 return false;
@@ -356,7 +357,7 @@ class BindExprLinear {
             return true;
         }
         if (e is Expression.while_expr) {
-            let we: WhileExpression = e.while_expr;
+            let we: mut WhileExpression = e.while_expr;
             if (we.condition.is_some() &&
                 !this.ownership_walk_expr_linear(we.condition.some, name, init, false)) {
                 return false;
@@ -381,7 +382,7 @@ class BindExprLinear {
         // (conservatively re-walk the generic children where they exist).
         return true;
     }
-    fun ownership_walk_stmt_linear(mut this, st: Statement, name: string, init: Expression) -> bool {
+    fun ownership_walk_stmt_linear(mut this, st: mut Statement, name: string, init: mut Expression) -> bool {
         if (st is Statement.expression) {
             return st.expression.expression.is_some() &&
                 this.ownership_walk_expr_linear(st.expression.expression.some, name, init, false);
@@ -483,16 +484,16 @@ class BindExprLinear {
     }
 
     // Pointer identity over the AST nodes (the initializer we judged).
-    fun ownership_expr_is(this, a: Expression, b: Expression) -> bool {
+    fun ownership_expr_is(this, a: mut Expression, b: mut Expression) -> bool {
         return this.ownership_expr_key(a) == this.ownership_expr_key(b);
     }
-    fun ownership_expr_key(this, e: Expression) -> string {
+    fun ownership_expr_key(this, e: mut Expression) -> string {
         // Reference-keyed identity is not available; the text form is
         // sufficient to recognize the SAME let initializer walked twice
         // (identical text in one function implies the same binding).
         return e.build_text();
     }
-    fun ownership_expr_mentions(this, e: Expression, name: string) -> bool {
+    fun ownership_expr_mentions(this, e: mut Expression, name: string) -> bool {
         return string_find(e.build_text(), name) >= 0;
     }
 }

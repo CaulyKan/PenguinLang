@@ -5,8 +5,17 @@
 // LLVMGlobals, free helpers in LLVMUtil, data classes in LLVMData).
 namespace emperor {
 
+// Mutability note: fields follow the receiver (Auto). Emission state is filled
+// either inside `mut this` methods (this.<field>.push/set/append) or by the
+// per-concern collaborators through their `emitter: mut Option<LLVMEmitter>`
+// back-link, which they read into a `mut` local before updating
+// (`em.<field>.push/set/append(...)`) — so the state fields need no interior
+// `mut`. The collaborator instance fields (types/instructions/objects/values/
+// calls/gcscan/metadata/debug/globals/plan) hold mutable working parts whose
+// emit_* methods take `mut this`; they are invoked as `this.<collab>.method(...)`
+// from the mut-this pipeline methods, which is a mutable view of the Auto field.
 class LLVMEmitter {
-    verbose: mut i64 = 0;
+    verbose: i64 = 0;
     // The emitted IR is platform-independent: the try/catch sjlj landing pad
     // always uses the TWO-argument _setjmp form (jmp_buf, frame). mingw-w64's
     // x64 _setjmp takes (jmp_buf, frame) and needs the explicit NULL frame (a
@@ -14,60 +23,66 @@ class LLVMEmitter {
     // longjmp would unwind through it); glibc's _setjmp takes (jmp_buf) only
     // and simply ignores the extra register argument under the SysV/AAPCS
     // calling conventions. One IR, both link targets.
-    string_lits: mut _utils.List<StringLitEntry> = new _utils.List<StringLitEntry>();
+    string_lits: _utils.List<StringLitEntry> = new _utils.List<StringLitEntry>();
     // value -> string_lits index. find_string_lit used to linear-scan every
     // entry per lookup (O(n^2) over a whole-module collection pass; 2.7% of
     // the bootstrap profile).
-    string_lit_index: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    next_str_id: mut i64 = 0;
-    reg_map: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
-    reg_type_map: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
-    mutable_regs: mut _utils.List<string> = new _utils.List<string>();
-    alloca_map: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    string_lit_index: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    next_str_id: i64 = 0;
+    reg_map: _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    reg_type_map: _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    // Sanitized global symbol -> the global's DECLARED IR type. A GLOBAL_STORE
+    // instruction carries only the value, so the store site must know the
+    // slot's type to convert a numeric value into it (`gd: f64` assigned an
+    // i32/f32 value stores a double, not the value's own type). Filled by
+    // EmitPlan.precollect before any body emission.
+    global_ir_types: _utils.StrMap<string> = new _utils.StrMap<string>();
+    mutable_regs: _utils.List<string> = new _utils.List<string>();
+    alloca_map: _utils.List<RegMapping> = new _utils.List<RegMapping>();
     // Maps each extern function's penguin name -> its C-runtime LLVM symbol
     // ("@_emperor_<tail>"), built once per lower() from module.functions.
     // Discriminating on is_extern (not namespace) is essential: __builtin/_utils
     // also hold real functions (List.push, Option.is_some, ...) that must NOT be
     // rewritten as externs.
-    extern_map: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    extern_map: _utils.List<RegMapping> = new _utils.List<RegMapping>();
     // BARE top-level externs (is_extern, not lib-export, no namespace dot,
     // outside __builtin/_utils): they bind literal libc symbols whose ABI is
     // char* — string ARGUMENTS are marshaled to the data pointer (+16 GEP) and
     // string RETURNS are adopt-copied at the call site (see emit_args_coerced
     // / emit_call). Our own C entry points (_emperor_*, std_io_*, namespaced
     // externs) speak the native _emperor_string* ABI and never marshal.
-    bare_libc_externs: mut _utils.List<string> = new _utils.List<string>();
-    sb: mut StringBuilder = new StringBuilder();
+    bare_libc_externs: _utils.List<string> = new _utils.List<string>();
+    sb: StringBuilder = new StringBuilder();
     // During function emission, body_sb receives instruction output
     // and entry_allocas collects alloca instructions for the entry block.
-    body_sb: mut StringBuilder = new StringBuilder();
-    entry_allocas: mut StringBuilder = new StringBuilder();
+    body_sb: StringBuilder = new StringBuilder();
+    entry_allocas: StringBuilder = new StringBuilder();
     // Per-function: names emitted as entry-block allocas (registers that ARE
     // storage). Used by enum_value_storage_ptr to resolve a mut payload access
     // to the enum's own storage instead of a materialized copy.
-    entry_alloca_names: mut _utils.List<string> = new _utils.List<string>();
+    entry_alloca_names: _utils.List<string> = new _utils.List<string>();
     // Per-function: RDMBR/RDENUM result registers that must ALIAS the slot
     // they read (lvalue addressing) — the result is consumed as the owner of
     // a WRMBR, as a method-call receiver, or through a chain of such uses
     // (see scan_write_chains). Everything else reads a COPY (value-copy
     // semantics: binding / extraction / by-value argument).
-    write_chain_regs: mut _utils.List<string> = new _utils.List<string>();
+    write_chain_regs: _utils.List<string> = new _utils.List<string>();
     // Per-function: ASSIGN destinations that must ALIAS their source instead
     // of copying (receiver materialization feeding a call, and the unbox
     // idiom `let self: mut Self = cast<mut Self>(this)` whose WRMBR owner is
     // the assigned register).
-    alias_assign_regs: mut _utils.List<string> = new _utils.List<string>();
+    alias_assign_regs: _utils.List<string> = new _utils.List<string>();
     // Per-function: value-class parameters (except `this`) copied into local
     // storage at function entry — maps "%" + param name to the copy alloca.
     // `this` receivers are deliberately absent: they point at the caller's
     // slot so mut-this writes go through.
-    value_param_copies: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    value_param_copies: _utils.List<RegMapping> = new _utils.List<RegMapping>();
     // Per-function: struct SSA values produced by coerce_operand's ptr→struct
     // load, mapped back to the POINTER they were loaded from. Lets storage-
     // resolving paths (write-chain payload extraction) recover the enum's
     // STORAGE from a register that was resolved (and loaded) through the
     // alias map.
-    struct_value_sources: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    struct_value_sources: _utils.List<RegMapping> = new _utils.List<RegMapping>();
     // Per-function: struct values produced by RDMBR of an INLINE field (a
     // `load %class./%enum.` from a field slot), mapped back to the FIELD
     // ADDRESS they were loaded from. A chained write whose WRMBR base is such
@@ -75,69 +90,69 @@ class LLVMEmitter {
     // link, x)) must write THROUGH to the real field — the loaded copy's own
     // alloca would silently swallow the store. Cleared on ASSIGN to the
     // register (the reg then holds unrelated content).
-    struct_field_sources: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();
-    cond_counter: mut i64 = 0;
-    current_ret_type: mut string = "void";
-    class_layouts: mut _utils.List<ClassLayout> = new _utils.List<ClassLayout>();
+    struct_field_sources: _utils.List<RegMapping> = new _utils.List<RegMapping>();
+    cond_counter: i64 = 0;
+    current_ret_type: string = "void";
+    class_layouts: _utils.List<ClassLayout> = new _utils.List<ClassLayout>();
     // Native-array metadata globals, one per element type (see ArrayMetaEntry).
-    array_meta_entries: mut _utils.List<ArrayMetaEntry> = new _utils.List<ArrayMetaEntry>();
-    enum_layouts: mut _utils.List<EnumLayout> = new _utils.List<EnumLayout>();
+    array_meta_entries: _utils.List<ArrayMetaEntry> = new _utils.List<ArrayMetaEntry>();
+    enum_layouts: _utils.List<EnumLayout> = new _utils.List<EnumLayout>();
     // Completion order of layout building (leaves finish first). LLVM textual
     // IR requires a named struct to be DEFINED before it is referenced by
     // another `= type`, and on-demand recursive building may interleave
     // class/enum layouts — so emission follows this order, which is a valid
     // topological order of the type-nesting graph. Entries are llvm struct
     // type names ("%class.X" / "%enum.X").
-    layout_done_order: mut _utils.List<string> = new _utils.List<string>();
+    layout_done_order: _utils.List<string> = new _utils.List<string>();
     // Names of layouts currently being built (for the E_SIZE_CYCLE chain dump).
-    building_stack: mut _utils.List<string> = new _utils.List<string>();
-    tmp_counter: mut i64 = 0;
+    building_stack: _utils.List<string> = new _utils.List<string>();
+    tmp_counter: i64 = 0;
     // GC v2 3c cover-retirement diagnostic (EMPEROR_GC_SCAN_DEBUG=1): report
     // every pointer-bearing register scan_gc_regs leaves unhomed, with the
     // exclusion reason — the un-homed SSA spill families are what the
     // conservative main-stack cover exists to catch.
-    gcscan_dbg: mut bool = false;
+    gcscan_dbg: bool = false;
     // try/catch: declare @_setjmp (returns_twice, attr #1) and the #1 attr line.
     // Set in lower() from unit.has_suspension: emit_main spawns initials as
     // coroutines only in suspend mode (see there).
-    suspend_mode: mut bool = false;
-    icmp_results: mut _utils.List<string> = new _utils.List<string>();
-    type_id_constants: mut _utils.List<TypeIdConstant> = new _utils.List<TypeIdConstant>();
-    emitted_interface_ids: mut _utils.List<string> = new _utils.List<string>();
+    suspend_mode: bool = false;
+    icmp_results: _utils.List<string> = new _utils.List<string>();
+    type_id_constants: _utils.List<TypeIdConstant> = new _utils.List<TypeIdConstant>();
+    emitted_interface_ids: _utils.List<string> = new _utils.List<string>();
     // Set when a ref-map build hit a nested layout it could not resolve — the
     // affected type's metadata keeps a NULL refmap slot, which the collector
     // answers with the (sound) conservative body scan.
-    refmap_failed: mut bool = false;
+    refmap_failed: bool = false;
     // GC v2 phase 2 — precise frame roots (see gc.c EmperorGcFrame):
     // registers promoted to entry allocas because they can hold GC
     // references (single-def immutable ones join the mutable storage model),
     // their LLVM types, and the per-function descriptor slots.
-    gc_only_regs: mut _utils.List<string> = new _utils.List<string>();
-    gc_reg_llvm_types: mut _utils.List<string> = new _utils.List<string>();
-    gc_frame_slots: mut _utils.List<GcSlotEntry> = new _utils.List<GcSlotEntry>();
+    gc_only_regs: _utils.List<string> = new _utils.List<string>();
+    gc_reg_llvm_types: _utils.List<string> = new _utils.List<string>();
+    gc_frame_slots: _utils.List<GcSlotEntry> = new _utils.List<GcSlotEntry>();
     // The current function's frame local ("" when it has no descriptor) and
     // the entry-block gep of its prev field, used by every ret's unlink.
     // Set at SCAN time (gc_frame_predicted): the descriptor is emitted at
     // the END of the entry block — after late slot discovery — but rets are
     // emitted DURING the body and must already know whether to unlink.
-    gc_frame_local: mut string = "";
-    gc_frame_prev_gep: mut string = "";
-    gc_frame_predicted: mut bool = false;
+    gc_frame_local: string = "";
+    gc_frame_prev_gep: string = "";
+    gc_frame_predicted: bool = false;
     // Function-value singletons (see ensure_funval): synthesized lazily when a
     // function's address is taken as a `fun` value. Function DEFINITIONS
     // (thunks) and their constant globals interleave freely — LLVM textual IR
     // is order-insensitive at module level — so one pending section suffices.
     // Pre-triggered by the EmitPlan sweep in emission order.
-    pending_iface_ids: mut StringBuilder = new StringBuilder();
-    pending_funvals: mut StringBuilder = new StringBuilder();
-    emitted_funvals: mut _utils.List<string> = new _utils.List<string>();
-    current_unit: Option<BoundCompilationUnit> = new Option<BoundCompilationUnit>.none();
-    func_param_types: mut _utils.List<FuncParamTypes> = new _utils.List<FuncParamTypes>();
-    current_sret_llvm_type: mut string = "";
-    current_sret_param: mut string = "";
+    pending_iface_ids: StringBuilder = new StringBuilder();
+    pending_funvals: StringBuilder = new StringBuilder();
+    emitted_funvals: _utils.List<string> = new _utils.List<string>();
+    current_unit: mut Option<mut BoundCompilationUnit> = new Option<mut BoundCompilationUnit>.none();
+    func_param_types: _utils.List<FuncParamTypes> = new _utils.List<FuncParamTypes>();
+    current_sret_llvm_type: string = "";
+    current_sret_param: string = "";
     // RVO / sret-elision state (reset per function by scan_sret_elision).
-    sret_elision_map: mut _utils.List<SretElision> = new _utils.List<SretElision>();
-    elided_assigns: mut _utils.List<i64> = new _utils.List<i64>();
+    sret_elision_map: _utils.List<SretElision> = new _utils.List<SretElision>();
+    elided_assigns: _utils.List<i64> = new _utils.List<i64>();
 
     // ---- Lookup acceleration (_utils.StrMap<i64> string->i64 hashes) ----
     // The emitter's name lookups were linear list scans paying one string
@@ -155,96 +170,96 @@ class LLVMEmitter {
     // Layout maps are cleared (not updated) when ensure_*_layout appends a
     // new layout: a miss memoized before the layout existed must not
     // survive its creation. Layout creation is one-per-type — rare.
-    fcl_memo: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    fel_memo: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    fpt_memo: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    gc_ensured_class: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    gc_ensured_enum: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    gc_defidx_class_names: mut _utils.List<string> = new _utils.List<string>();
-    gc_defidx_class_defs: mut _utils.List<BoundClassDefinition> = new _utils.List<BoundClassDefinition>();
-    gc_defidx_enum_names: mut _utils.List<string> = new _utils.List<string>();
-    gc_defidx_enum_defs: mut _utils.List<BoundEnumDefinition> = new _utils.List<BoundEnumDefinition>();
-    gc_defidx_built: mut bool = false;
-    rtt_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    alloca_idx_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    mut_reg_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    fcl_memo: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    fel_memo: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    fpt_memo: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gc_ensured_class: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gc_ensured_enum: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gc_defidx_class_names: _utils.List<string> = new _utils.List<string>();
+    gc_defidx_class_defs: _utils.List<mut BoundClassDefinition> = new _utils.List<mut BoundClassDefinition>();
+    gc_defidx_enum_names: _utils.List<string> = new _utils.List<string>();
+    gc_defidx_enum_defs: _utils.List<mut BoundEnumDefinition> = new _utils.List<mut BoundEnumDefinition>();
+    gc_defidx_built: bool = false;
+    rtt_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    alloca_idx_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    mut_reg_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // gc_only_regs name -> index+1 (gc_only_home's linear scan sat on the
     // register_llvm_type path — every def-site type registration).
-    gconly_home_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gconly_home_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // scan_write_chains def table: (name, kind) -> instruction index (+1;
     // 0 = multi-def, excluded from chains). Two maps because the table is
     // keyed by BOTH display name and temp/named kind.
-    wch_def_t: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    wch_def_n: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    wch_def_t: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    wch_def_n: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // write_chain_regs / alias_assign_regs membership hashes (queried per
     // instruction on emission paths).
-    wcr_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    aar_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    wcr_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    aar_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // Chain-pin mirrors (cover retirement): write-chain / alias-assign /
     // unbox registers homed as write-only PIN slots. Their pointer exists
     // only as an SSA/gep value (reg_map alias — lvalue addressing), so the
     // descriptor slot must PIN the target in place instead of promoting the
     // register onto storage (which would break lvalue emission).
-    gc_chain_pin_regs: mut _utils.List<string> = new _utils.List<string>();
-    gcpin_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gc_chain_pin_regs: _utils.List<string> = new _utils.List<string>();
+    gcpin_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // Pin-mirror clear points (RSS): parallel lists (instruction index,
     // register name) sorted by index — the emission loop nulls %reg.gcpin
     // right after the instruction that LAST reads the register, so the pin
     // dies with the chain instead of living to frame exit (a stale mirror
     // keeps pinning the last target's chunk → 64KB page retention).
-    gcpin_clear_idx: mut _utils.List<i64> = new _utils.List<i64>();
-    gcpin_clear_name: mut _utils.List<string> = new _utils.List<string>();
-    gcpin_clear_cursor: mut i64 = 0;
+    gcpin_clear_idx: _utils.List<i64> = new _utils.List<i64>();
+    gcpin_clear_name: _utils.List<string> = new _utils.List<string>();
+    gcpin_clear_cursor: i64 = 0;
     // scan_gc_regs flag bits per register name (see scan_gc_regs).
-    gcscan_flags: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    gcscan_flags: _utils.StrMap<i64> = new _utils.StrMap<i64>();
     // scan_mutable_regs: first-occurrence order of const/assign-defined
     // names + duplicate/mixed markers for the order-preserving rewrite
     // (bits: 1=temp def seen, 2=named def seen, 4=mixed kinds, 8=dup name),
     // plus per-duplicate best-type candidates indexed by ordinal.
-    smr_first_names: mut _utils.List<string> = new _utils.List<string>();
-    smr_name_flags: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    smr_ord_map: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
-    smr_cand_best_llvm: mut _utils.List<string> = new _utils.List<string>();
-    smr_cand_best_ir: mut _utils.List<string> = new _utils.List<string>();
-    smr_cand_best_size: mut _utils.List<i64> = new _utils.List<i64>();
-    smr_cand_line: mut _utils.List<i64> = new _utils.List<i64>();
+    smr_first_names: _utils.List<string> = new _utils.List<string>();
+    smr_name_flags: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    smr_ord_map: _utils.StrMap<i64> = new _utils.StrMap<i64>();
+    smr_cand_best_llvm: _utils.List<string> = new _utils.List<string>();
+    smr_cand_best_ir: _utils.List<string> = new _utils.List<string>();
+    smr_cand_best_size: _utils.List<i64> = new _utils.List<i64>();
+    smr_cand_line: _utils.List<i64> = new _utils.List<i64>();
 
     // Debug info state
-    debug_enabled: mut bool = false;
-    debug_id_counter: mut i64 = 0;
-    debug_metadata: mut _utils.List<string> = new _utils.List<string>();
-    debug_file_cache: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();  // filename -> DIFile id
-    current_compile_unit_id: mut string = "";
-    current_file_id: mut string = "";
-    current_subprogram_id: mut string = "";
-    current_dbg: mut string = "";  // current instruction's !dbg suffix
-    current_module_flags: mut string = "";  // module flags metadata IDs
-    current_subroutine_type: mut string = "";  // DISubroutineType ID
-    current_scope_dbg: mut string = "";  // !dbg for instructions without source loc
+    debug_enabled: bool = false;
+    debug_id_counter: i64 = 0;
+    debug_metadata: _utils.List<string> = new _utils.List<string>();
+    debug_file_cache: _utils.List<RegMapping> = new _utils.List<RegMapping>();  // filename -> DIFile id
+    current_compile_unit_id: string = "";
+    current_file_id: string = "";
+    current_subprogram_id: string = "";
+    current_dbg: string = "";  // current instruction's !dbg suffix
+    current_module_flags: string = "";  // module flags metadata IDs
+    current_subroutine_type: string = "";  // DISubroutineType ID
+    current_scope_dbg: string = "";  // !dbg for instructions without source loc
 
     // Debug variable support state
-    debug_type_cache: mut _utils.List<RegMapping> = new _utils.List<RegMapping>();  // ir_type string -> metadata ID string
-    mutable_reg_ir_types: mut _utils.List<string> = new _utils.List<string>();  // parallel to mutable_regs
-    mutable_reg_lines: mut _utils.List<i64> = new _utils.List<i64>();  // parallel to mutable_regs (decl line)
-    param_names: mut _utils.List<string> = new _utils.List<string>();  // reset per function
-    current_scope_loc_id: mut string = "";  // bare metadata id of the function-scope DILocation
-    current_loc_id: mut string = "";  // bare metadata id of the current instruction's DILocation
+    debug_type_cache: _utils.List<RegMapping> = new _utils.List<RegMapping>();  // ir_type string -> metadata ID string
+    mutable_reg_ir_types: _utils.List<string> = new _utils.List<string>();  // parallel to mutable_regs
+    mutable_reg_lines: _utils.List<i64> = new _utils.List<i64>();  // parallel to mutable_regs (decl line)
+    param_names: _utils.List<string> = new _utils.List<string>();  // reset per function
+    current_scope_loc_id: string = "";  // bare metadata id of the function-scope DILocation
+    current_loc_id: string = "";  // bare metadata id of the current instruction's DILocation
 
     // ---- Per-concern collaborator modules (batch 0.1 split) ----
-    types: mut LLVMTypes;
-    instructions: mut LLVMInstructions;
-    objects: mut LLVMObjects;
-    values: mut LLVMValues;
-    calls: mut LLVMCalls;
-    gcscan: mut LLVMGCScan;
-    metadata: mut LLVMMetadata;
-    debug: mut LLVMDebug;
-    globals: mut LLVMGlobals;
+    types: LLVMTypes;
+    instructions: LLVMInstructions;
+    objects: LLVMObjects;
+    values: LLVMValues;
+    calls: LLVMCalls;
+    gcscan: LLVMGCScan;
+    metadata: LLVMMetadata;
+    debug: LLVMDebug;
+    globals: LLVMGlobals;
     // The explicit emission plan (batch 1.1): built by the single
     // pre-emission sweep (EmitPlan.precollect) before any function body is
     // emitted; the emission trunk consumes it, the assembly stage reads it.
     // Re-created per lower() call — multi-unit compilations get a fresh plan.
-    plan: mut EmitPlan;
+    plan: EmitPlan;
 
     fun new(mut this) {
         this.types = new LLVMTypes(this);
@@ -259,12 +274,13 @@ class LLVMEmitter {
         this.plan = new EmitPlan(this);
     }
 
-    fun lower(mut this, module: IRModule, unit: BoundCompilationUnit) -> string {
+    fun lower(mut this, module: IRModule, unit: mut BoundCompilationUnit) -> string {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter lower(module=" + module.to_string() + ")");
  }
         if (this.verbose >= 1) { __builtin.eprintln("[EmperorPenguin LLVM] Starting LLVM lowering..."); }
         this.string_lits = new _utils.List<StringLitEntry>();
         this.string_lit_index = new _utils.StrMap<i64>();
+        this.global_ir_types = new _utils.StrMap<string>();
         this.next_str_id = 0;
         this.class_layouts = new _utils.List<ClassLayout>();
         this.array_meta_entries = new _utils.List<ArrayMetaEntry>();
@@ -289,11 +305,11 @@ class LLVMEmitter {
         this.gc_ensured_class = new _utils.StrMap<i64>();
         this.gc_ensured_enum = new _utils.StrMap<i64>();
         this.gc_defidx_class_names = new _utils.List<string>();
-        this.gc_defidx_class_defs = new _utils.List<BoundClassDefinition>();
+        this.gc_defidx_class_defs = new _utils.List<mut BoundClassDefinition>();
         this.gc_defidx_enum_names = new _utils.List<string>();
-        this.gc_defidx_enum_defs = new _utils.List<BoundEnumDefinition>();
+        this.gc_defidx_enum_defs = new _utils.List<mut BoundEnumDefinition>();
         this.gc_defidx_built = false;
-        this.current_unit = new Option<BoundCompilationUnit>.some(unit);
+        this.current_unit = new Option<mut BoundCompilationUnit>.some(unit);
         this.plan = new EmitPlan(this);
         this.debug.debug_init_compile_unit(module.location.filename);
         // ---- Pre-emission sweep: the explicit EmitPlan (batch 1.1). One
@@ -642,7 +658,7 @@ class LLVMEmitter {
             // Zero-initialize mutable-reg allocas so i32-tag padding (and any other
             // partial-write gap) doesn't retain stack residuals — same rationale as
             // emit_entry_alloca's zero-init. Mutable locals are the value-type structs
-            // (Option<BoundExpression>, BoundSymbol, SourceLocation, ...) the semantic
+            // (Option<mut BoundExpression>, BoundSymbol, SourceLocation, ...) the semantic
             // model builds on the stack; without this, their i32-tag stores leave the
             // upper 32 bits of the slot as a prior pointer's high bits, which composes
             // into a corrupted value that overwrites a return-address slot on stack

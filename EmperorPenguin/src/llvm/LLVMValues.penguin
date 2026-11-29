@@ -7,10 +7,14 @@ class LLVMValues {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -154,7 +158,7 @@ class LLVMValues {
         let entry: ArrayMetaEntry = this.ensure_array_meta(inst.elem_type);
         let result_name: string = inst.result.display();
         let len_resolved: string = this.resolve_value(inst.length);
-        let len_i64: string = this.coerce_operand(len_resolved, "i64");
+        let len_i64: string = this.coerce_numeric(len_resolved, inst.length.get_ir_type(), "i64");
         em.instructions.emit_gc_poll();
         let raw: mut string = result_name;
         if (em.gcscan.is_mutable_reg(result_name)) {
@@ -248,11 +252,11 @@ class LLVMValues {
             // value resolves to a pointer to its storage — storing the
             // pointer would leak a stack address into the array and alias
             // the source instead of copying it.
-            let coerced: string = this.coerce_operand(val_resolved, entry.elem_llvm);
+            let coerced: string = this.coerce_numeric(val_resolved, inst.value.get_ir_type(), entry.elem_llvm);
             em.instructions.emit_line("  store " + entry.elem_llvm + " " + coerced + ", ptr " + elem_ptr);
             return;
         }
-        let val_coerced: string = this.coerce_operand(val_resolved, entry.elem_llvm);
+        let val_coerced: string = this.coerce_numeric(val_resolved, inst.value.get_ir_type(), entry.elem_llvm);
         em.instructions.emit_line("  store " + entry.elem_llvm + " " + val_coerced + ", ptr " + elem_ptr);
     }
 
@@ -391,6 +395,105 @@ class LLVMValues {
             em.sb.append("  " + tmp + " = zext " + actual_type + " " + resolved + " to " + expected_llvm + "\n");
         }
         this.register_llvm_type(tmp, expected_llvm);
+        return tmp;
+    }
+
+    // True for an LLVM spelling that carries a NUMBER (integer, float/double,
+    // or the raw i1 of a comparison result). Pointers, structs and aggregates
+    // are false — those keep the coerce_operand (load/copy) path.
+    fun is_numeric_llvm_type(this, llvm_type: string) -> bool {
+        let em: mut LLVMEmitter = this.emitter.some;
+        if (llvm_type == "i1") { return true; }
+        if (llvm_type == "float") { return true; }
+        if (llvm_type == "double") { return true; }
+        return em.types.is_int_type(llvm_type);
+    }
+
+    // The LLVM type a value ACTUALLY has in its SSA register: the IR type is
+    // the source of truth (only it preserves signedness — i8 vs u8 both map to
+    // "i8"), but a numeric registered type wins when it differs (a comparison
+    // result holds the RAW i1 while its IR type says bool -> i8).
+    fun effective_numeric_llvm_type(this, resolved: string, from_ir_type: string) -> string {
+        let em: mut LLVMEmitter = this.emitter.some;
+        let derived: string = em.types.ir_type_to_llvm(from_ir_type);
+        let registered: string = this.get_llvm_type(resolved);
+        if (registered != "" && registered != derived && this.is_numeric_llvm_type(registered)) {
+            return registered;
+        }
+        return derived;
+    }
+
+    // Common type for a numeric comparison: any double -> double; else any
+    // float -> float; else the wider integer (left wins ties). "" when the pair
+    // is not both numeric — pointer/enum/struct comparisons keep the existing
+    // pointer-comparison path.
+    fun numeric_common_llvm_type(this, left_llvm: string, right_llvm: string) -> string {
+        if (!this.is_numeric_llvm_type(left_llvm) || !this.is_numeric_llvm_type(right_llvm)) { return ""; }
+        if (left_llvm == "double" || right_llvm == "double") { return "double"; }
+        if (left_llvm == "float" || right_llvm == "float") { return "float"; }
+        if (int_width(left_llvm) >= int_width(right_llvm)) { return left_llvm; }
+        return right_llvm;
+    }
+
+    // Unified numeric conversion that KNOWS the source's signedness.
+    // coerce_operand only sees LLVM type names, where i8/i16/i32/i64 lose the
+    // signed/unsigned distinction and every widening had to be a zext — wrong
+    // for a signed source (the SignedWideningSignExtends defect: an i32 -1
+    // read back as 4294967295), and outright illegal for int<->float pairs
+    // (`zext i32 ... to double` / `trunc i32 ... to double` are rejected by
+    // clang). The sites that know the source IR type convert through here:
+    //   * int  -> int  : sext for a signed source, zext for an unsigned one,
+    //                    trunc when narrowing;
+    //   * int  -> float: sitofp for a signed source, uitofp for an unsigned one;
+    //   * float-> float: fpext widening, fptrunc narrowing;
+    //   * float-> int  : fptosi (completeness; the type checker rejects the
+    //                    implicit narrowing today).
+    // Falls back to coerce_operand for every non-numeric pair (ptr -> struct
+    // loads, string/aggregate/struct coercions, ...) so those stay unchanged.
+    fun coerce_numeric(mut this, resolved: string, from_ir_type: string, to_llvm_type: string) -> string {
+        let em: mut LLVMEmitter = this.emitter.some;
+        if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter coerce_numeric(resolved=" + cast<string>(resolved) + ", from_ir_type=" + cast<string>(from_ir_type) + ", to_llvm_type=" + cast<string>(to_llvm_type) + ")");
+ }
+        let from_llvm: mut string = em.types.ir_type_to_llvm(from_ir_type);
+        // A comparison result's register holds the RAW i1 while its IR type says
+        // bool (-> i8): the registered numeric type wins for the conversion.
+        let registered: string = this.get_llvm_type(resolved);
+        let overridden: mut bool = false;
+        if (registered != "" && registered != from_llvm && this.is_numeric_llvm_type(registered)) {
+            from_llvm = registered;
+            overridden = true;
+        }
+        if (!this.is_numeric_llvm_type(from_llvm) || !this.is_numeric_llvm_type(to_llvm_type)) {
+            return this.coerce_operand(resolved, to_llvm_type);
+        }
+        if (from_llvm == to_llvm_type) { return resolved; }
+        let from_is_int: bool = em.types.is_int_type(from_llvm) || from_llvm == "i1";
+        let to_is_int: bool = em.types.is_int_type(to_llvm_type) || to_llvm_type == "i1";
+        // Only an IR spelling can tell a signed integer from an unsigned one; a
+        // registered-type override (comparison i1) is an unsigned 0/1 value.
+        let signed: bool = !overridden && (from_ir_type == "i8" || from_ir_type == "i16"
+            || from_ir_type == "i32" || from_ir_type == "i64");
+        let tmp: string = this.next_tmp();
+        if (from_is_int && to_is_int) {
+            if (is_wider_int(from_llvm, to_llvm_type)) {
+                em.sb.append("  " + tmp + " = trunc " + from_llvm + " " + resolved + " to " + to_llvm_type + "\n");
+            } else {
+                let op: mut string = "zext";
+                if (signed) { op = "sext"; }
+                em.sb.append("  " + tmp + " = " + op + " " + from_llvm + " " + resolved + " to " + to_llvm_type + "\n");
+            }
+        } else if (from_is_int && !to_is_int) {
+            let op: mut string = "uitofp";
+            if (signed) { op = "sitofp"; }
+            em.sb.append("  " + tmp + " = " + op + " " + from_llvm + " " + resolved + " to " + to_llvm_type + "\n");
+        } else if (!from_is_int && !to_is_int) {
+            let op: mut string = "fpext";
+            if (from_llvm == "double" && to_llvm_type == "float") { op = "fptrunc"; }
+            em.sb.append("  " + tmp + " = " + op + " " + from_llvm + " " + resolved + " to " + to_llvm_type + "\n");
+        } else {
+            em.sb.append("  " + tmp + " = fptosi " + from_llvm + " " + resolved + " to " + to_llvm_type + "\n");
+        }
+        this.register_llvm_type(tmp, to_llvm_type);
         return tmp;
     }
 

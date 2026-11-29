@@ -181,12 +181,12 @@ initial {
         var output = RunBoundCode(@"
 initial {
     let reg = new emperor.BoundTypeRegistry();
-    let mut params = new _utils.List<emperor.BoundType>();
+    let mut params = new _utils.List<mut emperor.BoundType>();
     params.push(reg.i32_type);
     params.push(reg.i64_type);
     let ft = reg.make_function_type(reg.bool_type, params, false);
     println(ft.display_name());
-    let aft = reg.make_function_type(reg.void_type, new _utils.List<emperor.BoundType>(), true);
+    let aft = reg.make_function_type(reg.void_type, new _utils.List<mut emperor.BoundType>(), true);
     println(aft.display_name());
 }
 ");

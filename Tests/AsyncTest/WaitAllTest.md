@@ -1,6 +1,8 @@
 # WaitAllTest
 ## Description
-Explicit wait on an async function call.
+Explicit wait on a spawning async function call. `test()` is stateful (it
+`wait`s), so `wait test()` itself is a compile error under the F2w rule — the
+explicit wait goes through the IFuture returned by `async test()` instead.
 
 ## Apply To
 * BabyPenguin
@@ -9,13 +11,15 @@ Explicit wait on an async function call.
 ## Test Code
 ```
     initial {
-        wait test();
+        let f : IFuture<i32> = async test();
+        wait f;
         print("3");
     } 
-    fun test() {
+    fun test() -> i32 {
         print("1");
         wait;
         print("2");
+        return 0;
     }
 ```
 

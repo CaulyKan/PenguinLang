@@ -269,7 +269,7 @@ BabyPenguin emits a register-based IR with 25+ instruction types:
 - `IStringOps`: the std string-method surface implemented for the primitive `string` (`impl IStringOps for string`, in `BabyPenguin/Builtin.penguin` + `EmperorPenguin/std/penguin/core_builtin.penguin` — keep the two mirrored): `length/is_empty/char_at/char_code(_at)/substring/slice/find(_from/_last)/contains/starts_with/ends_with/equals_ignore_case/compare/count/to_upper/to_lower/trim(_start/_end)/replace/reverse/repeat/pad_left/pad_right/split/to_int/to_double`. `split(sep)` returns a lazy `StringSplitIterator` (for-in ready, Python-like trailing empty piece). ASCII/unit-based; direct dispatch only (no interface-typed boxing of primitives). See docs/specifications/03_DataTypes.md §IStringOps.
 - `Box<T>`: Simple wrapper class
 - `ICopy<T>`: Interface for value-type copy semantics (implemented for all primitives)
-- `IIterator<T>`, `IIterable<T>`, `IMutIterator<T>`: Iterator interfaces. `IIterable.iter()` is the read-only path (element type T as stored, callable on immutable containers); `iter_mut()` is the mutable path. For-loop desugaring picks `iter()`/`iter_mut()` by the loop variable's mutability (`let x` → `iter`, `let x : mut T`/`let mut x` → `iter_mut`); an `in` expression that is already an iterator is used as-is.
+- `IIterator<T>`, `IIterable<T>`, `IMutIterator<T>`: Iterator interfaces. `IIterable.iter()` is the read-only path (element type T as stored, callable on immutable containers); `iter_mut()` is the mutable path, callable only when the ITERATOR's element type is mutable (`IIterable<mut T>`, `_ListIterator<mut T>`) — the container binding's own mutability plays no part. A for loop ALWAYS desugars to `iter()`; a mutable iterator must be written explicitly (`for (let x : mut T in c.iter_mut())`). A mutable loop variable is legal over a mutable element view or over a VALUE-type element (a mutable copy), and rejected over an immutable reference-type element. An `in` expression that is already an iterator is used as-is.
 - `Pair<K,V>`: Key-value pair class
 
 ### io Standard Library (`EmperorPenguin/std/penguin/io.penguin`, EmperorPenguin native only)
@@ -482,7 +482,7 @@ When writing PenguinLang code that modifies nested objects:
 - **Constructors use `fun new(mut this, ...)`**: Always require `mut this`
 - **`let x: mut T = value`**: Creates immutable binding to mutable value — can call `mut this` methods and assign to `mut` fields
 - **`let mut x = value`**: Creates mutable binding with inferred type — cannot have type annotation
-- **Enum variant access returns immutable values**: Cannot chain `.symbol.some.bound_type = ...` through enum variants. Must extract to `let sym: mut BoundFunctionSymbol = ...` first
+- **Enum payload views follow the payload's declaration**: a payload with no mutability marker (`some: Leaf;`) is a mutable view through a `mut` enum binding and an immutable view through an immutable one; `some: mut T` is always mutable, `some: !mut T` never; a generic payload (`some: T`) takes its view from the type argument (`Option<mut X>` vs `Option<X>`). A chain like `.symbol.some.bound_type = ...` compiles only when every link is mutable — in compiler code most enum bindings are immutable, so extracting first is still the reliable form: `let sym: mut BoundFunctionSymbol = ...`
 - **Functions returning `mut T`**: Required when result is assigned to `mut` fields. Change return type from `T` to `mut T`
 - **`List<T>.push()` needs `mut` list**: Declare as `let params: mut List<T>` or `let mut params = new List<T>()`
 

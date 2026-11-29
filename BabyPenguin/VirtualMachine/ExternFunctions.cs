@@ -867,10 +867,6 @@ namespace BabyPenguin.VirtualMachine
                 if (timerWaitObj.Fields.TryGetValue("result_tick", out var rtField) && rtField is BasicRuntimeValue rtVal)
                     rtVal.I64Value = deadlineTick;
 
-                // Set finished = false
-                if (timerWaitObj.Fields.TryGetValue("finished", out var finField) && finField is BasicRuntimeValue finVal)
-                    finVal.BoolValue = false;
-
                 // Register timer
                 vm.Global.Scheduler.EnqueueTimerFuture(deadlineTick, timerWaitObj);
 

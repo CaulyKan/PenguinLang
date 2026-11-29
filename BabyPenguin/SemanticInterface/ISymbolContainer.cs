@@ -41,11 +41,14 @@ namespace BabyPenguin.SemanticInterface
             var originName = name;
             if (isLocal)
             {
-                if (Model.ResolveShortSymbol(name, scope: this) != null
+                // Name-availability probe only: an existing same-named local may
+                // still carry an uninferred type here (untyped for-loop vars are
+                // completed at codegen), so never require inference.
+                if (Model.ResolveShortSymbol(name, scope: this, requireSymbolTypeInferred: false) != null
                     || Symbols.Any(s => s.Name == name))
                 {
                     int i = 0;
-                    while (Model.ResolveShortSymbol($"{name}_{i}", scope: this) != null
+                    while (Model.ResolveShortSymbol($"{name}_{i}", scope: this, requireSymbolTypeInferred: false) != null
                            || Symbols.Any(s => s.Name == $"{name}_{i}"))
                     {
                         i++;

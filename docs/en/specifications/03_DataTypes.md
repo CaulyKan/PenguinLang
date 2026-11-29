@@ -209,6 +209,34 @@ Variables are declared using `let`. There are four declaration forms:
     w = 40;               // Compile-time ERROR
     ```
 
+### Integer Literal Default Type and Type Inference
+
+An integer literal **without a type annotation is an `i32`**. A literal that does
+not fit `i32` falls back to `i64` and then to `u64`, **by value**; a literal that
+fits none of the three is a compile error (it is never silently turned into a
+float).
+
+```penguin
+let a = 5;                        // a : i32
+let mut c = 1;                    // c : i32 — so `c = 300;` is legal
+let big = 7000000000;             // big : i64  (does not fit i32)
+let huge = 18446744073709551615;  // huge : u64 (does not fit i64)
+```
+
+Consequences of the rule:
+
+*   **Annotated slots take a literal that fits.** The literal's own i32 default
+    does not get in the way: `let x : u8 = 5;` and `let y : i64 = 5;` are both
+    legal, and the constant is stored in the declared type. A literal that does
+    not fit the declared type is rejected (`let x : u8 = 300;`,
+    `let x : i32 = 7000000000;`).
+*   **A negated literal is judged by its signed value**: `let x : i8 = -5;` is
+    legal, `let x : u64 = -1;` is not.
+*   **Mixed-width arithmetic and comparisons unify at the wider type** as long
+    as the conversion is a widening (i32 → i64 / u64 / f32 / f64). A `while (i <
+    a.size())` loop with an inferred `i : i32` and a `u64` size keeps working.
+*   **Float literals are still `f64`** and **char literals are still `char`**.
+
 ### Class Member Mutability
 Class members can also be declared with `mut` or `!mut`.
 
@@ -265,9 +293,22 @@ Mutability can be applied to generic type parameters and members.
         c.data = 2; // OK
     }
     ```
+*   **Type-argument mutability is part of the type**: `C<mut T>` and `C<T>` are
+    different types — the mutability of a type argument participates in the
+    specialization identity and in assignment compatibility. Dropping mutability
+    (`C<mut T>` → `C<T>`) is allowed; gaining it (`C<T>` → `C<mut T>`) is
+    rejected for a reference-type argument and allowed for a value-type
+    argument, because a copy cannot reach the shared object. "Value type" here
+    is decided deeply: primitives (including `string` and `char`, excluding
+    function types) count; an enum counts when every payload type counts; a
+    class counts when it is a value class and every field type counts; a
+    dependency cycle counts as "not". The top-level mutability of the variable,
+    field or return type is not part of the identity. `array<T>` follows the
+    same rule with its element as the single type argument: `array<mut T>` is a
+    different type from `array<T>` (see *Native Arrays* below).
 
 ### Assignment Compatibility
-Penguin-lang has strict rules for assigning values between variables of different mutability.
+Mutability affects assignment in two independent ways: whether a **binding** may be reassigned, and whether an immutable **value** may be stored into a `mut` reference slot.
 
 *   **Value Types**: Value types are always copied on assignment, so their mutability does not affect assignment compatibility.
     ```penguin
@@ -276,18 +317,37 @@ Penguin-lang has strict rules for assigning values between variables of differen
     b = a; // OK: 'a's value is copied to 'b'
     ```
 *   **Reference Types**:
-    *   **Mutable to Immutable (Subsequent Assignment)**: Not allowed. An immutable variable cannot be reassigned to a mutable reference after its initial declaration.
+    *   **Reassigning an immutable binding**: not allowed, regardless of the value's mutability. `let b : MyClass` is an immutable binding and cannot be assigned a second time; declare it `let mut b` to reassign it.
         ```penguin
         let a : mut MyClass = new MyClass();
         let b : MyClass;
-        b = a; // Compile-time ERROR: Cannot reassign immutable variable 'b'
+        b = a; // Compile-time ERROR: 'b' is an immutable binding
         ```
-    *   **Immutable to Mutable**: A mutable variable cannot be assigned an immutable reference. This prevents "upgrading" an immutable reference to a mutable one, which could then be used to mutate an object intended to be immutable.
+    *   **Storing a mutable value into an immutable slot**: always allowed — dropping mutability narrows the view safely.
+        ```penguin
+        let a : mut MyClass = new MyClass();
+        let b : MyClass = a; // OK: the mutable view is stored as an immutable one
+        ```
+    *   **Immutable to mutable**: storing an explicitly immutable reference into a `mut` reference slot would "upgrade" it to a mutable view that could then mutate an object the caller holds immutably. The language rule rejects it; a **deep value type** is exempt because it is copied (the deep rule is under *Type Compatibility* below).
         ```penguin
         let a : MyClass = new MyClass();
-        let b : mut MyClass;
-        b = a; // Compile-time ERROR
+        let b : mut MyClass = a; // ERROR: immutable reference stored into a mut slot
+        b = a;                   // ERROR: same rule
         ```
+
+*   **Enforcement status (in force)**: the `mut`-slot rule is enforced uniformly at **every** storing site — an annotated `let` initializer, an assignment statement, a field or global initializer, a class-field default, a `match` binding, a `return` value (including a code block's trailing expression), and every call-boundary argument slot (ordinary parameters, function-value arguments, constructor arguments, enum payloads). A value whose view is explicitly immutable — an immutable binding, a member read through an immutable base, or a call/`return` result whose declared type is not `mut` — is rejected when stored into a `mut T` slot, unless it is a **deep value type** (a copy cannot reach a shared object). BabyPenguin and EmperorPenguin implement the same rule. When a writable view is genuinely intended, express it in the declaration — a `mut` binding, a field or payload declared `mut`, or a producer returning `mut T`; an explicit `cast<mut T>` is a last resort, not the normal fix. The value slots of `array<mut T>.set` and `create_array<mut T>` obey the same rule (see *Native Arrays*).
+*   **Inferred mutable bindings**: `let mut x = f();` infers a mutable slot (`mut T`) from the binding, so a producer whose declared return type is the immutable `T` is rejected exactly like the annotated `let x : mut T = f();`. Write `let x = f();` when only an immutable view is needed, or let the producer return `mut T`.
+
+#### Type Compatibility
+
+When a value is stored into a typed slot — a `let` with an annotation, an assignment statement, a field write, a global or class-field initializer, a function argument, or a `return` — its type must be the slot's type, or **implicitly convertible** to it:
+
+*   **Numeric widening**: a narrower integer to a wider one (`i32` → `i64`), an integer to a float, an integer or `bool` to `string`.
+*   **Class to interface**: a class converts implicitly to an interface it implements.
+*   **No integer narrowing**: assigning the value of an `i64` variable to an `i32` is a compile error; an explicit `cast` is required.
+*   **Integer literals are judged by value**: the literal must fit the destination integer type's range (`let x : i8 = 200;` is a compile error), and one that fits takes the destination's type even though its unannotated default is `i32` (see *Integer Literal Default Type and Type Inference*).
+*   **Float and char literals**: a float literal only initializes `float` / `double`; a char literal only `char`.
+*   **Type arguments**: the mutability of a type argument takes part in compatibility — `C<mut T>` and `C<T>` are different types. Dropping mutability is allowed; gaining it is rejected for a reference-type argument and allowed for a value-type argument (decided deeply: an enum by all its payloads, a value class by all its fields).
 
 ### Function Call Mutability
 Function parameters can specify their expected mutability.
@@ -304,6 +364,8 @@ Function parameters can specify their expected mutability.
         foo(y, x); // Compile-time ERROR: Cannot pass immutable 'x' to mutable parameter 'b'
     }
     ```
+*   **Argument mutability at every call boundary**: the assignment rule above applies to every argument of every call — a direct call, a method call's explicit arguments, a call through a function value, a constructor argument, and the arguments of a spawned `async` call. An argument whose type is **explicitly immutable** may not be passed to a parameter declared `mut`; dropping mutability (`mut` argument → non-`mut` parameter) is always allowed, and a parameter without `mut` imposes nothing. The one exemption is the same as for assignment and type arguments: a **deep value type** argument is a copy, so the callee's writes can never reach a shared object (`fun bump(n : mut i32)` accepts an immutable `i32`). "Value type" is decided deeply — primitives (including `string` and `char`, excluding function types); an enum when every payload type is a value type; a value class when every field type is a value type. An argument with an **unspecified** (auto) mutability is not rejected. Passing an immutable reference argument to a `mut` parameter is `error[E_MUTABILITY]`.
+
 *   **`this` Mutability in Methods**: Methods can specify mutability of instance (`this`) they are called on.
     *   `fun myMethod(this)`: This method can only be called on immutable or mutable instance. It cannot modify instance.
     *   `fun myMutableMethod(mut this)`: This method can only be called on a mutable instance. It is allowed to modify instance.
@@ -338,24 +400,60 @@ Function parameters can specify their expected mutability.
 first-class GC object (precisely traced; see
 [EmperorPenguin GC](../impl-notes/29_EmperorPenguinGC.md)). The length is
 fixed at creation; arrays nest (`array<array<i32>>` is an array of `array<i32>`
-references). A bare `array<T>` is mutable by default (`!mut array<T>` for an
-immutable binding).
+references). A bare `array<T>` is **immutable** by default (like every other
+type); writing requires a mutable array view, i.e. a `mut array<T>`.
 
 `array` is a reserved type-constructor name: a user class cannot shadow it,
 and a bare `array` without an element-type argument is rejected at type
 resolution (`array<T> requires an element type argument`). There is no
-postfix array spelling — `mut i32[]` does not parse. The mutability prefix
-applies to the array reference as a whole; elements are always immutable,
-and an element-level prefix (`array<mut i32>`) is rejected with a dedicated
-error instead of being silently normalized.
+postfix array spelling — `mut i32[]` does not parse.
+
+Mutability on an array type has **two independent axes**:
+
+* The prefix on `array<...>` itself (`mut array<T>`) is the **container
+  view**. It gates the structural writes (`set`, `fill`) — the array
+  reference is what gets replaced.
+* The **element type** may carry its own marker: `array<mut T>` is a legal
+  type whose element *read view* is mutable. `a.at(i)` on an
+  `array<mut T>` returns `Option<mut T>` — a mutable view of the stored
+  reference element (value-type elements are still copies) — and
+  `iter`/`iter_mut` yield iterators over `mut T`. `array<T>` and
+  `array<!mut T>` are the same type: the immutable element view (`!mut` is
+  the explicit spelling of the default and prints as `array<T>`).
+  `iter_mut()` is gated on THIS axis, not on the container: it is callable
+  exactly when the element view is mutable (`array<mut T>`), and rejected
+  on `array<T>` regardless of the array binding's own mutability. The
+  iterator only reads the array, so `iter_mut()` works through an immutable
+  array binding too.
+
+`array<T>` and `array<mut T>` are therefore **different types**. Assigning
+one to the other follows the generic type-argument rule
+([Mutability and Generics](#mutability-and-generics)): gaining a
+mutable element view is allowed for a *deep value-type* element
+(`array<i64>` → `array<mut i64>`; `at` yields copies either way) and
+rejected for a reference element (`array<RFoo>` → `array<mut RFoo>`).
+Container mutability is orthogonal: `let a : array<mut i64>` is an immutable
+container of mutable-view elements, so `a.set(...)` is still rejected — the
+writer needs `mut array<mut i64>`. Storing an *immutable* `T` into an
+`array<mut T>` (`set(i, v)`, `create_array<mut T>(len, v)`) follows the same
+immut→mut rule as every other call-boundary argument slot: rejected for a
+reference `T` (the array would expose a writable view of a value the source
+holds read-only) and exempt for a deep value `T` (copies).
 
 There is no index syntax and no array literal yet — element access goes
-through magic methods:
+through magic methods. The read operations (`at`/`size`/`iter`/`iter_mut`) work
+through an immutable array view (a mutable view works too — mut-to-immut
+argument passing is legal); `iter_mut` additionally needs a mutable ELEMENT
+view (see the two axes above). The structural write operations (`set`, `fill`)
+require a **mutable array view** and are rejected at compile time on an
+immutable one. What counts is the view's type, not how the receiver is spelled:
+a binding, a field, an element read out of another array and a call result are
+all judged the same way.
 
 * `a.at(i) -> Option<T>` — read element `i`; out of bounds yields `none`
-* `a.set(i, v)` — write element `i`; out of bounds is a no-op (needs a `mut` binding)
+* `a.set(i, v)` — write element `i`; out of bounds is a no-op (needs a mutable array view)
 * `a.size() -> u64` — element count
-* `a.iter()` / `a.iter_mut()` — for-in iteration (`for (let x in a) ...`)
+* `a.iter()` / `a.iter_mut()` — iteration (`for (let x in a) ...`); `iter_mut` needs `array<mut T>`
 
 ```penguin
 initial {
@@ -364,6 +462,13 @@ initial {
     let first : i32 = a.at(0).some;               // 10 (at returns Option)
     let total : mut i64 = 0;
     for (let v in a) { total += v; }              // iteration
+
+    let row : mut array<i32> = create_array(2, 7);
+    let grid : mut array<array<i32>> = create_array(2, row);
+    row.set(1, 9);                    // OK: row is a mutable array view
+    grid.at(0).some.set(1, 42);       // Compile-time ERROR: grid.at(0).some was read
+                                       // out of grid, so its type is grid's element
+                                       // type array<i32> — an immutable view
 
     let b : mut array<i64> = create_array_with(4, fun (i: u64) -> i64 {
         return cast<i64>(i) * cast<i64>(i);       // 0, 1, 4, 9
@@ -397,6 +502,31 @@ Penguin-lang provides several built-in data structures.
     for-loop variables) **copies** value-type elements — write mutations back
     with `set()` (see *Value-Copy Semantics in Practice*).
 *   **`Queue<T>`**: A queue.
+
+### Iteration and Element Mutability
+
+The iterator surface answers two independent questions:
+
+* **`iter()` is the read-only path** and works on any container binding (it only
+  creates a cursor; it never mutates the container).
+* **`iter_mut()` is callable only when the iterator's ELEMENT type is mutable**
+  — `List<mut RFoo>`, `array<mut RFoo>`, `std.HashMap<K, mut V>`, or an iterator
+  yielding `mut T`. The container binding's own mutability plays no part:
+  `let l : List<mut RFoo> = ...; l.iter_mut()` is legal, while a mutable
+  `List<RFoo>` binding has no callable `iter_mut()`. The check is made on the
+  last type argument of the type `iter_mut()` returns (`_ListIterator<mut RFoo>`,
+  `KeyValuePairIterator<K, mut V>`), not on the receiver's type arguments.
+* **A for-in loop always desugars to `iter()`.** A mutable iterator must be
+  written explicitly: `for (let x : mut RFoo in l.iter_mut())`. A mutable loop
+  variable (`let x : mut T` / `let mut x`) is legal over a mutable element view
+  or a value-type element (the variable is then a mutable copy) and is a compile
+  error over an immutable reference-type element.
+* `std.HashMap`'s `KeyValuePair` exposes a read-only `key` and a `value` that
+  follows the map's value type argument: on `HashMap<K, mut V>` pairs
+  `p.value` is writable, while `p.key = ...` is always rejected.
+* The scheduler's `MultiInput` stores its registered sources as mutable element
+  views (`mut ISource<T>`), so iterating them through `iter()`/`iter_mut()`
+  needs no internal cast.
 
 ## `Self` Type
 The `Self` keyword can be used in a class or interface to refer to type of current class or interface.

@@ -17,6 +17,18 @@
 //   - the scheduler POLICY layer: sim clock/round/activity, the timer table,
 //     ready/next queues and __sched_run — the delta-round loop (mirrors
 //     BabyPenguin's SimScheduler, the reference implementation).
+// M5 mutability note (whole file): every mut field/global here is
+// DELIBERATE interior mutability — this is the coroutine runtime, and the
+// fields are cross-coroutine (classic/free) or cross-thread (mt/free
+// AsyncQueue, registries) shared state: the delivering side writes through
+// its mut view while parked waiters observe the latest state through
+// IMMUTABLE interface views (IFuture.poll / ISource.current / IChannel
+// .is_closed). Per-class 'interior:' comments below classify each field
+// group. The _ChanNode/_ChanQueue/_ChanList mirrors are technically
+// Auto-eligible (all writes are mut-this methods, the M2 utils precedent
+// downgraded their twins) but stay mut: they are shared scheduler state,
+// and consistency across the three scheduler implementations outweighs
+// shaving declarations. Zero downgrades in this file by design (plan M5).
 namespace __builtin {
     // --- Coroutine scheduler runtime (scheduler.c = the C microkernel) ---
     // Stackful coroutines: initial routines and `async f()` spawns each run on
@@ -118,12 +130,13 @@ namespace __builtin {
         }
     }
 
-    // Timer future: `wait n tick` desugars to _after(n).do_wait() — the
+    // Timer future: `wait n` desugars to _after(n).do_wait() — the
     // deadline is registered with the scheduler; the clock advances when the
     // simulation is otherwise idle.
     class _TimerWait {
         impl IReferenceType;
-        finished: mut bool = false;
+        // interior: cross-coroutine shared state — _after writes the deadline
+        // at spawn time, the IMMUTABLE IFuture.poll view reads it.
         result_tick: mut i64 = 0;
 
         impl IFuture<i64> {
@@ -161,6 +174,9 @@ namespace __builtin {
     #template(R: type)
     class __SpawnFuture {
         impl IReferenceType;
+        // interior: cross-coroutine shared state — complete() (the spawned
+// coroutine's stack) writes through the mut view; the IMMUTABLE
+// IFuture.poll view of every joiner reads the latest state.
         done: mut bool = false;
         result: mut Option<R> = new Option<R>.none();
 
@@ -184,6 +200,8 @@ namespace __builtin {
     // IFuture<void> gap is intentionally not emulated).
     class __SpawnUnitFuture {
         impl IReferenceType;
+        // interior: cross-coroutine shared state — complete_unit() writes on
+// the spawned coroutine's stack, immutable poll views observe it.
         done: mut bool = false;
 
         fun complete_unit(mut this) {
@@ -202,10 +220,18 @@ namespace __builtin {
     #template(T: type)
     class _ChanNode {
         impl IReferenceType;
+        // The node owns its payload; it is never re-assigned after the
+        // constructor. The field follows the type argument (`T`), so a queue
+        // of `mut X` payloads (`_ChanList<mut ISource<T>>` in MultiInput)
+        // hands those writable views out unchanged.
         value: T;
+        // interior: cross-coroutine container link — written only inside
+// mut-this queue ops, but the nodes are shared between coroutines;
+// the scheduler tree keeps mut for cross-implementation consistency
+// (technically Auto-eligible per the M2 utils precedent — kept mut).
         next: mut Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
         fun new(mut this, value: T) {
-            this.value = value;
+            this.value = cast<mut T>(value);
         }
     }
 
@@ -213,6 +239,10 @@ namespace __builtin {
     #template(T: type)
     class _ChanQueue {
         impl IReferenceType;
+        // interior: cross-coroutine queue state (pending/blocked bookkeeping)
+// — every write is a mut-this method; kept mut for cross-implementation
+// consistency with the other two schedulers (technically Auto-eligible
+// per the M2 utils precedent — kept mut).
         head: mut Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
         tail: mut Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
         count: mut i64 = 0;
@@ -255,6 +285,10 @@ namespace __builtin {
     #template(T: type)
     class _ChanList {
         impl IReferenceType;
+        // interior: cross-coroutine list state (wires/subscribers/sources
+// registries) — every write is a mut-this method; kept mut for
+// cross-implementation consistency (technically Auto-eligible per the
+// M2 utils precedent — kept mut).
         head: mut Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
         count: mut i64 = 0;
 
@@ -364,12 +398,15 @@ namespace __builtin {
 
         // Iterator surface (for-in desugar is method-shaped): iter()/iter_mut()
         // grant a cursor over the linked nodes.
-        fun iter(mut this) -> _ChanListIterator<T> {
+        fun iter(this) -> _ChanListIterator<T> {
             let it: mut _ChanListIterator<T> = new _ChanListIterator<T>(this);
             return it;
         }
 
-        fun iter_mut(mut this) -> mut _ChanListIterator<T> {
+        // iter_mut is gated on the ELEMENT view (T = mut ISource<T> for
+        // MultiInput's sources), not on the list binding: the iterator only
+        // reads the linked nodes (F3-B / R4).
+        fun iter_mut(this) -> mut _ChanListIterator<T> {
             let it: mut _ChanListIterator<T> = new _ChanListIterator<T>(this);
             return it;
         }
@@ -380,9 +417,11 @@ namespace __builtin {
     #template(T: type)
     class _ChanListIterator {
         impl IReferenceType;
-        cur: mut Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
+        // Iterator cursor: written only by next(mut this) — follows the
+        // receiver (Auto).
+        cur: Option<_ChanNode<T>> = new Option<_ChanNode<T>>.none();
 
-        fun new(mut this, list: mut _ChanList<T>) {
+        fun new(mut this, list: _ChanList<T>) {
             this.cur = list.head;
         }
 
@@ -412,6 +451,8 @@ namespace __builtin {
     // Simulation clock / round / activity (was C statics in scheduler.c).
     // The hot poller path (_TimerWait.poll, channel pollers, Event.emit →
     // _sim_activity) reads these as ordinary same-module calls — no FFI.
+// interior: scheduler state-machine globals — the policy loop mutates
+    // them directly from free functions (the C loop's former statics).
     let _sim_now_tick: mut i64 = 0;
     let _sim_round: mut i64 = 0;
     let _sim_activity_count: mut i64 = 0;
@@ -437,6 +478,7 @@ namespace __builtin {
     // Registered timer deadlines (unsorted; counts are small — linear
     // min-scan). The future objects live here too; only the deadline is
     // tracked, readiness is observed by pollers.
+// interior: the timer table — _timer_at pushes, the boundary fires.
     let _sched_timers: mut _ChanList<i64> = new _ChanList<i64>();
 
     fun _timer_at(deadline: i64) {
@@ -484,6 +526,8 @@ namespace __builtin {
     // The registry holds every adopted coroutine in adoption order — the
     // fingerprint iteration order, the program-finished emptiness check and
     // the final cleanup all run over it.
+// interior: the ready/next queues and the all-live registry — the
+    // delta-round loop enqueues, dequeues and rotates them.
     let _sched_ready: mut _ChanQueue<__SchedCo> = new _ChanQueue<__SchedCo>();
     let _sched_next: mut _ChanQueue<__SchedCo> = new _ChanQueue<__SchedCo>();
     let _sched_all: mut _ChanList<__SchedCo> = new _ChanList<__SchedCo>();
@@ -493,6 +537,7 @@ namespace __builtin {
     class __SchedCo {
         impl IReferenceType;
         id: i64 = 0;
+        // interior: the C extern surface takes mut __Coroutine handles.
         handle: mut __Coroutine;
         fun new(mut this, id: i64, handle: mut __Coroutine) {
             this.id = id;
@@ -657,7 +702,7 @@ namespace __builtin {
             // counter" (08_TimingModel); without this gate the idle jump
             // below skipped straight to the earliest pending timer and
             // resumed the parked coroutine at the WRONG time (repro:
-            // emit/`wait;` + a concurrent `wait 100 tick` sleeper).
+            // emit/`wait;` + a concurrent `wait 100;` sleeper).
             if (progress || _sim_activity_count != _round_start_activity) {
                 fp_valid = false;
                 continue;
@@ -754,7 +799,7 @@ namespace __builtin {
     // Sequential-fallback helper (no-ucontext/no-fibers platforms): C's
     // _co_wait calls this to time-travel the clock to the earliest pending
     // timer deadline (the clock and timers are Penguin globals, out of C's
-    // reach) so timer waits (`wait n tick` poll loops) still terminate.
+    // reach) so timer waits (`wait n;` poll loops) still terminate.
     // Never called on real-switch platforms.
     fun __sim_time_travel() {
         let d: i64 = _timer_earliest();
@@ -820,6 +865,9 @@ namespace __builtin {
     class Fifo {
         impl IReferenceType;
 
+        // interior: cross-coroutine transaction state — writers hold the mut
+// ISink view, readers poll through the IMMUTABLE ISource/IFuture views
+// (queue/latest/closed all change under the immutable readers' feet).
         queue: mut _ChanQueue<T> = new _ChanQueue<T>();
         capacity: i64 = 0;
         policy: FifoPolicy = new FifoPolicy.backpressure();
@@ -932,6 +980,8 @@ namespace __builtin {
 
         // Committed transactions from earlier rounds (consumed entries
         // dequeue off the front).
+        // interior: cross-coroutine wire state — push/take (mut view) mutate
+// the cursor and slots while IMMUTABLE current()/poll views read them.
         committed: mut _ChanQueue<T> = new _ChanQueue<T>();
         // The current round's write; same-round writes replace it while it
         // is still unconsumed. Flushed to `committed` when a later round
@@ -1076,6 +1126,8 @@ namespace __builtin {
     class MergeChannel {
         impl IReferenceType;
 
+        // interior: cross-coroutine fan-in — the merged sources are called
+// through their mut interface views (this.a.try_poll() member chains).
         a: mut ISource<T>;
         b: mut ISource<T>;
         closed: mut bool = false;
@@ -1197,6 +1249,8 @@ namespace __builtin {
     class _LateSource {
         impl IReferenceType;
 
+        // interior: late-bound upstream — bind() rebinds the relay after
+// construction through the mut view; immutable views re-read the field.
         upstream: mut IChannel<T> = new _NeverSource<T>();
 
         fun new(mut this) {}
@@ -1257,6 +1311,8 @@ namespace __builtin {
         impl IReferenceType;
 
         value: T;
+        // interior: channel close state — close() (mut view) flips the flag the
+// IMMUTABLE is_closed view reads.
         closed: mut bool = false;
 
         fun new(mut this, value: T) {
@@ -1322,6 +1378,8 @@ namespace __builtin {
     class _Fanout {
         impl IReferenceType;
 
+        // interior: cross-coroutine fan-out hub — write_all (mut view) pushes
+// every wire and the slot while IMMUTABLE current()/poll views read them.
         wires: mut _ChanList<LatestChannel<T>> = new _ChanList<LatestChannel<T>>();
         slot: mut LatestChannel<T> = new LatestChannel<T>();
         closed: mut bool = false;
@@ -1438,7 +1496,13 @@ namespace __builtin {
     class MultiInput {
         impl IReferenceType;
 
-        sources: mut _ChanList<ISource<T>> = new _ChanList<ISource<T>>();
+        // interior: cross-coroutine source registry — add() (mut view) pushes
+// and try_poll_any rotates the shared list. The registered sources are
+// stored as MUTABLE element views (`mut ISource<T>`): try_poll() is a
+// `mut this` method, the iteration surface hands those same views out, and
+// the for-loop rule (F3-B / R3) rejects a mutable loop variable over an
+// immutable reference-type element.
+        sources: mut _ChanList<mut ISource<T>> = new _ChanList<mut ISource<T>>();
 
         fun new(mut this) {}
 
@@ -1462,7 +1526,7 @@ namespace __builtin {
             let skipped: mut i64 = 0;
             let i: mut i64 = 0;
             while (i < n) {
-                let s: mut ISource<T> = cast<mut ISource<T>>(this.sources.at(i).some);
+                let s: mut ISource<T> = this.sources.at(i).some;
                 let v: Option<T> = s.try_poll();
                 if (v.is_some()) {
                     this.sources.rotate(skipped + 1);
@@ -1487,11 +1551,11 @@ namespace __builtin {
 
         // `for (let src : mut ISource<T> in mi.iter())` — iterate the
         // registered source views.
-        fun iter(mut this) -> _ChanListIterator<ISource<T>> {
+        fun iter(this) -> _ChanListIterator<mut ISource<T>> {
             return this.sources.iter();
         }
 
-        fun iter_mut(mut this) -> mut _ChanListIterator<ISource<T>> {
+        fun iter_mut(this) -> mut _ChanListIterator<mut ISource<T>> {
             return this.sources.iter_mut();
         }
     }
@@ -1512,6 +1576,8 @@ namespace __builtin {
 
         // Identity for unsubscribe (no reference-equality operator on classes).
         sid: i64 = 0;
+        // interior: cross-coroutine delivery slot — deliver() (the emitter's
+// stack) writes the value the waiter's IMMUTABLE IFuture.poll consumes.
         ev: mut Event<T>;
         value: mut Option<T> = new Option<T>.none();
 
@@ -1539,6 +1605,7 @@ namespace __builtin {
         }
     }
 
+// interior: cross-coroutine id source (subscription identity).
     let _event_sub_counter: mut i64 = 0;
     fun _event_sub_next_id() -> i64 {
         _event_sub_counter = _event_sub_counter + 1;
@@ -1549,6 +1616,8 @@ namespace __builtin {
     class Event {
         impl IReferenceType;
 
+        // interior: cross-coroutine broadcast hub — emit() (mut view) walks and
+// writes subscribers/wires; waiters register through the mut view.
         subscribers: mut _ChanList<_EventSubscription<T>> = new _ChanList<_EventSubscription<T>>();
         // Wires granted to connected input ports (connect(ev, f.x)): unlike
         // a parked wait's one-shot subscription, a wire stays registered and

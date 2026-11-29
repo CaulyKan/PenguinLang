@@ -302,23 +302,25 @@ fun resolve_pattern(base_dir: string, pattern: string, result: mut _utils.List<s
 
 // --- PenguinProject class ---
 
+// Fields follow the receiver (Auto): sources/libs/flags/meta_sources fill via
+// this.<field>.push(...) inside parse(mut this).
 export class PenguinProject {
     name: string = "";
-    sources: mut _utils.List<string> = new _utils.List<string>();
+    sources: _utils.List<string> = new _utils.List<string>();
     // lib = ["xxx.penguin-lib"]: dependency dyn-libs (relative to the project
     // dir), equivalent to CLI --lib — consumed by main before load_lib_chain.
-    libs: mut _utils.List<string> = new _utils.List<string>();
+    libs: _utils.List<string> = new _utils.List<string>();
     // flags = ["--enable-coroutine", ...]: compiler options applied as if they
     // preceded the CLI on the command line (CLI wins on conflict — project
     // flags are parsed first). Only '-'-prefixed tokens are honored, so a
     // project file can never inject source files.
-    flags: mut _utils.List<string> = new _utils.List<string>();
+    flags: _utils.List<string> = new _utils.List<string>();
     // meta-sources = ["sw/Asm.penguin", ...]: the compile-time (unit B) library
     // surface — files the meta engine compiles so #fun bodies can call their
     // ordinary functions. Same glob rules as sources (resolved against the
     // project dir); unlike sources there is NO default fallback: empty stays
     // empty, the list is exactly what unit B gets.
-    meta_sources: mut _utils.List<string> = new _utils.List<string>();
+    meta_sources: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this) {
 

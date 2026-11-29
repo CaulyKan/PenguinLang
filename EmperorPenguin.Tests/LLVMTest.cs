@@ -18,7 +18,7 @@ public class LLVMTest
 initial {
     let source = ""fun foo() -> i64 { return 42; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -45,7 +45,7 @@ entry:
 initial {
     let source = ""fun foo() -> bool { return true; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -68,7 +68,7 @@ entry:
 initial {
     let source = ""fun foo() -> bool { return false; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -95,7 +95,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 1 + 2; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -108,10 +108,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 1
-  %t1 = add i64 0, 2
-  %t2 = add i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 1
+  %t1 = add i32 0, 2
+  %t2 = add i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryAdd() => _batch.Value.AssertSemantic();
 
@@ -120,7 +121,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 3 - 1; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -133,10 +134,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 3
-  %t1 = add i64 0, 1
-  %t2 = sub i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 3
+  %t1 = add i32 0, 1
+  %t2 = sub i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinarySub() => _batch.Value.AssertSemantic();
 
@@ -145,7 +147,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 3 * 4; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -158,10 +160,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 3
-  %t1 = add i64 0, 4
-  %t2 = mul i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 3
+  %t1 = add i32 0, 4
+  %t2 = mul i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryMul() => _batch.Value.AssertSemantic();
 
@@ -170,7 +173,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 1 < 2; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -183,11 +186,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 1
-  %t1 = add i64 0, 2
-  %t2 = icmp slt i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 1
+  %t1 = add i32 0, 2
+  %t2 = icmp slt i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryCompare() => _batch.Value.AssertSemantic();
 
@@ -200,7 +203,7 @@ entry:
 initial {
     let source = ""fun add(a: i64, b: i64) -> i64 { return a + b; } fun test() -> i64 { return add(1, 2); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -236,7 +239,7 @@ entry:
 initial {
     let source = ""fun void_func() {}"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -262,7 +265,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return -42; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -290,7 +293,7 @@ entry:
 initial {
     let source = ""fun test(x: i64) -> i64 { if (x > 0) { return 1; } else { return 0; } }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -326,7 +329,7 @@ merge0:
 initial {
     let source = ""fun test() -> i64 { let mut sum = 0; let mut i = 0; while (i < 3) { sum = sum + i; i = i + 1; } return sum; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -339,32 +342,33 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %sum.addr = alloca i64
-  store i64 zeroinitializer, ptr %sum.addr
-  %i.addr = alloca i64
-  store i64 zeroinitializer, ptr %i.addr
-  store i64 0, ptr %sum.addr
-  store i64 0, ptr %i.addr
+  %sum.addr = alloca i32
+  store i32 zeroinitializer, ptr %sum.addr
+  %i.addr = alloca i32
+  store i32 zeroinitializer, ptr %i.addr
+  store i32 0, ptr %sum.addr
+  store i32 0, ptr %i.addr
   br label %while0
 while0:
-  %t0 = add i64 0, 3
-  %tmp_0 = load i64, ptr %i.addr
-  %t1 = icmp slt i64 %tmp_0, %t0
+  %t0 = add i32 0, 3
+  %tmp_0 = load i32, ptr %i.addr
+  %t1 = icmp slt i32 %tmp_0, %t0
   br i1 %t1, label %while_body1, label %while_exit2
 while_body1:
-  %tmp_1 = load i64, ptr %sum.addr
-  %tmp_2 = load i64, ptr %i.addr
-  %t2 = add i64 %tmp_1, %tmp_2
-  store i64 %t2, ptr %sum.addr
-  %t3 = add i64 0, 1
-  %tmp_3 = load i64, ptr %i.addr
-  %t4 = add i64 %tmp_3, %t3
-  store i64 %t4, ptr %i.addr
+  %tmp_1 = load i32, ptr %sum.addr
+  %tmp_2 = load i32, ptr %i.addr
+  %t2 = add i32 %tmp_1, %tmp_2
+  store i32 %t2, ptr %sum.addr
+  %t3 = add i32 0, 1
+  %tmp_3 = load i32, ptr %i.addr
+  %t4 = add i32 %tmp_3, %t3
+  store i32 %t4, ptr %i.addr
   call void @_emperor_gc_poll()
   br label %while0
 while_exit2:
-  %tmp_4 = load i64, ptr %sum.addr
-  ret i64 %tmp_4
+  %tmp_5 = load i32, ptr %sum.addr
+  %tmp_6 = sext i32 %tmp_5 to i64
+  ret i64 %tmp_6
 }")]
     public void TestLLVMWhileLoop() => _batch.Value.AssertSemantic();
 
@@ -377,7 +381,7 @@ while_exit2:
 initial {
     let source = ""extern fun puts(s: string) -> i32;"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -399,7 +403,7 @@ declare void @_emperor_gc_frame_set(ptr)")]
 initial {
     let source = ""enum Option { none; } fun create() -> Option { return new Option.none(); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -461,7 +465,7 @@ entry:
 initial {
     let source = ""enum Option { some: i64; none; } fun create() -> Option { return new Option.some(42); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -502,17 +506,18 @@ entry:
   store ptr %__gcf.save, ptr %__gcf.prev
   store i32 0, ptr %__gcf.n
   call void @_emperor_gc_frame_set(ptr %__gcf)
-  %t0 = add i64 0, 42
+  %t0 = add i32 0, 42
   %tmp_0 = getelementptr %enum.Option, ptr %t1, i32 0, i32 0
   store ptr @Option_metadata, ptr %tmp_0
   %tmp_1 = getelementptr %enum.Option, ptr %t1, i32 0, i32 1
   store i32 0, ptr %tmp_1
-  %tmp_2 = getelementptr %enum.Option, ptr %t1, i32 0, i32 2
-  store i64 %t0, ptr %tmp_2
-  %tmp_3 = load ptr, ptr %__gcf.prev
-  call void @_emperor_gc_frame_set(ptr %tmp_3)
-  %tmp_4 = load %enum.Option, ptr %t1
-  store %enum.Option %tmp_4, ptr %_sret_result
+  %tmp_2 = sext i32 %t0 to i64
+  %tmp_3 = getelementptr %enum.Option, ptr %t1, i32 0, i32 2
+  store i64 %tmp_2, ptr %tmp_3
+  %tmp_4 = load ptr, ptr %__gcf.prev
+  call void @_emperor_gc_frame_set(ptr %tmp_4)
+  %tmp_5 = load %enum.Option, ptr %t1
+  store %enum.Option %tmp_5, ptr %_sret_result
   ret void
 }")]
     public void TestLLVMNewEnumWithPayload() => _batch.Value.AssertSemantic();
@@ -526,7 +531,7 @@ entry:
 initial {
     let source = ""enum Option { some: i64; none; } fun is_some(o: Option) -> bool { return o is Option.some; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -590,7 +595,7 @@ entry:
 initial {
     let source = ""enum Option { some: i64; none; } fun match_option(o: Option) -> i64 { if (o is Option.some) { return 1; } else { return 0; } }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -667,7 +672,7 @@ merge0:
 initial {
     let source = ""fun void_func() {} fun test() { void_func(); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -700,7 +705,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { let x: i32 = 42; return cast<i64>(x); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -714,7 +719,8 @@ declare void @_emperor_gc_frame_set(ptr)
 define i64 @test() {
 entry:
   %x = add i32 0, 42
-  %t0 = zext i32 %x to i64
+  %tmp_0 = sext i32 %x to i64
+  %t0 = add i64 0, %tmp_0
   ret i64 %t0
 }")]
     public void TestLLVMCast() => _batch.Value.AssertSemantic();
@@ -728,7 +734,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return !true; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -756,7 +762,7 @@ entry:
 initial {
     let source = ""fun a() -> i64 { return 1; } fun b() -> i64 { return 2; } fun c() -> i64 { return 3; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -795,7 +801,7 @@ entry:
 initial {
     let source = ""fun test(n: i64) -> i64 { let mut sum = 0; let mut i = 0; while (i < n) { if (i > 0) { sum = sum + i; } i = i + 1; } return sum; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -808,38 +814,40 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test(i64 %n) {
 entry:
-  %sum.addr = alloca i64
-  store i64 zeroinitializer, ptr %sum.addr
-  %i.addr = alloca i64
-  store i64 zeroinitializer, ptr %i.addr
-  store i64 0, ptr %sum.addr
-  store i64 0, ptr %i.addr
+  %sum.addr = alloca i32
+  store i32 zeroinitializer, ptr %sum.addr
+  %i.addr = alloca i32
+  store i32 zeroinitializer, ptr %i.addr
+  store i32 0, ptr %sum.addr
+  store i32 0, ptr %i.addr
   br label %while0
 while0:
-  %tmp_0 = load i64, ptr %i.addr
-  %t1 = icmp slt i64 %tmp_0, %n
+  %tmp_0 = load i32, ptr %i.addr
+  %tmp_1 = sext i32 %tmp_0 to i64
+  %t1 = icmp slt i64 %tmp_1, %n
   br i1 %t1, label %while_body1, label %while_exit2
 while_body1:
-  %t3 = add i64 0, 0
-  %tmp_1 = load i64, ptr %i.addr
-  %t4 = icmp sgt i64 %tmp_1, %t3
+  %t3 = add i32 0, 0
+  %tmp_2 = load i32, ptr %i.addr
+  %t4 = icmp sgt i32 %tmp_2, %t3
   br i1 %t4, label %then4, label %merge3
 then4:
-  %tmp_2 = load i64, ptr %sum.addr
-  %tmp_3 = load i64, ptr %i.addr
-  %t5 = add i64 %tmp_2, %tmp_3
-  store i64 %t5, ptr %sum.addr
+  %tmp_3 = load i32, ptr %sum.addr
+  %tmp_4 = load i32, ptr %i.addr
+  %t5 = add i32 %tmp_3, %tmp_4
+  store i32 %t5, ptr %sum.addr
   br label %merge3
 merge3:
-  %t6 = add i64 0, 1
-  %tmp_4 = load i64, ptr %i.addr
-  %t7 = add i64 %tmp_4, %t6
-  store i64 %t7, ptr %i.addr
+  %t6 = add i32 0, 1
+  %tmp_5 = load i32, ptr %i.addr
+  %t7 = add i32 %tmp_5, %t6
+  store i32 %t7, ptr %i.addr
   call void @_emperor_gc_poll()
   br label %while0
 while_exit2:
-  %tmp_5 = load i64, ptr %sum.addr
-  ret i64 %tmp_5
+  %tmp_7 = load i32, ptr %sum.addr
+  %tmp_8 = sext i32 %tmp_7 to i64
+  ret i64 %tmp_8
 }")]
     public void TestLLVMIfInWhile() => _batch.Value.AssertSemantic();
 
@@ -852,7 +860,7 @@ while_exit2:
 initial {
     let source = ""fun test() -> i64 { return 10 / 3; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -865,10 +873,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 10
-  %t1 = add i64 0, 3
-  %t2 = sdiv i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 10
+  %t1 = add i32 0, 3
+  %t2 = sdiv i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryDiv() => _batch.Value.AssertSemantic();
 
@@ -881,7 +890,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 10 % 3; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -894,10 +903,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 10
-  %t1 = add i64 0, 3
-  %t2 = srem i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 10
+  %t1 = add i32 0, 3
+  %t2 = srem i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryMod() => _batch.Value.AssertSemantic();
 
@@ -910,7 +920,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 1 == 2; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -923,11 +933,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 1
-  %t1 = add i64 0, 2
-  %t2 = icmp eq i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 1
+  %t1 = add i32 0, 2
+  %t2 = icmp eq i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryEqual() => _batch.Value.AssertSemantic();
 
@@ -940,7 +950,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 1 != 2; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -953,11 +963,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 1
-  %t1 = add i64 0, 2
-  %t2 = icmp ne i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 1
+  %t1 = add i32 0, 2
+  %t2 = icmp ne i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryNotEqual() => _batch.Value.AssertSemantic();
 
@@ -970,7 +980,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 5 > 3; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -983,11 +993,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 5
-  %t1 = add i64 0, 3
-  %t2 = icmp sgt i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 5
+  %t1 = add i32 0, 3
+  %t2 = icmp sgt i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryGreaterThan() => _batch.Value.AssertSemantic();
 
@@ -1000,7 +1010,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 3 <= 5; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1013,11 +1023,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 3
-  %t1 = add i64 0, 5
-  %t2 = icmp sle i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 3
+  %t1 = add i32 0, 5
+  %t2 = icmp sle i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryLessThanOrEqual() => _batch.Value.AssertSemantic();
 
@@ -1030,7 +1040,7 @@ entry:
 initial {
     let source = ""fun test() -> bool { return 5 >= 3; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1043,11 +1053,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i8 @test() {
 entry:
-  %t0 = add i64 0, 5
-  %t1 = add i64 0, 3
-  %t2 = icmp sge i64 %t0, %t1
-  %tmp_0 = zext i1 %t2 to i8
-  ret i8 %tmp_0
+  %t0 = add i32 0, 5
+  %t1 = add i32 0, 3
+  %t2 = icmp sge i32 %t0, %t1
+  %tmp_1 = zext i1 %t2 to i8
+  ret i8 %tmp_1
 }")]
     public void TestLLVMBinaryGreaterThanOrEqual() => _batch.Value.AssertSemantic();
 
@@ -1060,7 +1070,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 12 & 10; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1073,10 +1083,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 12
-  %t1 = add i64 0, 10
-  %t2 = and i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 12
+  %t1 = add i32 0, 10
+  %t2 = and i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryBitwiseAnd() => _batch.Value.AssertSemantic();
 
@@ -1089,7 +1100,7 @@ entry:
 initial {
     let source = ""fun test() -> i64 { return 12 | 10; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1102,10 +1113,11 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i64 @test() {
 entry:
-  %t0 = add i64 0, 12
-  %t1 = add i64 0, 10
-  %t2 = or i64 %t0, %t1
-  ret i64 %t2
+  %t0 = add i32 0, 12
+  %t1 = add i32 0, 10
+  %t2 = or i32 %t0, %t1
+  %tmp_1 = sext i32 %t2 to i64
+  ret i64 %tmp_1
 }")]
     public void TestLLVMBinaryBitwiseOr() => _batch.Value.AssertSemantic();
 
@@ -1118,7 +1130,7 @@ entry:
 initial {
     let source = ""fun mul(a: i64, b: i64, c: i64) -> i64 { return a * b + c; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1146,7 +1158,7 @@ entry:
 initial {
     let source = ""fun dbl(x: i64) -> i64 { return x * 2; } fun add_dbl(a: i64, b: i64) -> i64 { return dbl(a) + dbl(b); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1184,7 +1196,7 @@ entry:
 initial {
     let source = ""fun fib(n: i64) -> i64 { if (n <= 1) { return n; } return fib(n - 1) + fib(n - 2); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1225,7 +1237,7 @@ merge0:
 initial {
     let source = ""fun test(x: i32) -> i32 { return x + 1; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1238,9 +1250,8 @@ declare void @_emperor_gc_frame_set(ptr)
 
 define i32 @test(i32 %x) {
 entry:
-  %t1 = add i64 0, 1
-  %tmp_0 = trunc i64 %t1 to i32
-  %t2 = add i32 %x, %tmp_0
+  %t1 = add i32 0, 1
+  %t2 = add i32 %x, %t1
   ret i32 %t2
 }")]
     public void TestLLVMi32Type() => _batch.Value.AssertSemantic();
@@ -1254,7 +1265,7 @@ entry:
 initial {
     let source = ""class Foo { x: i64; } fun make_foo() -> Foo { return new Foo(); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1331,7 +1342,7 @@ initial {
     let stdlib = ""namespace __builtin { #template(T: type) enum Option { some: T; none; } }"";
     let user = ""fun create(s: string) -> __builtin.Option<string> { return new __builtin.Option<string>.some(s); } fun empty() -> __builtin.Option<string> { return new __builtin.Option<string>.none(); } fun make_i64(v: i64) -> __builtin.Option<i64> { return new __builtin.Option<i64>.some(v); }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(stdlib + ""\n"" + user);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(stdlib + ""\n"" + user);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();
@@ -1354,7 +1365,7 @@ initial {
 initial {
     let source = ""fun compute(x: i64) -> i64 { let total: mut i64 = x; total = total + 1; return total; }"";
     let mut compiler = new emperor.EmperorPenguinCompiler();
-    let result = compiler.compile(source);
+    let result: mut emperor.BoundCompilationUnit = compiler.compile(source);
     let mut generator = new emperor.IRGenerator();
     let module = generator.generate(result);
     let mut emitter = new emperor.LLVMEmitter();

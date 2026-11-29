@@ -21,12 +21,12 @@ namespace t {
         impl __builtin.IReferenceType;
         inner: mut Inner = new Inner(0, "");
         tag: mut string = "";
-        fun new(mut this, inner: Inner, tag: string) { this.inner = inner; this.tag = tag; }
+        fun new(mut this, inner: Inner, tag: string) { this.inner = cast<mut Inner>(inner); this.tag = tag; }
     }
     class Outer {
         impl __builtin.IReferenceType;
         mid: mut Mid = new Mid(new Inner(0, ""), "");
-        fun new(mut this, mid: Mid) { this.mid = mid; }
+        fun new(mut this, mid: Mid) { this.mid = cast<mut Mid>(mid); }
     }
     class Point {
         impl __builtin.IValueType;
@@ -82,7 +82,7 @@ initial {
     let eo: mut t.Option<i64> = new t.Option<i64>.some(5);
     let i: mut i64 = 0;
     while (i < 2000) {
-        let o = new t.Outer(new t.Mid(new t.Inner(i, "seed-" + cast<string>(i)), "m" + cast<string>(i)));
+        let o : mut t.Outer = new t.Outer(new t.Mid(new t.Inner(i, "seed-" + cast<string>(i)), "m" + cast<string>(i)));
         acc = acc + t.churn_outer(o, i);
         let h: mut t.Holder = new t.Holder(new t.Point(i, i * 2), "h" + cast<string>(i));
         acc = acc + t.churn_holder(h, i + 7);

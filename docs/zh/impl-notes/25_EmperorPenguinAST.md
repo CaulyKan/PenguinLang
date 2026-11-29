@@ -28,7 +28,7 @@ PenguinLang 的全部词法单元类型：
 | 运算符 | `Minus`/`MinusAssign`, `Arrow`, `Bang`/`BangEqual`, `NotAsync`, `NotMut`, `NotPure`, `Star`/`StarAssign`, `Slash`/`SlashAssign`, `Percent`/`PercentAssign`, `Ampersand`/`AmpersandAmpersand`/`AmpersandAssign`, `Caret`/`CaretAssign`, `Plus`/`PlusAssign`, `Less`/`LessEqual`, `Assign`, `ColonAssign`, `EqualEqual`, `Greater`/`GreaterEqual`, `Pipe`/`PipeAssign`/`PipePipe`, `Tilde` |
 | 分隔符 | `Comma`, `Semicolon`, `Colon`, `Dot`, `Ellipsis`, `LParen`, `RParen`, `ArrayBracket`（`[]`）, `LBrace`, `RBrace`, `Hash` |
 | 关键字 | `Async`, `Async_fun`, `AutoKw`, `Bool`, `Break`, `Cast`, `UnsafeCast`, `Char`, `Class`, `Continue`, `Double`, `Else`, `ElifKw`, `Enum`, `Extern`, `Export`, `False`, `Float`, `For`, `Fun`, `I8`-`I64`, `U8`-`U64`, `If`, `Impl`, `In`, `Initial`, `Interface`, `Is`, `Let`, `Mut`, `Namespace`, `New`, `Pure`, `Return`, `SelfKw`, `StringKw`, `TemplateKw`, `ThisKw`, `True`, `TypeKw`, `Using`, `Void`, `Wait`, `While`, `Yield` |
-| 端口/并发词汇 | `Connect`, `ConstructKw`, `Tick`, `TryKw`, `CatchKw`, `Input`, `Output` |
+| 端口/并发词汇 | `Connect`, `ConstructKw`, `TryKw`, `CatchKw`, `Input`, `Output` |
 
 ### Token 类
 
@@ -96,7 +96,7 @@ TokenStream
 | `new_expr` | NewExpression | `type_name: string`, `generic_args: List<TypeSpecifier>`, `arguments: List<Expression>` | new 表达式 |
 | `lambda_expr` | LambdaFunctionExpression | `parameters`, `return_type`, `body`, `is_async` | lambda 函数 |
 | `spawn_async` | SpawnAsyncExpression | `expression: Option<Expression>` | async 启动 |
-| `wait_expr` | WaitExpression | `expression: Option<Expression>`, `is_tick_unit: bool`（恒为 false——解析器不产生 `tick` 关键字形式） | wait 表达式 |
+| `wait_expr` | WaitExpression | `expression: Option<Expression>` | wait 表达式 |
 | `void_literal` | VoidLiteralExpression | `value: string` | void 字面量 |
 | `meta_call` | MetaCallExpression | `func_name: string`, `arguments: List<Expression>`, `trailing_block_raw: Option<string>`, `trailing_definition: Option<Definition>` | `#fun(...)` 元调用 |
 | `specializing_impl` | SpecializingImplExpression | `impl_def: Option<InterfaceImplementation>`, `slot: i64` | `#specializing` 块内的条件 impl 语句 |

@@ -7,10 +7,14 @@ class LLVMObjects {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -325,7 +329,7 @@ class LLVMObjects {
                 // gep its alloca instead.
                 let base_ptr: string = this.member_base_ptr(inst.obj);
                 let field_ptr: string = this.gep_class_field(base_ptr, layout, fl);
-                let coerced_value: string = em.values.coerce_operand(value_resolved, store_type);
+                let coerced_value: string = em.values.coerce_numeric(value_resolved, value_type, store_type);
                 em.instructions.emit_line("  store " + store_type + " " + coerced_value + ", ptr " + field_ptr);
                 return;
             }
@@ -333,8 +337,8 @@ class LLVMObjects {
 
         // Fallback: plain store — but coerce the value first: a mutable reg
         // holding a struct value resolves to its alloca (ptr), so a struct-typed
-        // store needs the load (mirrors the layout branch's coerce_operand).
-        let coerced_value: string = em.values.coerce_operand(value_resolved, llvm_type);
+        // store needs the load (mirrors the layout branch's coercion).
+        let coerced_value: string = em.values.coerce_numeric(value_resolved, value_type, llvm_type);
         em.instructions.emit_line("  store " + llvm_type + " " + coerced_value + ", ptr " + obj_resolved);
     }
 
@@ -450,7 +454,7 @@ class LLVMObjects {
                 let pay_val_raw: string = em.values.resolve_value(inst.payload.some);
                 // Find the variant's specific payload type; fall back to layout max-type
                 let pay_type: mut string = layout.payload_llvm_type;
-                let variant_payload_bound_type: mut Option<BoundType> = new Option<BoundType>.none();
+                let variant_payload_bound_type: mut Option<mut BoundType> = new Option<mut BoundType>.none();
                 let variant_own_payload: mut string = "";
                 let vi2: mut i64 = 0;
                 while (vi2 < cast<i64>(layout.variants.size())) {
@@ -468,7 +472,7 @@ class LLVMObjects {
                 // mixed enum) — nothing to store; the payload argument is
                 // dropped (its producers/consumers all treat void as unit).
                 if (variant_own_payload == "" || variant_own_payload == "void") { return; }
-                let pay_val: string = em.values.coerce_operand(pay_val_raw, pay_type);
+                let pay_val: string = em.values.coerce_numeric(pay_val_raw, inst.payload.some.get_ir_type(), pay_type);
                 let pay_ptr: string = em.values.next_tmp();
                 em.instructions.emit_line("  " + pay_ptr + " = getelementptr " + layout.llvm_struct_type + ", ptr " + enum_home + ", i32 0, i32 2");
 

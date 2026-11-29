@@ -13,27 +13,33 @@
 // SemanticBindMetaCalls.penguin.
 namespace emperor {
 
+// Fields follow the receiver (Auto): model is the mutable back-link and the
+// per-concern collaborators (coroutine/linear/call/member/castnew/literal/
+// lambda/generator/matchexpr) are invoked as this.<collab>.method(...) from
+// mut-this methods.
 class BindExpressionsPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // Follows the receiver (Auto): immut-this helpers read `this.model.some`
+    // and write the model's interior-`mut` fields / accumulators.
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     // ---- Per-concern collaborator modules (batch 0.2 split) ----
-    coroutine: mut BindExprCoroutine;
+    coroutine: BindExprCoroutine;
     // Class name historically avoided the "Ownership" substring (the old
     // substring-matching new-gate — see the note atop
     // SemanticBindExprOwnership.penguin; the gate is exact now).
-    linear: mut BindExprLinear;
-    call: mut BindExprCall;
-    member: mut BindExprMember;
-    castnew: mut BindExprCastNew;
-    literal: mut BindExprLiteral;
-    lambda: mut BindExprLambda;
-    generator: mut BindExprGenerator;
-    matchexpr: mut BindExprMatch;
+    linear: BindExprLinear;
+    call: BindExprCall;
+    member: BindExprMember;
+    castnew: BindExprCastNew;
+    literal: BindExprLiteral;
+    lambda: BindExprLambda;
+    generator: BindExprGenerator;
+    matchexpr: BindExprMatch;
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
         this.coroutine = new BindExprCoroutine(this);
         this.linear = new BindExprLinear(this);
         this.call = new BindExprCall(this);
@@ -45,7 +51,7 @@ class BindExpressionsPass {
         this.matchexpr = new BindExprMatch(this);
     }
 
-    fun bind_expression(mut this, expr: Expression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_expression(mut this, expr: mut Expression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         _utils.trace_enter("Enter bind_expression");
         // mut-this core methods (bind_meta_call / resolve_type_name) need a
         // mutable SemanticModel: rebind the Option payload once here.
@@ -70,7 +76,7 @@ class BindExpressionsPass {
                 }
                 // A parenthesized expression is a try-bind region boundary:
                 // pattern variables bound inside die with the parens.
-                let paren_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<paren>", scope.full_name + ".<paren>", new Option<BoundScope>.some(scope));
+                let paren_scope: mut BoundScope = new BoundScope(new ScopeKind.BlockScope(), "<paren>", scope.full_name + ".<paren>", new Option<mut BoundScope>.some(scope));
                 paren_scope.is_region = true;
                 return this.bind_expression(expr.parenthesized.inner.some, paren_scope);
             }
@@ -85,9 +91,9 @@ class BindExpressionsPass {
             return this.literal.bind_unary(expr.unary, scope);
         }
         if (expr is Expression.member_access) {
-            let ma_result: Option<BoundExpression> = this.member.bind_member_access(expr.member_access, scope);
+            let ma_result: mut Option<mut BoundExpression> = this.member.bind_member_access(expr.member_access, scope);
             if (ma_result.is_some() && ma_result.some is BoundExpression.member_access) {
-                return new Option<BoundExpression>.some(this.member.adjust_method_ref_type(ma_result.some.member_access));
+                return new Option<mut BoundExpression>.some(this.member.adjust_method_ref_type(ma_result.some.member_access));
             }
             return ma_result;
         }
@@ -98,7 +104,12 @@ class BindExpressionsPass {
             if (this.call.rewrite_array_member_call(expr.function_call, scope)) {
                 return this.call.bind_function_call(expr.function_call, scope);
             }
-            return this.call.bind_function_call(expr.function_call, scope);
+            // R1: a user-written `iter_mut()` is judged on the returned
+            // iterator's element type (the array magic above carries its own
+            // element check and rewrites the callee to a plain function).
+            let call_result: mut Option<mut BoundExpression> = this.call.bind_function_call(expr.function_call, scope);
+            this.call.check_iter_mut_call(expr.function_call, call_result);
+            return call_result;
         }
         if (expr is Expression.if_expr) {
             return this.literal.bind_if_expr(expr.if_expr, scope);
@@ -142,14 +153,14 @@ class BindExpressionsPass {
         if (expr is Expression.lambda_expr) {
             return this.lambda.bind_lambda(expr.lambda_expr, scope);
         }
-        return new Option<BoundExpression>.none();
+        return new Option<mut BoundExpression>.none();
     }
 
     // ---- wait / async lowering (coroutine scheduler) ----
 
     // Build `__builtin.<name>(args...)`.
-    fun mk_block_expr(this, stmts: mut _utils.List<Statement>, trailing: mut Option<Expression>) -> Expression {
-        let cb: CodeBlockExpression = new CodeBlockExpression();
+    fun mk_block_expr(this, stmts: mut _utils.List<mut Statement>, trailing: mut Option<mut Expression>) -> mut Expression {
+        let cb: mut CodeBlockExpression = new CodeBlockExpression();
         cb.statements = stmts;
         cb.trailing_expr = trailing;
         return new Expression.code_block(cb);
@@ -161,20 +172,20 @@ class BindExpressionsPass {
     // RAW channel-object accesses. Used for member-access receivers (a
     // method call on `this.y` needs the channel, not the payload slot) and
     // for the connect desugaring's generated field writes.
-    fun mk_ident_expr(this, name: string) -> Expression {
+    fun mk_ident_expr(this, name: string) -> mut Expression {
         return new Expression.identifier(new IdentifierExpression(name));
     }
-    fun mk_this_member(this, member: string) -> Expression {
-        let ma: MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(this.mk_ident_expr("this"));
+    fun mk_this_member(this, member: string) -> mut Expression {
+        let ma: mut MemberAccessExpression = new MemberAccessExpression();
+        ma.base_expr = new Option<mut Expression>.some(this.mk_ident_expr("this"));
         ma.member_name = member;
         return new Expression.member_access(ma);
     }
-    fun mk_assign_stmt(this, target: Expression, value: Expression) -> Statement {
+    fun mk_assign_stmt(this, target: mut Expression, value: mut Expression) -> mut Statement {
         let a: mut AssignmentStatement = new AssignmentStatement();
-        a.target = new Option<Expression>.some(target);
+        a.target = new Option<mut Expression>.some(target);
         a.operator_value = new AssignmentOperator.Assign();
-        a.value = new Option<Expression>.some(value);
+        a.value = new Option<mut Expression>.some(value);
         a.location = new SourceLocation("", 0, 0);
         return new Statement.assignment(a);
     }
@@ -192,12 +203,12 @@ class BindExpressionsPass {
     // Captured identifiers are rewritten to `this.<name>` member accesses in
     // place; a miss in this traversal is loud (E_UNDEFINED inside __call), so
     // unhandled expression kinds fail compilation instead of misbehaving.
-    fun mk_member_call_expr(this, base: Expression, member: string, args: mut _utils.List<Expression>) -> Expression {
-        let ma: MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(base);
+    fun mk_member_call_expr(this, base: mut Expression, member: string, args: mut _utils.List<mut Expression>) -> mut Expression {
+        let ma: mut MemberAccessExpression = new MemberAccessExpression();
+        ma.base_expr = new Option<mut Expression>.some(base);
         ma.member_name = member;
-        let fc: FunctionCallExpression = new FunctionCallExpression();
-        fc.callee = new Option<Expression>.some(new Expression.member_access(ma));
+        let fc: mut FunctionCallExpression = new FunctionCallExpression();
+        fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
         let i: mut i64 = 0;
         while (i < cast<i64>(args.size())) {
             fc.arguments.push(args.at(cast<u64>(i)).some);
@@ -227,7 +238,7 @@ class BindExpressionsPass {
     // moved to their concern module; delegates kept verbatim so
     // SemanticModel / other passes call sites are unchanged. ----
 
-    fun bind_expr_no_port_sugar(mut this, e: Expression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_expr_no_port_sugar(mut this, e: mut Expression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         return this.coroutine.bind_expr_no_port_sugar(e, scope);
     }
 
@@ -247,11 +258,11 @@ class BindExpressionsPass {
         return this.coroutine.construct_pool_id(scope);
     }
 
-    fun resolve_port_access_for_base(mut this, e: Expression, scope: mut BoundScope) -> Option<PortAccessInfo> {
+    fun resolve_port_access_for_base(mut this, e: mut Expression, scope: mut BoundScope) -> Option<PortAccessInfo> {
         return this.coroutine.resolve_port_access_for_base(e, scope);
     }
 
-    fun resolve_port_access(mut this, expr: MemberAccessExpression, scope: mut BoundScope) -> Option<PortAccessInfo> {
+    fun resolve_port_access(mut this, expr: mut MemberAccessExpression, scope: mut BoundScope) -> Option<PortAccessInfo> {
         return this.coroutine.resolve_port_access(expr, scope);
     }
 
@@ -259,55 +270,63 @@ class BindExpressionsPass {
         this.coroutine.register_body_driver(info, scope);
     }
 
-    fun find_event_class_type(this, bt: BoundType) -> Option<BoundType> {
+    fun find_event_class_type(this, bt: mut BoundType) -> mut Option<mut BoundType> {
         return this.coroutine.find_event_class_type(bt);
     }
 
-    fun spawn_type_spec(mut this, bt: BoundType) -> TypeSpecifier {
+    fun spawn_type_spec(mut this, bt: mut BoundType) -> mut TypeSpecifier {
         return this.coroutine.spawn_type_spec(bt);
     }
 
-    fun is_generator_return_type(this, bt: BoundType) -> bool {
+    // Non-forcing form (force_mut = false): synthesized GENERIC ARGUMENTS keep
+    // the bound type's own mutability — a type argument's mutability is part of
+    // the specialization identity, so forcing `mut` there would name a
+    // different specialization than the source-level type.
+    fun spawn_type_spec_ex(mut this, bt: mut BoundType, force_mut: bool) -> mut TypeSpecifier {
+        return this.coroutine.spawn_type_spec_ex(bt, force_mut);
+    }
+
+    fun is_generator_return_type(this, bt: mut BoundType) -> bool {
         return this.generator.is_generator_return_type(bt);
     }
 
-    fun bind_generator_function(mut this, ast_func: FunctionDefinition, bound_func: BoundFunctionDefinition, elem_bt: BoundType, func_scope: mut BoundScope) -> Option<Expression> {
+    fun bind_generator_function(mut this, ast_func: mut FunctionDefinition, bound_func: mut BoundFunctionDefinition, elem_bt: mut BoundType, func_scope: mut BoundScope) -> mut Option<mut Expression> {
         return this.generator.bind_generator_function(ast_func, bound_func, elem_bt, func_scope);
     }
 
-    fun bound_literal_i64_value(this, bexpr: BoundExpression) -> Option<i64> {
+    fun bound_literal_i64_value(this, bexpr: mut BoundExpression) -> Option<i64> {
         return this.call.bound_literal_i64_value(bexpr);
     }
 
-    fun bind_optional_expr(mut this, opt: Option<Expression>, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_optional_expr(mut this, opt: Option<mut Expression>, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         return this.literal.bind_optional_expr(opt, scope);
     }
 
-    fun analyze_try_bind(mut this, tb: TryBindExpression, bound_rhs: BoundExpression, scope: mut BoundScope) -> Option<TryBindAnalysis> {
+    fun analyze_try_bind(mut this, tb: mut TryBindExpression, bound_rhs: mut BoundExpression, scope: mut BoundScope) -> Option<TryBindAnalysis> {
         return this.castnew.analyze_try_bind(tb, bound_rhs, scope);
     }
 
-    fun build_cast_bound(mut this, inner: BoundExpression, target_type: BoundType) -> BoundCastExpression {
+    fun build_cast_bound(mut this, inner: mut BoundExpression, target_type: mut BoundType) -> BoundCastExpression {
         return this.castnew.build_cast_bound(inner, target_type);
     }
 
-    fun resolve_type_by_name(this, name: string, scope: mut BoundScope) -> Option<BoundSymbol> {
+    fun resolve_type_by_name(this, name: string, scope: mut BoundScope) -> mut Option<mut BoundSymbol> {
         return this.castnew.resolve_type_by_name(name, scope);
     }
 
-    fun check_orphan_impl(this, iface_type: BoundType, for_type: BoundType, impl_scope: BoundScope) -> bool {
+    fun check_orphan_impl(this, iface_type: mut BoundType, for_type: mut BoundType, impl_scope: mut BoundScope) -> bool {
         return this.castnew.check_orphan_impl(iface_type, for_type, impl_scope);
     }
 
-    fun get_field_mutability_from_class(this, cls: BoundClassDefinition, field_name: string) -> Mutability {
+    fun get_field_mutability_from_class(this, cls: mut BoundClassDefinition, field_name: string) -> Mutability {
         return this.member.get_field_mutability_from_class(cls, field_name);
     }
 
-    fun resolve_container_vtables(this, base_type: BoundType, template_vtables: _utils.List<BoundVTable>, scope: BoundScope) -> _utils.List<BoundVTable> {
+    fun resolve_container_vtables(this, base_type: mut BoundType, template_vtables: _utils.List<BoundVTable>, scope: mut BoundScope) -> _utils.List<BoundVTable> {
         return this.member.resolve_container_vtables(base_type, template_vtables, scope);
     }
 
-    fun ensure_generic_iface_spec(mut this, iface_short: string, payload: BoundType, scope: mut BoundScope) {
+    fun ensure_generic_iface_spec(mut this, iface_short: string, payload: mut BoundType, scope: mut BoundScope) {
         this.member.ensure_generic_iface_spec(iface_short, payload, scope);
     }
 }

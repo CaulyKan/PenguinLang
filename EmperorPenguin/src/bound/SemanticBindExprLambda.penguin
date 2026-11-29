@@ -9,10 +9,11 @@ class BindExprLambda {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1
     // LLVMEmitter split): all shared binding state stays on
     // BindExpressionsPass (whose own model field is reached via owner).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
     fun lam_shadow_has(this, a: mut LamAnalysis, name: string) -> bool {
@@ -46,19 +47,19 @@ class BindExprLambda {
     //   Class/Enum/Interface/Impl scope      -> a type member: unsupported (v1)
     //   Namespace/Global scope               -> global: resolves inside __call
     fun lam_classify(this, name: string, scope: mut BoundScope, a: mut LamAnalysis) -> LamCaptureKind {
-        a.last_found_type = new Option<BoundType>.none();
-        let cur: mut Option<BoundScope> = new Option<BoundScope>.some(scope);
+        a.last_found_type = new Option<mut BoundType>.none();
+        let cur: mut Option<mut BoundScope> = new Option<mut BoundScope>.some(scope);
         let guard: mut i64 = 0;
         while (guard < 128) {
             if (cur.is_none()) { return new LamCaptureKind.NotVariable(); }
-            let s: BoundScope = cur.some;
+            let s: mut BoundScope = cur.some;
             let i: mut i64 = 0;
             while (i < cast<i64>(s.symbols.size())) {
-                let sym: BoundSymbol = s.symbols.at(cast<u64>(i)).some;
+                let sym: mut BoundSymbol = s.symbols.at(cast<u64>(i)).some;
                 if (sym is BoundSymbol.variable && sym.variable.name == name) {
                     if (name == "this") { return new LamCaptureKind.ThisParam(); }
                     if (s.kind is ScopeKind.FunctionScope || s.kind is ScopeKind.BlockScope || s.kind is ScopeKind.InitialRoutineScope) {
-                        a.last_found_type = new Option<BoundType>.some(sym.variable.bound_type);
+                        a.last_found_type = new Option<mut BoundType>.some(sym.variable.bound_type);
                         return new LamCaptureKind.Capturable();
                     }
                     if (s.kind is ScopeKind.ClassScope || s.kind is ScopeKind.EnumScope || s.kind is ScopeKind.InterfaceScope || s.kind is ScopeKind.ImplScope) {
@@ -69,7 +70,7 @@ class BindExprLambda {
                 i = i + 1;
             }
             if (s.parent.is_some()) {
-                cur = new Option<BoundScope>.some(s.parent.some);
+                cur = new Option<mut BoundScope>.some(s.parent.some);
             } else {
                 return new LamCaptureKind.NotVariable();
             }
@@ -83,7 +84,7 @@ class BindExprLambda {
     // no by-reference parameters), collecting captures in first-appearance
     // order. `shadow` carries names declared inside the lambda body that hide
     // outer locals (params, lets, loop vars, catch vars).
-    fun lam_visit_expr(mut this, e: Expression, a: mut LamAnalysis, scope: mut BoundScope) -> Expression {
+    fun lam_visit_expr(mut this, e: mut Expression, a: mut LamAnalysis, scope: mut BoundScope) -> mut Expression {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (e is Expression.identifier) {
             let id: IdentifierExpression = e.identifier;
@@ -118,7 +119,7 @@ class BindExprLambda {
         if (e is Expression.parenthesized) {
             let p: mut ParenthesizedExpression = e.parenthesized;
             if (p.inner.is_some()) {
-                p.inner = new Option<Expression>.some(this.lam_visit_expr(p.inner.some, a, scope));
+                p.inner = new Option<mut Expression>.some(this.lam_visit_expr(p.inner.some, a, scope));
             }
             return e;
         }
@@ -134,21 +135,21 @@ class BindExprLambda {
         if (e is Expression.unary) {
             let u: mut UnaryExpression = e.unary;
             if (u.operand.is_some()) {
-                u.operand = new Option<Expression>.some(this.lam_visit_expr(u.operand.some, a, scope));
+                u.operand = new Option<mut Expression>.some(this.lam_visit_expr(u.operand.some, a, scope));
             }
             return e;
         }
         if (e is Expression.member_access) {
             let ma: mut MemberAccessExpression = e.member_access;
             if (ma.base_expr.is_some()) {
-                ma.base_expr = new Option<Expression>.some(this.lam_visit_expr(ma.base_expr.some, a, scope));
+                ma.base_expr = new Option<mut Expression>.some(this.lam_visit_expr(ma.base_expr.some, a, scope));
             }
             return e;
         }
         if (e is Expression.function_call) {
             let fc: mut FunctionCallExpression = e.function_call;
             if (fc.callee.is_some()) {
-                fc.callee = new Option<Expression>.some(this.lam_visit_expr(fc.callee.some, a, scope));
+                fc.callee = new Option<mut Expression>.some(this.lam_visit_expr(fc.callee.some, a, scope));
             }
             let i: mut i64 = 0;
             while (i < cast<i64>(fc.arguments.items.size())) {
@@ -169,23 +170,23 @@ class BindExprLambda {
         if (e is Expression.if_expr) {
             let ie: mut IfExpression = e.if_expr;
             if (ie.condition.is_some()) {
-                ie.condition = new Option<Expression>.some(this.lam_visit_expr(ie.condition.some, a, scope));
+                ie.condition = new Option<mut Expression>.some(this.lam_visit_expr(ie.condition.some, a, scope));
             }
             if (ie.then_block.is_some()) {
-                ie.then_block = new Option<Expression>.some(this.lam_visit_expr(ie.then_block.some, a, scope));
+                ie.then_block = new Option<mut Expression>.some(this.lam_visit_expr(ie.then_block.some, a, scope));
             }
             if (ie.else_block.is_some()) {
-                ie.else_block = new Option<Expression>.some(this.lam_visit_expr(ie.else_block.some, a, scope));
+                ie.else_block = new Option<mut Expression>.some(this.lam_visit_expr(ie.else_block.some, a, scope));
             }
             return e;
         }
         if (e is Expression.while_expr) {
             let we: mut WhileExpression = e.while_expr;
             if (we.condition.is_some()) {
-                we.condition = new Option<Expression>.some(this.lam_visit_expr(we.condition.some, a, scope));
+                we.condition = new Option<mut Expression>.some(this.lam_visit_expr(we.condition.some, a, scope));
             }
             if (we.body.is_some()) {
-                we.body = new Option<Expression>.some(this.lam_visit_expr(we.body.some, a, scope));
+                we.body = new Option<mut Expression>.some(this.lam_visit_expr(we.body.some, a, scope));
             }
             return e;
         }
@@ -201,7 +202,7 @@ class BindExprLambda {
                 i = i + 1;
             }
             if (cb.trailing_expr.is_some()) {
-                cb.trailing_expr = new Option<Expression>.some(this.lam_visit_expr(cb.trailing_expr.some, a, scope));
+                cb.trailing_expr = new Option<mut Expression>.some(this.lam_visit_expr(cb.trailing_expr.some, a, scope));
             }
             this.lam_shadow_restore(a, mark);
             return e;
@@ -209,7 +210,7 @@ class BindExprLambda {
         if (e is Expression.cast_expr) {
             let ce: mut CastExpression = e.cast_expr;
             if (ce.inner.is_some()) {
-                ce.inner = new Option<Expression>.some(this.lam_visit_expr(ce.inner.some, a, scope));
+                ce.inner = new Option<mut Expression>.some(this.lam_visit_expr(ce.inner.some, a, scope));
             }
             return e;
         }
@@ -236,7 +237,7 @@ class BindExprLambda {
                 i = i + 1;
             }
             if (inner.body.is_some()) {
-                inner.body = new Option<Expression>.some(this.lam_visit_expr(inner.body.some, a, scope));
+                inner.body = new Option<mut Expression>.some(this.lam_visit_expr(inner.body.some, a, scope));
             }
             this.lam_shadow_restore(a, mark);
             return e;
@@ -244,14 +245,14 @@ class BindExprLambda {
         if (e is Expression.spawn_async) {
             let se: mut SpawnAsyncExpression = e.spawn_async;
             if (se.expression.is_some()) {
-                se.expression = new Option<Expression>.some(this.lam_visit_expr(se.expression.some, a, scope));
+                se.expression = new Option<mut Expression>.some(this.lam_visit_expr(se.expression.some, a, scope));
             }
             return e;
         }
         if (e is Expression.wait_expr) {
             let we2: mut WaitExpression = e.wait_expr;
             if (we2.expression.is_some()) {
-                we2.expression = new Option<Expression>.some(this.lam_visit_expr(we2.expression.some, a, scope));
+                we2.expression = new Option<mut Expression>.some(this.lam_visit_expr(we2.expression.some, a, scope));
             }
             return e;
         }
@@ -267,7 +268,7 @@ class BindExprLambda {
         if (e is Expression.try_bind) {
             let tb: mut TryBindExpression = e.try_bind;
             if (tb.rhs.is_some()) {
-                tb.rhs = new Option<Expression>.some(this.lam_visit_expr(tb.rhs.some, a, scope));
+                tb.rhs = new Option<mut Expression>.some(this.lam_visit_expr(tb.rhs.some, a, scope));
             }
             // The pattern variable is bound for the rest of the region.
             if (string_length(tb.variable_name) > 0) { a.shadow.push(tb.variable_name); }
@@ -277,35 +278,35 @@ class BindExprLambda {
         // carry no capturable identifiers.
         return e;
     }
-    fun lam_visit_stmt(mut this, s: Statement, a: mut LamAnalysis, scope: mut BoundScope) {
+    fun lam_visit_stmt(mut this, s: mut Statement, a: mut LamAnalysis, scope: mut BoundScope) {
         if (s is Statement.expression) {
             let es: mut ExpressionStatement = s.expression;
             if (es.expression.is_some()) {
-                es.expression = new Option<Expression>.some(this.lam_visit_expr(es.expression.some, a, scope));
+                es.expression = new Option<mut Expression>.some(this.lam_visit_expr(es.expression.some, a, scope));
             }
             return;
         }
         if (s is Statement.block_expr) {
             let bs: mut BlockExpressionStatement = s.block_expr;
             if (bs.expression.is_some()) {
-                bs.expression = new Option<Expression>.some(this.lam_visit_expr(bs.expression.some, a, scope));
+                bs.expression = new Option<mut Expression>.some(this.lam_visit_expr(bs.expression.some, a, scope));
             }
             return;
         }
         if (s is Statement.assignment) {
             let as2: mut AssignmentStatement = s.assignment;
             if (as2.target.is_some()) {
-                as2.target = new Option<Expression>.some(this.lam_visit_expr(as2.target.some, a, scope));
+                as2.target = new Option<mut Expression>.some(this.lam_visit_expr(as2.target.some, a, scope));
             }
             if (as2.value.is_some()) {
-                as2.value = new Option<Expression>.some(this.lam_visit_expr(as2.value.some, a, scope));
+                as2.value = new Option<mut Expression>.some(this.lam_visit_expr(as2.value.some, a, scope));
             }
             return;
         }
         if (s is Statement.if_stmt) {
             let is2: mut IfStatement = s.if_stmt;
             if (is2.condition.is_some()) {
-                is2.condition = new Option<Expression>.some(this.lam_visit_expr(is2.condition.some, a, scope));
+                is2.condition = new Option<mut Expression>.some(this.lam_visit_expr(is2.condition.some, a, scope));
             }
             if (is2.then_statement.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -322,7 +323,7 @@ class BindExprLambda {
         if (s is Statement.while_stmt) {
             let ws: mut WhileStatement = s.while_stmt;
             if (ws.condition.is_some()) {
-                ws.condition = new Option<Expression>.some(this.lam_visit_expr(ws.condition.some, a, scope));
+                ws.condition = new Option<mut Expression>.some(this.lam_visit_expr(ws.condition.some, a, scope));
             }
             if (ws.body.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -334,7 +335,7 @@ class BindExprLambda {
         if (s is Statement.for_stmt) {
             let fs: mut ForStatement = s.for_stmt;
             if (fs.iterable.is_some()) {
-                fs.iterable = new Option<Expression>.some(this.lam_visit_expr(fs.iterable.some, a, scope));
+                fs.iterable = new Option<mut Expression>.some(this.lam_visit_expr(fs.iterable.some, a, scope));
             }
             if (fs.body.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -347,14 +348,14 @@ class BindExprLambda {
         if (s is Statement.return_stmt) {
             let rs: mut ReturnStatement = s.return_stmt;
             if (rs.value.is_some()) {
-                rs.value = new Option<Expression>.some(this.lam_visit_expr(rs.value.some, a, scope));
+                rs.value = new Option<mut Expression>.some(this.lam_visit_expr(rs.value.some, a, scope));
             }
             return;
         }
         if (s is Statement.let_decl) {
             let ls: mut LetDeclarationStatement = s.let_decl;
             if (ls.initializer.is_some()) {
-                ls.initializer = new Option<Expression>.some(this.lam_visit_expr(ls.initializer.some, a, scope));
+                ls.initializer = new Option<mut Expression>.some(this.lam_visit_expr(ls.initializer.some, a, scope));
             }
             // Sequential scoping: the declared name is visible only AFTER
             // its own initializer (mirrors progressive symbol binding).
@@ -364,10 +365,10 @@ class BindExprLambda {
         if (s is Statement.connect_stmt) {
             let cs: mut ConnectStatement = s.connect_stmt;
             if (cs.source.is_some()) {
-                cs.source = new Option<Expression>.some(this.lam_visit_expr(cs.source.some, a, scope));
+                cs.source = new Option<mut Expression>.some(this.lam_visit_expr(cs.source.some, a, scope));
             }
             if (cs.sink.is_some()) {
-                cs.sink = new Option<Expression>.some(this.lam_visit_expr(cs.sink.some, a, scope));
+                cs.sink = new Option<mut Expression>.some(this.lam_visit_expr(cs.sink.some, a, scope));
             }
             return;
         }
@@ -389,28 +390,28 @@ class BindExprLambda {
         if (s is Statement.yield_stmt) {
             let ys: mut YieldStatement = s.yield_stmt;
             if (ys.value.is_some()) {
-                ys.value = new Option<Expression>.some(this.lam_visit_expr(ys.value.some, a, scope));
+                ys.value = new Option<mut Expression>.some(this.lam_visit_expr(ys.value.some, a, scope));
             }
             return;
         }
         if (s is Statement.signal_stmt) {
             let ss: mut SignalStatement = s.signal_stmt;
             if (ss.expression.is_some()) {
-                ss.expression = new Option<Expression>.some(this.lam_visit_expr(ss.expression.some, a, scope));
+                ss.expression = new Option<mut Expression>.some(this.lam_visit_expr(ss.expression.some, a, scope));
             }
             return;
         }
         if (s is Statement.break_stmt) {
             let bs2: mut BreakStatement = s.break_stmt;
             if (bs2.value.is_some()) {
-                bs2.value = new Option<Expression>.some(this.lam_visit_expr(bs2.value.some, a, scope));
+                bs2.value = new Option<mut Expression>.some(this.lam_visit_expr(bs2.value.some, a, scope));
             }
             return;
         }
         if (s is Statement.meta_if_stmt) {
             let ms: mut MetaIfStatement = s.meta_if_stmt;
             if (ms.condition.is_some()) {
-                ms.condition = new Option<Expression>.some(this.lam_visit_expr(ms.condition.some, a, scope));
+                ms.condition = new Option<mut Expression>.some(this.lam_visit_expr(ms.condition.some, a, scope));
             }
             if (ms.then_statement.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -421,7 +422,7 @@ class BindExprLambda {
             while (i < cast<i64>(ms.elif_branches.size())) {
                 let eb: mut MetaElifBranch = ms.elif_branches.at(cast<u64>(i)).some;
                 if (eb.condition.is_some()) {
-                    eb.condition = new Option<Expression>.some(this.lam_visit_expr(eb.condition.some, a, scope));
+                    eb.condition = new Option<mut Expression>.some(this.lam_visit_expr(eb.condition.some, a, scope));
                 }
                 if (eb.body_statement.is_some()) {
                     let mark2: i64 = this.lam_shadow_mark(a);
@@ -440,7 +441,7 @@ class BindExprLambda {
         if (s is Statement.meta_while_stmt) {
             let mws: mut MetaWhileStatement = s.meta_while_stmt;
             if (mws.condition.is_some()) {
-                mws.condition = new Option<Expression>.some(this.lam_visit_expr(mws.condition.some, a, scope));
+                mws.condition = new Option<mut Expression>.some(this.lam_visit_expr(mws.condition.some, a, scope));
             }
             if (mws.body.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -452,7 +453,7 @@ class BindExprLambda {
         if (s is Statement.meta_for_stmt) {
             let mfs: mut MetaForStatement = s.meta_for_stmt;
             if (mfs.iterable.is_some()) {
-                mfs.iterable = new Option<Expression>.some(this.lam_visit_expr(mfs.iterable.some, a, scope));
+                mfs.iterable = new Option<mut Expression>.some(this.lam_visit_expr(mfs.iterable.some, a, scope));
             }
             if (mfs.body.is_some()) {
                 let mark: i64 = this.lam_shadow_mark(a);
@@ -465,35 +466,35 @@ class BindExprLambda {
         if (s is Statement.meta_break_stmt) {
             let mbs: mut MetaBreakStatement = s.meta_break_stmt;
             if (mbs.value.is_some()) {
-                mbs.value = new Option<Expression>.some(this.lam_visit_expr(mbs.value.some, a, scope));
+                mbs.value = new Option<mut Expression>.some(this.lam_visit_expr(mbs.value.some, a, scope));
             }
             return;
         }
         // continue / meta_continue carry no expressions.
     }
-    fun bind_lambda(mut this, lam: mut LambdaFunctionExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_lambda(mut this, lam: mut LambdaFunctionExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         let m: mut SemanticModel = owner.model.some;
         let loc: SourceLocation = new SourceLocation("", 0, 0);
         if (m.current_unit.is_none()) {
             m.report_error(new ErrorCode.E_INTERNAL(), "lambda outside a compilation unit", loc);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         if (lam.body.is_none()) {
             m.report_error(new ErrorCode.E_INTERNAL(), "lambda without a body", loc);
-            return new Option<BoundExpression>.none();
+            return new Option<mut BoundExpression>.none();
         }
         // Resolve param/return types in the ENCLOSING scope (the closure class
         // lives under the enclosing namespace; lambda-local type names would
         // not survive there).
-        let param_bts: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let param_bts: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(lam.parameters.size())) {
             let p: Parameter = lam.parameters.at(cast<u64>(pi)).some;
             if (p.type_spec.is_none()) {
                 m.report_error(new ErrorCode.E_RESOLVE_TYPE(),
                     "lambda parameter '" + p.name + "' needs an explicit type", loc);
-                return new Option<BoundExpression>.none();
+                return new Option<mut BoundExpression>.none();
             }
             param_bts.push(m.resolve_type_specifier(p.type_spec.some, scope));
             pi = pi + 1;
@@ -509,7 +510,7 @@ class BindExprLambda {
         // a second, capture-less closure from the already-rewritten AST.
         if (lam.bound_class_name.is_some()) {
             let cached_cls: string = lam.bound_class_name.some;
-            let fun_bt_cached: BoundType = m.type_registry.make_function_type(ret_bt, param_bts, lam.is_async);
+            let fun_bt_cached: mut BoundType = m.type_registry.make_function_type(ret_bt, param_bts, lam.is_async);
             let cached_new: mut NewExpression = new NewExpression();
             cached_new.type_name = cached_cls;
             let ci0: mut i64 = 0;
@@ -517,12 +518,12 @@ class BindExprLambda {
                 cached_new.arguments.push(owner.mk_ident_expr(lam.bound_capture_names.at(cast<u64>(ci0)).some));
                 ci0 = ci0 + 1;
             }
-            let bound_cached: Option<BoundExpression> = owner.castnew.bind_new_expr(cached_new, scope);
-            if (bound_cached.is_none()) { return new Option<BoundExpression>.none(); }
+            let bound_cached: mut Option<mut BoundExpression> = owner.castnew.bind_new_expr(cached_new, scope);
+            if (bound_cached.is_none()) { return new Option<mut BoundExpression>.none(); }
             if (bound_cached.some is BoundExpression.new_expr) {
                 let orig_cached: BoundNewExpression = bound_cached.some.new_expr;
                 let re_typed_cached: mut BoundNewExpression = new BoundNewExpression(fun_bt_cached, orig_cached.type_symbol, orig_cached.constructor_symbol, orig_cached.arguments);
-                return new Option<BoundExpression>.some(new BoundExpression.new_expr(re_typed_cached));
+                return new Option<mut BoundExpression>.some(new BoundExpression.new_expr(re_typed_cached));
             }
             return bound_cached;
         }
@@ -533,8 +534,8 @@ class BindExprLambda {
             a.shadow.push(lam.parameters.at(cast<u64>(si)).some.name);
             si = si + 1;
         }
-        lam.body = new Option<Expression>.some(this.lam_visit_expr(lam.body.some, a, scope));
-        if (a.error_count > 0) { return new Option<BoundExpression>.none(); }
+        lam.body = new Option<mut Expression>.some(this.lam_visit_expr(lam.body.some, a, scope));
+        if (a.error_count > 0) { return new Option<mut BoundExpression>.none(); }
 
         // ---- synthesize the closure class ----
         // Batch 3.4 (class ⑤): file-qualified per-file numbering — the tag
@@ -554,7 +555,7 @@ class BindExprLambda {
             cn = cn + 1;
         }
         let cls: mut ClassDefinition = new ClassDefinition(cls_name);
-        cls.location = loc;
+        cls.location = loc.mutable_copy();
         cls.source_file = "<lambda>";
         cls.is_funval = true;
 
@@ -564,40 +565,40 @@ class BindExprLambda {
         let ci: mut i64 = 0;
         while (ci < cast<i64>(a.names.size())) {
             let cap_name: string = a.names.at(cast<u64>(ci)).some;
-            let cap_bt: BoundType = a.types.at(cast<u64>(ci)).some;
+            let cap_bt: mut BoundType = a.types.at(cast<u64>(ci)).some;
             let fd: mut ClassFieldDefinition = new ClassFieldDefinition(cap_name);
             let fts: mut TypeSpecifier = owner.coroutine.spawn_type_spec(cap_bt);
             fts.is_mutable = cap_bt.mutability is Mutability.Mutable;
-            fd.type_spec = new Option<TypeSpecifier>.some(fts);
-            fd.location = loc;
+            fd.type_spec = new Option<mut TypeSpecifier>.some(fts);
+            fd.location = loc.mutable_copy();
             cls.members.push(new Definition.class_field(fd));
             ci = ci + 1;
         }
         // Constructor: fun new(mut this, caps...) { this.<cap> = <cap>; ... }
         let ctor: mut FunctionDefinition = new FunctionDefinition("new");
         ctor.is_new = true;
-        let this_p: Parameter = new Parameter("this");
+        let this_p: mut Parameter = new Parameter("this");
         this_p.is_this = true;
         this_p.is_mutable = true;
         ctor.parameters.push(this_p);
-        let ctor_stmts: mut _utils.List<Statement> = new _utils.List<Statement>();
+        let ctor_stmts: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
         ci = 0;
         while (ci < cast<i64>(a.names.size())) {
             let cap_name2: string = a.names.at(cast<u64>(ci)).some;
-            let cap_bt2: BoundType = a.types.at(cast<u64>(ci)).some;
-            let cp: Parameter = new Parameter(cap_name2);
+            let cap_bt2: mut BoundType = a.types.at(cast<u64>(ci)).some;
+            let cp: mut Parameter = new Parameter(cap_name2);
             let cts: mut TypeSpecifier = owner.coroutine.spawn_type_spec(cap_bt2);
             cts.is_mutable = cap_bt2.mutability is Mutability.Mutable;
-            cp.type_spec = new Option<TypeSpecifier>.some(cts);
+            cp.type_spec = new Option<mut TypeSpecifier>.some(cts);
             ctor.parameters.push(cp);
             ctor_stmts.push(owner.mk_assign_stmt(owner.mk_this_member(cap_name2), owner.mk_ident_expr(cap_name2)));
             ci = ci + 1;
         }
-        ctor.body = new Option<Expression>.some(owner.mk_block_expr(ctor_stmts, new Option<Expression>.none()));
+        ctor.body = new Option<mut Expression>.some(owner.mk_block_expr(ctor_stmts, new Option<mut Expression>.none()));
         cls.members.push(new Definition.function_def(ctor));
         // __call: the callable body (captures already rewritten to this.<name>).
         let call_fn: mut FunctionDefinition = new FunctionDefinition("__call");
-        let call_this: Parameter = new Parameter("this");
+        let call_this: mut Parameter = new Parameter("this");
         call_this.is_this = true;
         call_this.is_mutable = true;
         call_fn.parameters.push(call_this);
@@ -614,19 +615,19 @@ class BindExprLambda {
         // ---- bind into the enclosing namespace, resolve, catch up (spawn
         // pattern: the pushed def's bodies are bound by the pass-8 loop) ----
         let def_scope: mut BoundScope = owner.coroutine.enclosing_def_scope(scope);
-        let cls_ast: Definition = new Definition.class_def(cls);
-        let bound_cls: Option<BoundDefinition> = m.build_scopes_pass.bind_definition(cls_ast, def_scope);
-        if (bound_cls.is_none()) { return new Option<BoundExpression>.none(); }
+        let cls_ast: mut Definition = new Definition.class_def(cls);
+        let bound_cls: Option<mut BoundDefinition> = m.build_scopes_pass.bind_definition(cls_ast, def_scope);
+        if (bound_cls.is_none()) { return new Option<mut BoundExpression>.none(); }
         // Batch 3.3a: resolve_pair stamps the protocol index itself — no
         // pass-pointer lowering needed here anymore.
-        let resolved: BoundDefinition = m.resolve_types_pass.resolve_pair(cls_ast, bound_cls.some, def_scope);
+        let resolved: mut BoundDefinition = m.resolve_types_pass.resolve_pair(cls_ast, bound_cls.some, def_scope);
         let unit_ref: mut BoundCompilationUnit = m.current_unit.some;
         unit_ref.definitions.push(resolved);
         m.a5_pass.bind_def_signature_before_bodies(resolved, unit_ref);
 
         // ---- the lambda expression binds as `new __lambda_N(<captures>)`,
         // re-typed to its fun type: the closure object IS the fun value ----
-        let fun_bt: BoundType = m.type_registry.make_function_type(ret_bt, param_bts, lam.is_async);
+        let fun_bt: mut BoundType = m.type_registry.make_function_type(ret_bt, param_bts, lam.is_async);
         let new_ast: mut NewExpression = new NewExpression();
         new_ast.type_name = cls_name;
         let ni: mut i64 = 0;
@@ -634,14 +635,14 @@ class BindExprLambda {
             new_ast.arguments.push(owner.mk_ident_expr(a.names.at(cast<u64>(ni)).some));
             ni = ni + 1;
         }
-        let bound_new: Option<BoundExpression> = owner.castnew.bind_new_expr(new_ast, scope);
-        if (bound_new.is_none()) { return new Option<BoundExpression>.none(); }
+        let bound_new: mut Option<mut BoundExpression> = owner.castnew.bind_new_expr(new_ast, scope);
+        if (bound_new.is_none()) { return new Option<mut BoundExpression>.none(); }
         if (bound_new.some is BoundExpression.new_expr) {
             // Re-type as the fun type (fresh node — the closure object IS the
             // fun value; lower_new keys on type_symbol, not bound_type).
             let orig: BoundNewExpression = bound_new.some.new_expr;
             let re_typed: mut BoundNewExpression = new BoundNewExpression(fun_bt, orig.type_symbol, orig.constructor_symbol, orig.arguments);
-            return new Option<BoundExpression>.some(new BoundExpression.new_expr(re_typed));
+            return new Option<mut BoundExpression>.some(new BoundExpression.new_expr(re_typed));
         }
         return bound_new;
     }
@@ -658,13 +659,13 @@ class BindExprLambda {
 
     // Structural unification of one (declared param type, actual arg type)
     // pair into the solved-params lists. Conflicts keep the first solution.
-    fun infer_unify_type(mut this, ts: TypeSpecifier, bt: BoundType, generic_params: _utils.List<string>, names: mut _utils.List<string>, types: mut _utils.List<BoundType>) {
+    fun infer_unify_type(mut this, ts: mut TypeSpecifier, bt: mut BoundType, generic_params: _utils.List<string>, names: mut _utils.List<string>, types: mut _utils.List<mut BoundType>) {
         // `array<U>` unifies with an ArrayKind argument ELEMENT-wise (U solves
         // to the element type, not the whole array).
         if (cast<i64>(ts.qualified_parts.size()) == 0 && ts.name == "array") {
             if (cast<i64>(ts.generic_args.size()) == 1 && bt.kind is TypeKind.ArrayKind && cast<i64>(bt.generic_args.size()) > 0) {
-                let elem_ts: TypeSpecifier = ts.generic_args.at(cast<u64>(0)).some;
-                let elem_bt: BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
+                let elem_ts: mut TypeSpecifier = ts.generic_args.at(cast<u64>(0)).some;
+                let elem_bt: mut BoundType = arg_as_bound_type(bt.generic_args.at(cast<u64>(0)).some);
                 this.infer_unify_type(elem_ts, elem_bt, generic_params, names, types);
             }
             return;
@@ -744,13 +745,15 @@ enum LamCaptureKind {
 // Mutable analysis state threaded through the lambda-body traversal: shadow =
 // names declared inside the lambda body that hide outer locals; names/types =
 // captures in first-appearance order; last_found_type = the classified
-// variable's type (valid only right after a Capturable result).
+// variable's type (valid only right after a Capturable result). Fields follow
+// the receiver (Auto): the analysis accumulates through a.<field>.push(...) on
+// the `mut LamAnalysis` parameter threaded through the whole visit.
 class LamAnalysis {
-    shadow: mut _utils.List<string> = new _utils.List<string>();
-    names: mut _utils.List<string> = new _utils.List<string>();
-    types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
-    last_found_type: mut Option<BoundType> = new Option<BoundType>.none();
-    error_count: mut i64 = 0;
+    shadow: _utils.List<string> = new _utils.List<string>();
+    names: _utils.List<string> = new _utils.List<string>();
+    types: _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
+    last_found_type: Option<mut BoundType> = new Option<mut BoundType>.none();
+    error_count: i64 = 0;
 }
 
 }

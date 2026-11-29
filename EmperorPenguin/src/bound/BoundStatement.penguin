@@ -1,23 +1,30 @@
 namespace emperor {
 
+// Bound statement data classes (M4 mutability cleanup): every `location`
+// field follows the receiver (Auto) — the only writes are the field
+// initializer, constructor assignment, and the bind pass filling a fresh
+// object held in a mut local (`result.location = ...` in
+// SemanticBindBodies; the write path follows the binding). Readers only
+// call SourceLocation's immutable methods (to_string), so no interior
+// mutability is needed anywhere in this file.
 class BoundExpressionStatement {
-    expression: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    expression: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, expression: Option<BoundExpression>) {
+    fun new(mut this, expression: Option<mut BoundExpression>) {
         this.expression = expression;
     }
 }
 
 class BoundAssignmentStatement {
-    target: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    target_symbol: !mut Option<BoundSymbol> = new Option<BoundSymbol>.none();
+    target: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    target_symbol: !mut Option<mut BoundSymbol> = new Option<mut BoundSymbol>.none();
     operator_value: !mut AssignmentOperator = new AssignmentOperator.Assign();
-    value: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    value_type: !mut BoundType = new BoundType();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    value_type: mut BoundType = new BoundType();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, target: Option<BoundExpression>, target_symbol: Option<BoundSymbol>, operator_value: AssignmentOperator, value: Option<BoundExpression>, value_type: BoundType) {
+    fun new(mut this, target: Option<mut BoundExpression>, target_symbol: Option<mut BoundSymbol>, operator_value: AssignmentOperator, value: Option<mut BoundExpression>, value_type: mut BoundType) {
         this.target = target;
         this.target_symbol = target_symbol;
         this.operator_value = operator_value;
@@ -27,12 +34,12 @@ class BoundAssignmentStatement {
 }
 
 class BoundIfStatement {
-    condition: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    then_statement: !mut Option<BoundStatement> = new Option<BoundStatement>.none();
-    else_statement: !mut Option<BoundStatement> = new Option<BoundStatement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    then_statement: !mut Option<mut BoundStatement> = new Option<mut BoundStatement>.none();
+    else_statement: !mut Option<mut BoundStatement> = new Option<mut BoundStatement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, condition: Option<BoundExpression>, then_statement: Option<BoundStatement>, else_statement: Option<BoundStatement>) {
+    fun new(mut this, condition: Option<mut BoundExpression>, then_statement: Option<mut BoundStatement>, else_statement: Option<mut BoundStatement>) {
         this.condition = condition;
         this.then_statement = then_statement;
         this.else_statement = else_statement;
@@ -40,24 +47,24 @@ class BoundIfStatement {
 }
 
 class BoundWhileStatement {
-    condition: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    body: !mut Option<BoundStatement> = new Option<BoundStatement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    body: !mut Option<mut BoundStatement> = new Option<mut BoundStatement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, condition: Option<BoundExpression>, body: Option<BoundStatement>) {
+    fun new(mut this, condition: Option<mut BoundExpression>, body: Option<mut BoundStatement>) {
         this.condition = condition;
         this.body = body;
     }
 }
 
 class BoundForStatement {
-    loop_variable: !mut Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    iterable: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    body: !mut Option<BoundStatement> = new Option<BoundStatement>.none();
-    scope: !mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    loop_variable: !mut Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    iterable: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    body: !mut Option<mut BoundStatement> = new Option<mut BoundStatement>.none();
+    scope: !mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, loop_variable: Option<BoundVariableSymbol>, iterable: Option<BoundExpression>, body: Option<BoundStatement>, scope: Option<BoundScope>) {
+    fun new(mut this, loop_variable: Option<mut BoundVariableSymbol>, iterable: Option<mut BoundExpression>, body: Option<mut BoundStatement>, scope: Option<mut BoundScope>) {
         this.loop_variable = loop_variable;
         this.iterable = iterable;
         this.body = body;
@@ -66,37 +73,37 @@ class BoundForStatement {
 }
 
 class BoundReturnStatement {
-    value: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    return_type: !mut BoundType = new BoundType();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    return_type: mut BoundType = new BoundType();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, value: Option<BoundExpression>, return_type: BoundType) {
+    fun new(mut this, value: Option<mut BoundExpression>, return_type: mut BoundType) {
         this.value = value;
         this.return_type = return_type;
     }
 }
 
 class BoundBreakStatement {
-    value: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, value: Option<BoundExpression>) {
+    fun new(mut this, value: Option<mut BoundExpression>) {
         this.value = value;
     }
 }
 
 class BoundContinueStatement {
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
 }
 
 export class BoundLetDeclarationStatement {
-    variable_symbol: !mut Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    initializer: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    bound_type: !mut BoundType = new BoundType();
-    scope: !mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    variable_symbol: !mut Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    initializer: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    scope: !mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, variable_symbol: Option<BoundVariableSymbol>, initializer: Option<BoundExpression>, bound_type: BoundType, scope: Option<BoundScope>) {
+    fun new(mut this, variable_symbol: Option<mut BoundVariableSymbol>, initializer: Option<mut BoundExpression>, bound_type: mut BoundType, scope: Option<mut BoundScope>) {
         this.variable_symbol = variable_symbol;
         this.initializer = initializer;
         this.bound_type = bound_type;
@@ -105,56 +112,56 @@ export class BoundLetDeclarationStatement {
 }
 
 class BoundBlockStatement {
-    statements: !mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
-    scope: !mut Option<BoundScope> = new Option<BoundScope>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    statements: !mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
+    scope: !mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, statements: _utils.List<BoundStatement>, scope: Option<BoundScope>) {
+    fun new(mut this, statements: _utils.List<mut BoundStatement>, scope: Option<mut BoundScope>) {
         this.statements = statements;
         this.scope = scope;
     }
 }
 
 class BoundMetaIfStatement {
-    ast_source: !mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Statement>) {
+    fun new(mut this, ast_source: Option<mut Statement>) {
         this.ast_source = ast_source;
     }
 }
 
 class BoundMetaWhileStatement {
-    ast_source: !mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Statement>) {
+    fun new(mut this, ast_source: Option<mut Statement>) {
         this.ast_source = ast_source;
     }
 }
 
 class BoundMetaForStatement {
-    ast_source: !mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Statement>) {
+    fun new(mut this, ast_source: Option<mut Statement>) {
         this.ast_source = ast_source;
     }
 }
 
 class BoundMetaBreakStatement {
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, location: SourceLocation) {
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 }
 
 class BoundMetaContinueStatement {
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, location: SourceLocation) {
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 }
 
@@ -163,11 +170,18 @@ class BoundMetaContinueStatement {
 // ENCLOSING FUNCTION's live frame (the setjmp buffer is that function's own
 // entry alloca — see IRGenerator's try lowering), and the catch arm runs
 // with `catch_var_symbol` bound to a freshly constructed RuntimeError.
+// Constructed-then-filled (no constructor): the bind pass creates the
+// object as a mut local and fills these fields through it
+// (SemanticBindBodies: `let result: mut BoundTryCatchStatement = ...`;
+// take_bound_block_stmts receives `result.try_statements`, which EP
+// resolves to a mutable view following the binding). Fields follow the
+// receiver (Auto); the readers (IRGenerator lowering, IncrementalSession /
+// SemanticConcurrency walks) only read.
 class BoundTryCatchStatement {
-    try_statements: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
-    catch_var_symbol: mut Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    catch_statements: mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    try_statements: _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
+    catch_var_symbol: Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    catch_statements: _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 }
 
 export enum BoundStatement {

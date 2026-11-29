@@ -6,18 +6,26 @@ class BoundScope {
     kind: ScopeKind = new ScopeKind.GlobalScope();
     name: string = "";
     full_name: string = "";
-    parent: Option<BoundScope> = new Option<BoundScope>.none();
-    children: mut _utils.List<BoundScope> = new _utils.List<BoundScope>();
-    symbols: mut _utils.List<BoundSymbol> = new _utils.List<BoundSymbol>();
-    imported_namespaces: mut _utils.List<string> = new _utils.List<string>();
-    init_routine_count: mut i64 = 0;
+    parent: mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    // The three registry lists follow the receiver (Auto): they are filled
+    // after construction via `x.symbols.push(...)` inside the mut-this
+    // add_symbol/add_child helpers (bind/monomorphize callers hold scopes
+    // through mut locals/params).
+    children: _utils.List<mut BoundScope> = new _utils.List<mut BoundScope>();
+    symbols: _utils.List<mut BoundSymbol> = new _utils.List<mut BoundSymbol>();
+    imported_namespaces: _utils.List<string> = new _utils.List<string>();
+    // Follow the receiver (Auto): written by a plain assignment through a
+    // mut scope parameter (bind_initial_routine), read for naming.
+    init_routine_count: i64 = 0;
     // P2 try-bind scoping: a "region" bounds pattern variables to the nearest
     // paren / &&-chain. is_condition_region additionally makes a whole if/while
     // condition the region so &&-chain bindings promote into the then-branch.
-    is_region: mut bool = false;
-    is_condition_region: mut bool = false;
+    // Follow the receiver (Auto): set by a plain assignment on a freshly
+    // constructed scope held in a mut local (bind pass), read as a bool.
+    is_region: bool = false;
+    is_condition_region: bool = false;
 
-    fun new(mut this, kind: mut ScopeKind, name: string, full_name: string, parent: mut Option<BoundScope>) {
+    fun new(mut this, kind: mut ScopeKind, name: string, full_name: string, parent: mut Option<mut BoundScope>) {
 
         this.kind = kind;
         this.name = name;
@@ -25,28 +33,28 @@ class BoundScope {
         this.parent = parent;
     }
 
-    fun lookup_symbol_local(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_symbol_local(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_symbol_local");
         let i: mut i64 = 0;
         while (i < cast<i64>(this.symbols.size())) {
             if (this.symbols.at(cast<u64>(i)).some.get_name() == name) {
-                return new Option<BoundSymbol>.some(this.symbols.at(cast<u64>(i)).some);
+                return new Option<mut BoundSymbol>.some(this.symbols.at(cast<u64>(i)).some);
             }
             i = i + 1;
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun lookup_symbol(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_symbol(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_symbol");
-        let local: Option<BoundSymbol> = this.lookup_symbol_local(name);
+        let local: mut Option<mut BoundSymbol> = this.lookup_symbol_local(name);
         if (local.is_some()) {
             return local;
         }
         // BabyPenguin lookup order: own scope -> full parent chain (symbols
         // only) -> imports (own, then ancestors') -> __builtin (default using).
         if (this.parent.is_some()) {
-            let chained: Option<BoundSymbol> = this.parent.some.lookup_symbol_chain(name);
+            let chained: mut Option<mut BoundSymbol> = this.parent.some.lookup_symbol_chain(name);
             if (chained.is_some()) {
                 return chained;
             }
@@ -56,43 +64,43 @@ class BoundScope {
 
     // Parent-chain symbol lookup without imports (the recursive half of
     // lookup_symbol).
-    fun lookup_symbol_chain(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_symbol_chain(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_symbol_chain");
-        let local: Option<BoundSymbol> = this.lookup_symbol_local(name);
+        let local: mut Option<mut BoundSymbol> = this.lookup_symbol_local(name);
         if (local.is_some()) {
             return local;
         }
         if (this.parent.is_some()) {
             return this.parent.some.lookup_symbol_chain(name);
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun lookup_type_in_scope_local(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_type_in_scope_local(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_type_in_scope_local");
         let i: mut u64 = 0;
         while (i < this.symbols.size()) {
-            let sym: BoundSymbol = this.symbols.at(cast<u64>(i)).some;
+            let sym: mut BoundSymbol = this.symbols.at(cast<u64>(i)).some;
             if (sym is BoundSymbol.type_sym && sym.get_name() == name) {
-                return new Option<BoundSymbol>.some(sym);
+                return new Option<mut BoundSymbol>.some(sym);
             }
             i = i + 1;
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun lookup_type_in_scope(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_type_in_scope(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_type_in_scope");
         let i: mut u64 = 0;
         while (i < this.symbols.size()) {
-            let sym: BoundSymbol = this.symbols.at(cast<u64>(i)).some;
+            let sym: mut BoundSymbol = this.symbols.at(cast<u64>(i)).some;
             if (sym is BoundSymbol.type_sym && sym.get_name() == name) {
-                return new Option<BoundSymbol>.some(sym);
+                return new Option<mut BoundSymbol>.some(sym);
             }
             i = i + 1;
         }
         if (this.parent.is_some()) {
-            let chained: Option<BoundSymbol> = this.parent.some.lookup_type_in_scope_chain(name);
+            let chained: mut Option<mut BoundSymbol> = this.parent.some.lookup_type_in_scope_chain(name);
             if (chained.is_some()) {
                 return chained;
             }
@@ -102,43 +110,43 @@ class BoundScope {
 
     // Parent-chain type lookup without imports (the recursive half of
     // lookup_type_in_scope).
-    fun lookup_type_in_scope_chain(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_type_in_scope_chain(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_type_in_scope_chain");
         let i: mut u64 = 0;
         while (i < this.symbols.size()) {
-            let sym: BoundSymbol = this.symbols.at(cast<u64>(i)).some;
+            let sym: mut BoundSymbol = this.symbols.at(cast<u64>(i)).some;
             if (sym is BoundSymbol.type_sym && sym.get_name() == name) {
-                return new Option<BoundSymbol>.some(sym);
+                return new Option<mut BoundSymbol>.some(sym);
             }
             i = i + 1;
         }
         if (this.parent.is_some()) {
             return this.parent.some.lookup_type_in_scope_chain(name);
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun lookup_namespace(this, name: string) -> Option<BoundScope> {
+    fun lookup_namespace(this, name: string) -> mut Option<mut BoundScope> {
         _utils.trace_enter("Enter lookup_namespace");
         let i: mut i64 = 0;
         while (i < cast<i64>(this.children.size())) {
-            let child: BoundScope = this.children.at(cast<u64>(i)).some;
+            let child: mut BoundScope = this.children.at(cast<u64>(i)).some;
             if (child.name == name && child.kind is ScopeKind.NamespaceScope) {
-                return new Option<BoundScope>.some(child);
+                return new Option<mut BoundScope>.some(child);
             }
             i = i + 1;
         }
-        return new Option<BoundScope>.none();
+        return new Option<mut BoundScope>.none();
     }
 
-    fun resolve_qualified(this, parts: _utils.List<string>) -> Option<BoundSymbol> {
+    fun resolve_qualified(this, parts: _utils.List<string>) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter resolve_qualified");
-        if (cast<i64>(parts.size()) == 0) { return new Option<BoundSymbol>.none(); }
+        if (cast<i64>(parts.size()) == 0) { return new Option<mut BoundSymbol>.none(); }
         if (cast<i64>(parts.size()) == 1) {
             return this.lookup_symbol(parts.at(cast<u64>(0)).some);
         }
         let first: string = parts.at(cast<u64>(0)).some;
-        let ns: Option<BoundScope> = this.lookup_namespace(first);
+        let ns: Option<mut BoundScope> = this.lookup_namespace(first);
         if (ns.is_some()) {
             let rest: mut _utils.List<string> = new _utils.List<string>();
             let i: mut i64 = 1;
@@ -148,14 +156,14 @@ class BoundScope {
             }
             return ns.some.resolve_qualified(rest);
         }
-        let type_sym: Option<BoundSymbol> = this.lookup_type_in_scope(first);
+        let type_sym: mut Option<mut BoundSymbol> = this.lookup_type_in_scope(first);
         if (type_sym.is_some() && cast<i64>(parts.size()) == 1) {
             return type_sym;
         }
         if (this.parent.is_some()) {
             return this.parent.some.resolve_qualified(parts);
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
     // Imports step of lookup (mirrors BabyPenguin GetImportedNamespaces): walk
@@ -163,77 +171,95 @@ class BoundScope {
     // imported_namespaces (own imports first, then ancestors'), then always
     // try __builtin (the default using). Imports are NOT transitive — only the
     // direct symbols of an imported namespace are visible.
-    fun lookup_imported_symbol(this, name: string) -> Option<BoundSymbol> {
-        _utils.trace_enter("Enter lookup_imported_symbol");
-        let s: mut Option<BoundScope> = new Option<BoundScope>.some(this);
-        while (s.is_some()) {
-            let sc: BoundScope = s.some;
-            let i: mut i64 = 0;
-            while (i < cast<i64>(sc.imported_namespaces.size())) {
-                let ns_name: string = sc.imported_namespaces.at(cast<u64>(i)).some;
-                let ns_scope: Option<BoundScope> = this.resolve_imported_namespace(ns_name);
-                if (ns_scope.is_some()) {
-                    let found: Option<BoundSymbol> = ns_scope.some.lookup_symbol_local(name);
-                    if (found.is_some()) { return found; }
-                }
-                i = i + 1;
+    fun lookup_imported_symbol_from(this, base: BoundScope, name: string) -> mut Option<mut BoundSymbol> {
+        let i: mut i64 = 0;
+        while (i < cast<i64>(this.imported_namespaces.size())) {
+            let ns_name: string = this.imported_namespaces.at(cast<u64>(i)).some;
+            let ns_scope: Option<mut BoundScope> = base.resolve_imported_namespace(ns_name);
+            if (ns_scope.is_some()) {
+                let found: mut Option<mut BoundSymbol> = ns_scope.some.lookup_symbol_local(name);
+                if (found.is_some()) { return found; }
             }
+            i = i + 1;
+        }
+        return new Option<mut BoundSymbol>.none();
+    }
+
+    fun lookup_imported_symbol(this, name: string) -> mut Option<mut BoundSymbol> {
+        _utils.trace_enter("Enter lookup_imported_symbol");
+        let here: mut Option<mut BoundSymbol> = this.lookup_imported_symbol_from(this, name);
+        if (here.is_some()) { return here; }
+        let s: mut Option<mut BoundScope> = this.parent;
+        while (s.is_some()) {
+            let sc: mut BoundScope = s.some;
+            let in_scope: mut Option<mut BoundSymbol> = sc.lookup_imported_symbol_from(this, name);
+            if (in_scope.is_some()) { return in_scope; }
             s = sc.parent;
         }
-        let builtin: Option<BoundScope> = this.resolve_imported_namespace("__builtin");
+        let builtin: Option<mut BoundScope> = this.resolve_imported_namespace("__builtin");
         if (builtin.is_some()) {
             return builtin.some.lookup_symbol_local(name);
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
     // Type variant of lookup_imported_symbol (for unqualified type names).
-    fun lookup_imported_type(this, name: string) -> Option<BoundSymbol> {
-        _utils.trace_enter("Enter lookup_imported_type");
-        let s: mut Option<BoundScope> = new Option<BoundScope>.some(this);
-        while (s.is_some()) {
-            let sc: BoundScope = s.some;
-            let i: mut i64 = 0;
-            while (i < cast<i64>(sc.imported_namespaces.size())) {
-                let ns_name: string = sc.imported_namespaces.at(cast<u64>(i)).some;
-                let ns_scope: Option<BoundScope> = this.resolve_imported_namespace(ns_name);
-                if (ns_scope.is_some()) {
-                    let found: Option<BoundSymbol> = ns_scope.some.lookup_type_in_scope_local(name);
-                    if (found.is_some()) { return found; }
-                }
-                i = i + 1;
+    fun lookup_imported_type_from(this, base: BoundScope, name: string) -> mut Option<mut BoundSymbol> {
+        let i: mut i64 = 0;
+        while (i < cast<i64>(this.imported_namespaces.size())) {
+            let ns_name: string = this.imported_namespaces.at(cast<u64>(i)).some;
+            let ns_scope: Option<mut BoundScope> = base.resolve_imported_namespace(ns_name);
+            if (ns_scope.is_some()) {
+                let found: mut Option<mut BoundSymbol> = ns_scope.some.lookup_type_in_scope_local(name);
+                if (found.is_some()) { return found; }
             }
+            i = i + 1;
+        }
+        return new Option<mut BoundSymbol>.none();
+    }
+
+    fun lookup_imported_type(this, name: string) -> mut Option<mut BoundSymbol> {
+        _utils.trace_enter("Enter lookup_imported_type");
+        let here: mut Option<mut BoundSymbol> = this.lookup_imported_type_from(this, name);
+        if (here.is_some()) { return here; }
+        let s: mut Option<mut BoundScope> = this.parent;
+        while (s.is_some()) {
+            let sc: mut BoundScope = s.some;
+            let in_scope: mut Option<mut BoundSymbol> = sc.lookup_imported_type_from(this, name);
+            if (in_scope.is_some()) { return in_scope; }
             s = sc.parent;
         }
-        let builtin: Option<BoundScope> = this.resolve_imported_namespace("__builtin");
+        let builtin: Option<mut BoundScope> = this.resolve_imported_namespace("__builtin");
         if (builtin.is_some()) {
             return builtin.some.lookup_type_in_scope_local(name);
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
     // Resolve an imported namespace NAME to its scope: walk up from this scope
     // looking for a direct child namespace with that name. Unresolvable names
     // are skipped silently.
-    fun resolve_imported_namespace(this, ns_name: string) -> Option<BoundScope> {
+    fun resolve_imported_namespace(this, ns_name: string) -> mut Option<mut BoundScope> {
         _utils.trace_enter("Enter resolve_imported_namespace");
-        let s: mut Option<BoundScope> = new Option<BoundScope>.some(this);
+        let here: mut Option<mut BoundScope> = this.lookup_namespace(ns_name);
+        if (here.is_some()) { return here; }
+        let s: mut Option<mut BoundScope> = this.parent;
         while (s.is_some()) {
-            let sc: BoundScope = s.some;
-            let found: Option<BoundScope> = sc.lookup_namespace(ns_name);
+            let sc: mut BoundScope = s.some;
+            let found: mut Option<mut BoundScope> = sc.lookup_namespace(ns_name);
             if (found.is_some()) { return found; }
             s = sc.parent;
         }
-        return new Option<BoundScope>.none();
+        return new Option<mut BoundScope>.none();
     }
 
     // Old global-root child-namespace scan, kept for internal SemanticModel
     // sites that need "does this name exist as a real symbol/type anywhere"
     // semantics (meta placeholder detection, meta template lookup). NOT for
     // user-code resolution — it defeats file-namespace isolation.
-    fun lookup_symbol_anywhere(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_symbol_anywhere(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_symbol_anywhere");
-        let local: Option<BoundSymbol> = this.lookup_symbol_local(name);
+        let local: mut Option<mut BoundSymbol> = this.lookup_symbol_local(name);
         if (local.is_some()) {
             return local;
         }
@@ -242,23 +268,23 @@ class BoundScope {
         }
         let ci: mut i64 = 0;
         while (ci < cast<i64>(this.children.size())) {
-            let child: BoundScope = this.children.at(cast<u64>(ci)).some;
-            let result: Option<BoundSymbol> = child.lookup_symbol_local(name);
+            let child: mut BoundScope = this.children.at(cast<u64>(ci)).some;
+            let result: mut Option<mut BoundSymbol> = child.lookup_symbol_local(name);
             if (result.is_some()) {
                 return result;
             }
             ci = ci + 1;
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun lookup_type_anywhere(this, name: string) -> Option<BoundSymbol> {
+    fun lookup_type_anywhere(this, name: string) -> mut Option<mut BoundSymbol> {
         _utils.trace_enter("Enter lookup_type_anywhere");
         let i: mut u64 = 0;
         while (i < this.symbols.size()) {
-            let sym: BoundSymbol = this.symbols.at(cast<u64>(i)).some;
+            let sym: mut BoundSymbol = this.symbols.at(cast<u64>(i)).some;
             if (sym is BoundSymbol.type_sym && sym.get_name() == name) {
-                return new Option<BoundSymbol>.some(sym);
+                return new Option<mut BoundSymbol>.some(sym);
             }
             i = i + 1;
         }
@@ -267,45 +293,45 @@ class BoundScope {
         }
         let ci: mut i64 = 0;
         while (ci < cast<i64>(this.children.size())) {
-            let child: BoundScope = this.children.at(cast<u64>(ci)).some;
-            let result: Option<BoundSymbol> = child.lookup_type_in_scope_local(name);
+            let child: mut BoundScope = this.children.at(cast<u64>(ci)).some;
+            let result: mut Option<mut BoundSymbol> = child.lookup_type_in_scope_local(name);
             if (result.is_some()) {
                 return result;
             }
             ci = ci + 1;
         }
-        return new Option<BoundSymbol>.none();
+        return new Option<mut BoundSymbol>.none();
     }
 
-    fun add_or_merge_namespace(mut this, name: string) -> BoundScope {
+    fun add_or_merge_namespace(mut this, name: string) -> mut BoundScope {
         _utils.trace_enter("Enter add_or_merge_namespace");
-        let existing: Option<BoundScope> = this.lookup_namespace(name);
+        let existing: Option<mut BoundScope> = this.lookup_namespace(name);
         if (existing.is_some()) { return existing.some; }
-        let ns: BoundScope = new BoundScope(new ScopeKind.NamespaceScope(), name, this.full_name + "." + name, new Option<BoundScope>.some(this));
+        let ns: mut BoundScope = new BoundScope(new ScopeKind.NamespaceScope(), name, this.full_name + "." + name, new Option<mut BoundScope>.some(this));
         this.children.push(ns);
         return this.children.at(cast<u64>(cast<i64>(this.children.size()) - 1)).some;
     }
 
-    fun add_symbol(mut this, symbol: BoundSymbol) {
+    fun add_symbol(mut this, symbol: mut BoundSymbol) {
         _utils.trace_enter("Enter add_symbol");
         if (symbol is BoundSymbol.variable) {
-            symbol.variable.enclosing_scope = new Option<BoundScope>.some(this);
+            symbol.variable.enclosing_scope = new Option<mut BoundScope>.some(this);
             symbol.variable.full_name = this.full_name + "." + symbol.variable.name;
         }
         if (symbol is BoundSymbol.function_sym) {
-            symbol.function_sym.enclosing_scope = new Option<BoundScope>.some(this);
+            symbol.function_sym.enclosing_scope = new Option<mut BoundScope>.some(this);
             symbol.function_sym.full_name = this.full_name + "." + symbol.function_sym.name;
         }
         if (symbol is BoundSymbol.type_sym) {
-            symbol.type_sym.enclosing_scope = new Option<BoundScope>.some(this);
+            symbol.type_sym.enclosing_scope = new Option<mut BoundScope>.some(this);
             symbol.type_sym.full_name = this.full_name + "." + symbol.type_sym.name;
         }
         if (symbol is BoundSymbol.enum_member) {
-            symbol.enum_member.enclosing_scope = new Option<BoundScope>.some(this);
+            symbol.enum_member.enclosing_scope = new Option<mut BoundScope>.some(this);
             symbol.enum_member.full_name = this.full_name + "." + symbol.enum_member.name;
         }
         if (symbol is BoundSymbol.namespace_sym) {
-            symbol.namespace_sym.enclosing_scope = new Option<BoundScope>.some(this);
+            symbol.namespace_sym.enclosing_scope = new Option<mut BoundScope>.some(this);
             symbol.namespace_sym.full_name = this.full_name + "." + symbol.namespace_sym.name;
         }
         this.symbols.push(symbol);
@@ -313,7 +339,7 @@ class BoundScope {
 
     fun add_child(mut this, child: mut BoundScope) {
         _utils.trace_enter("Enter add_child");
-        child.parent = new Option<BoundScope>.some(this);
+        child.parent = new Option<mut BoundScope>.some(this);
         child.full_name = this.full_name + "." + child.name;
         this.children.push(child);
     }
@@ -327,7 +353,7 @@ class BoundScope {
     fun remove_symbol_by_full_name(mut this, full_name: string) {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.symbols.size())) {
-            let sym: BoundSymbol = this.symbols.at(cast<u64>(i)).some;
+            let sym: mut BoundSymbol = this.symbols.at(cast<u64>(i)).some;
             let sym_full: string = if (sym is BoundSymbol.variable) {
                 sym.variable.full_name
             } else if (sym is BoundSymbol.function_sym) {
@@ -356,22 +382,22 @@ class BoundScope {
         this.remove_symbol_by_full_name(full_name);
         let c: mut i64 = 0;
         while (c < cast<i64>(this.children.size())) {
-            let child: mut BoundScope = cast<mut BoundScope>(this.children.at(cast<u64>(c)).some);
+            let child: mut BoundScope = this.children.at(cast<u64>(c)).some;
             child.remove_symbol_in_tree(full_name);
             c = c + 1;
         }
     }
 
-    fun find_child_by_name(this, name: string) -> Option<BoundScope> {
+    fun find_child_by_name(this, name: string) -> mut Option<mut BoundScope> {
         _utils.trace_enter("Enter find_child_by_name");
         let i: mut i64 = 0;
         while (i < cast<i64>(this.children.size())) {
             if (this.children.at(cast<u64>(i)).some.name == name) {
-                return new Option<BoundScope>.some(this.children.at(cast<u64>(i)).some);
+                return new Option<mut BoundScope>.some(this.children.at(cast<u64>(i)).some);
             }
             i = i + 1;
         }
-        return new Option<BoundScope>.none();
+        return new Option<mut BoundScope>.none();
     }
 }
 

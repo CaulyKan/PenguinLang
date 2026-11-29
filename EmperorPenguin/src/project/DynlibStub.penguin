@@ -24,6 +24,8 @@ class LibFile {
     text: string = "";
 }
 
+// M4 mutability note (consumer-side libmeta): the registries fill via
+// this.<field>.push(...) chains while loading; keep mut.
 class LibMeta {
     name: string = "";
     version: i64 = 0;
@@ -166,7 +168,7 @@ fun collect_instances(result: BoundCompilationUnit) -> _utils.List<string> {
 fun validate_lib_defs(result: BoundCompilationUnit) -> bool {
     let i: mut i64 = 0;
     while (i < cast<i64>(result.definitions.size())) {
-        let d: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+        let d: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
         if (d is BoundDefinition.initial_routine) {
             __builtin.eprintln("[EmperorPenguin Dynlib] Error: a .penguin-lib may not contain an initial{} routine");
             return false;

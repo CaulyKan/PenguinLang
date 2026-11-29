@@ -10,10 +10,12 @@ namespace emperor {
 class BuildScopesPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_build_scopes
@@ -35,7 +37,7 @@ class BuildScopesPass {
             } else {
                 top_level_def_scope(def, result.global_scope)
             };
-            let bound: Option<BoundDefinition> = this.bind_definition(def, bind_scope);
+            let bound: Option<mut BoundDefinition> = this.bind_definition(def, bind_scope);
             if (let b := bound.some) {
                 // Dyn-lib: defs declared in a loaded .penguin-lib's embedded source
                 // are emitted as declarations (extern) linked to the lib, never
@@ -68,7 +70,7 @@ class BuildScopesPass {
         }
     }
 
-    fun collect_shipped_fullnames(mut this, d: BoundDefinition, shipped: mut _utils.List<string>) {
+    fun collect_shipped_fullnames(mut this, d: mut BoundDefinition, shipped: mut _utils.List<string>) {
         if (d is BoundDefinition.function_def) {
             if (d.function_def.is_lib_export) { shipped.push(d.function_def.full_name); }
         } else if (d is BoundDefinition.class_def) {
@@ -85,7 +87,7 @@ class BuildScopesPass {
         }
     }
 
-    fun check_redef(mut this, d: BoundDefinition, shipped: _utils.List<string>) {
+    fun check_redef(mut this, d: mut BoundDefinition, shipped: _utils.List<string>) {
         let full: mut string = "";
         let is_lib: mut bool = false;
         if (d is BoundDefinition.function_def) {
@@ -115,7 +117,7 @@ class BuildScopesPass {
     }
 
     // True when a specialized def's mangled full_name is shipped by a loaded lib.
-    fun is_shipped_instance(this, d: BoundDefinition) -> bool {
+    fun is_shipped_instance(this, d: mut BoundDefinition) -> bool {
         if (cast<i64>(this.model.some.lib_instances.size()) == 0) { return false; }
         let full: mut string = "";
         if (d is BoundDefinition.class_def) { full = d.class_def.full_name; }
@@ -131,7 +133,7 @@ class BuildScopesPass {
 
     // True when the def is a lib-export declaration target (its body is not
     // bound/emitted here; the compiled symbol comes from a .penguin-lib).
-    fun is_lib_export_def(this, d: BoundDefinition) -> bool {
+    fun is_lib_export_def(this, d: mut BoundDefinition) -> bool {
         if (d is BoundDefinition.function_def) { return d.function_def.is_lib_export; }
         if (d is BoundDefinition.class_def) { return d.class_def.is_lib_export; }
         if (d is BoundDefinition.enum_def) { return d.enum_def.is_lib_export; }
@@ -148,7 +150,7 @@ class BuildScopesPass {
     // Monomorphize shipped-instance guard needs to know they are lib-sourced).
     // Top-level impl-for defs have their methods marked as well (libmeta v1
     // materializes them bodyless).
-    fun mark_lib_export(mut this, b: BoundDefinition) {
+    fun mark_lib_export(mut this, b: mut BoundDefinition) {
         let export_name: mut string = "?";
         if (b is BoundDefinition.function_def) { export_name = b.function_def.full_name; }
         else if (b is BoundDefinition.class_def) { export_name = b.class_def.full_name; }
@@ -181,7 +183,7 @@ class BuildScopesPass {
                 }
                 for (let id in c.interface_impls) {
                     if (id is BoundDefinition.impl_def) {
-                        let imp: BoundInterfaceImplementation = id.impl_def;
+                        let imp: mut BoundInterfaceImplementation = id.impl_def;
                         for (let imd in imp.methods) {
                             if (imd is BoundDefinition.function_def) {
                                 let imf: mut BoundFunctionDefinition = imd.function_def;
@@ -208,7 +210,7 @@ class BuildScopesPass {
                 }
                 for (let eid in e.interface_impls) {
                     if (eid is BoundDefinition.impl_def) {
-                        let eimp: BoundInterfaceImplementation = eid.impl_def;
+                        let eimp: mut BoundInterfaceImplementation = eid.impl_def;
                         for (let eimd in eimp.methods) {
                             if (eimd is BoundDefinition.function_def) {
                                 let eimf: mut BoundFunctionDefinition = eimd.function_def;
@@ -233,7 +235,7 @@ class BuildScopesPass {
                 }
                 for (let iid in iface.interface_impls) {
                     if (iid is BoundDefinition.impl_def) {
-                        let iimp: BoundInterfaceImplementation = iid.impl_def;
+                        let iimp: mut BoundInterfaceImplementation = iid.impl_def;
                         for (let iimd in iimp.methods) {
                             if (iimd is BoundDefinition.function_def) {
                                 let iimf: mut BoundFunctionDefinition = iimd.function_def;
@@ -261,7 +263,7 @@ class BuildScopesPass {
         }
     }
 
-    fun bind_definition(mut this, def: Definition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_definition(mut this, def: mut Definition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_definition");
         if (def is Definition.function_def) {
             return this.bind_function_def(def.function_def, scope);
@@ -295,21 +297,21 @@ class BuildScopesPass {
             // shapes the RTL desugar did not transform (e.g. ports in places
             // desugar does not reach) — reported explicitly, never dropped.
             if (!this.model.some.require_coroutine("port declaration '" + def.port_def.name + "'", def.port_def.location)) {
-                return new Option<BoundDefinition>.none();
+                return new Option<mut BoundDefinition>.none();
             }
             this.model.some.report_error(new ErrorCode.E_WIRING(),
                 "port declaration '" + def.port_def.name + "' is not supported at this position",
                 def.port_def.location);
-            return new Option<BoundDefinition>.none();
+            return new Option<mut BoundDefinition>.none();
         }
         if (def is Definition.construct_def) {
             if (!this.model.some.require_coroutine("construct block", def.construct_def.location)) {
-                return new Option<BoundDefinition>.none();
+                return new Option<mut BoundDefinition>.none();
             }
             this.model.some.report_error(new ErrorCode.E_WIRING(),
                 "construct blocks are not supported at this position",
                 def.construct_def.location);
-            return new Option<BoundDefinition>.none();
+            return new Option<mut BoundDefinition>.none();
         }
         if (def is Definition.global_var) {
             return this.bind_global_var_def(def.global_var, scope);
@@ -329,19 +331,19 @@ class BuildScopesPass {
             // unit.definitions[i] <-> result.definitions[i] iteration stays
             // aligned.
             let placeholder: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(def.meta_class_def.name, def.meta_class_def.name);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder));
         }
         if (def is Definition.meta_if_def) {
-            let r: mut BoundMetaIfDefinition = new BoundMetaIfDefinition(new Option<Definition>.some(new Definition.meta_if_def(def.meta_if_def)), def.meta_if_def.location);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_if_def(r));
+            let r: mut BoundMetaIfDefinition = new BoundMetaIfDefinition(new Option<mut Definition>.some(new Definition.meta_if_def(def.meta_if_def)), def.meta_if_def.location);
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_if_def(r));
         }
         if (def is Definition.meta_for_def) {
-            let r: mut BoundMetaForDefinition = new BoundMetaForDefinition(new Option<Definition>.some(new Definition.meta_for_def(def.meta_for_def)), def.meta_for_def.location);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_for_def(r));
+            let r: mut BoundMetaForDefinition = new BoundMetaForDefinition(new Option<mut Definition>.some(new Definition.meta_for_def(def.meta_for_def)), def.meta_for_def.location);
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_for_def(r));
         }
         if (def is Definition.meta_while_def) {
-            let r: mut BoundMetaWhileDefinition = new BoundMetaWhileDefinition(new Option<Definition>.some(new Definition.meta_while_def(def.meta_while_def)), def.meta_while_def.location);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_while_def(r));
+            let r: mut BoundMetaWhileDefinition = new BoundMetaWhileDefinition(new Option<mut Definition>.some(new Definition.meta_while_def(def.meta_while_def)), def.meta_while_def.location);
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_while_def(r));
         }
         if (def is Definition.meta_call_def) {
             if (def.meta_call_def.call.is_some()) {
@@ -351,10 +353,10 @@ class BuildScopesPass {
                 // would fail the mut-this receiver check).
                 let m: mut SemanticModel = this.model.some;
                 let r: mut BoundMetaCallDefinition = new BoundMetaCallDefinition(m.bind_expressions_pass.bind_expression(def.meta_call_def.call.some, scope), def.meta_call_def.location);
-                return new Option<BoundDefinition>.some(new BoundDefinition.meta_call_def(r));
+                return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_call_def(r));
             }
-            let r: mut BoundMetaCallDefinition = new BoundMetaCallDefinition(new Option<BoundExpression>.none(), def.meta_call_def.location);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_call_def(r));
+            let r: mut BoundMetaCallDefinition = new BoundMetaCallDefinition(new Option<mut BoundExpression>.none(), def.meta_call_def.location);
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_call_def(r));
         }
         if (def is Definition.specializing_def) {
             return this.bind_specializing_def(def.specializing_def, scope);
@@ -378,9 +380,9 @@ class BuildScopesPass {
                 }
             }
             let placeholder: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(def.using_def.name, def.using_def.name);
-            return new Option<BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder));
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
 
     // #specializing: compile the block into a meta (#fun) callback and register it
@@ -389,13 +391,13 @@ class BuildScopesPass {
     // statement in the body becomes `emperor.penguin_meta_activate_impl(<slot>)`.
     // Returns a placeholder BoundMetaFunctionDefinition so the pass loops'
     // unit.definitions[i] <-> result.definitions[i] alignment is preserved.
-    fun bind_specializing_def(mut this, def: SpecializingDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_specializing_def(mut this, def: mut SpecializingDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_specializing_def");
-        if (def.target_type_spec.is_none()) { return new Option<BoundDefinition>.none(); }
-        let ts: TypeSpecifier = def.target_type_spec.some;
+        if (def.target_type_spec.is_none()) { return new Option<mut BoundDefinition>.none(); }
+        let ts: mut TypeSpecifier = def.target_type_spec.some;
         // Find the target template's AST definition to read its template params.
-        let tmpl: Option<Definition> = this.model.some.monomorphize_pass.find_ast_def_by_name(this.model.some.ast_definitions, ts.name);
-        let mut tmpl_decl = new Option<TemplateDeclaration>.none();
+        let tmpl: mut Option<mut Definition> = this.model.some.monomorphize_pass.find_ast_def_by_name(this.model.some.ast_definitions, ts.name);
+        let mut tmpl_decl = new Option<mut TemplateDeclaration>.none();
         if (tmpl.is_some()) {
             if (tmpl.some is Definition.class_def) { tmpl_decl = tmpl.some.class_def.template_decl; }
             if (tmpl.some is Definition.enum_def) { tmpl_decl = tmpl.some.enum_def.template_decl; }
@@ -421,8 +423,8 @@ class BuildScopesPass {
         }
         let ret_ts: mut TypeSpecifier = new TypeSpecifier();
         ret_ts.name = "i64";
-        bmf.return_type = new Option<TypeSpecifier>.some(ret_ts);
-        bmf.location = def.location;
+        bmf.return_type = new Option<mut TypeSpecifier>.some(ret_ts);
+        bmf.location = def.location.mutable_copy();
         // Transform the body: impl statements → activate calls, keep everything
         // else (if/else conditions, #error/#warn, other expressions) as text, then
         // re-parse into a code block so it round-trips through the meta JIT.
@@ -432,7 +434,7 @@ class BuildScopesPass {
             bmf.body = body_block;
         } else {
             this.model.some.report_error(new ErrorCode.E_META(), "#specializing body could not be parsed: " + body_text, def.location);
-            return new Option<BoundDefinition>.none();
+            return new Option<mut BoundDefinition>.none();
         }
         // Collect impl fragments (slot order) for injection.
         let info: mut SpecializingBlockInfo = new SpecializingBlockInfo();
@@ -459,7 +461,7 @@ class BuildScopesPass {
         }
         info.target_name = tgt;
         info.bmf = bmf;
-        info.location = def.location;
+        info.location = def.location.mutable_copy();
         for (let frag in def.impl_fragments) {
             info.impl_fragments.push(new Definition.impl_def(frag));
         }
@@ -473,13 +475,13 @@ class BuildScopesPass {
         if (!dup) {
             this.model.some.specializing_blocks.push(info);
         }
-        return new Option<BoundDefinition>.some(new BoundDefinition.meta_function_def(bmf));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(bmf));
     }
 
     // Resolve a TypeSpecifier (possibly qualified: `_utils.List`) to its scope
     // symbol. Plain lookup_type_in_scope only matches the bare name in the
     // current scope chain; a qualified spec needs resolve_qualified.
-    fun lookup_type_spec_symbol(this, ts: TypeSpecifier, scope: BoundScope) -> Option<BoundSymbol> {
+    fun lookup_type_spec_symbol(this, ts: mut TypeSpecifier, scope: mut BoundScope) -> mut Option<mut BoundSymbol> {
         if (cast<i64>(ts.qualified_parts.size()) == 0) {
             return scope.lookup_type_in_scope(ts.name);
         }
@@ -508,14 +510,14 @@ class BuildScopesPass {
     // Render a #specializing block body as penguin text, replacing each `impl`
     // statement with `emperor.penguin_meta_activate_impl(<slot>);` and recursing
     // into if/else branches (so an impl inside any taken branch activates).
-    fun specializing_body_to_text(this, body: _utils.List<Expression>) -> string {
+    fun specializing_body_to_text(this, body: _utils.List<mut Expression>) -> string {
         // Top-level callback body: the return type is i64 (the stub trampoline
         // returns i64) and pass 9 requires every non-void path to return, so fall
         // through to 0. Branch bodies (below) must NOT return early.
         return this.specializing_body_to_text_inner(body) + "return 0;\n";
     }
 
-    fun specializing_body_to_text_inner(this, body: _utils.List<Expression>) -> string {
+    fun specializing_body_to_text_inner(this, body: _utils.List<mut Expression>) -> string {
         let mut sb = new StringBuilder();
         for (let e in body) {
             sb.append(this.specializing_expr_to_text(e));
@@ -524,7 +526,7 @@ class BuildScopesPass {
         return sb.to_string();
     }
 
-    fun specializing_expr_to_text(this, e: Expression) -> string {
+    fun specializing_expr_to_text(this, e: mut Expression) -> string {
         if (e is Expression.specializing_impl) {
             return "emperor.penguin_meta_activate_impl(" + cast<string>(e.specializing_impl.slot) + ");";
         }
@@ -542,7 +544,7 @@ class BuildScopesPass {
     // Render an if/else branch (a code block, or a bare expression) to text,
     // recursing so impl statements inside any taken branch activate. Uses the
     // INNER renderer (no trailing `return 0;`).
-    fun specializing_branch_to_text(this, e: Expression) -> string {
+    fun specializing_branch_to_text(this, e: mut Expression) -> string {
         if (e is Expression.code_block) {
             return "{\n" + this.specializing_body_to_text_inner(this.code_block_statements(e.code_block)) + "}";
         }
@@ -550,8 +552,8 @@ class BuildScopesPass {
     }
 
     // The statements of a code block expression (if/else branches are CodeBlocks).
-    fun code_block_statements(this, e: CodeBlockExpression) -> _utils.List<Expression> {
-        let result: mut _utils.List<Expression> = new _utils.List<Expression>();
+    fun code_block_statements(this, e: mut CodeBlockExpression) -> _utils.List<mut Expression> {
+        let result: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
         for (let st in e.statements) {
             if (st is Statement.expression) {
                 if (let ex := st.expression.expression.some) {
@@ -571,18 +573,18 @@ class BuildScopesPass {
     }
 
     // Parse a fragment of penguin source into a code block expression.
-    fun parse_code_block_text(this, text: string, loc: SourceLocation) -> Option<Expression> {
+    fun parse_code_block_text(this, text: string, loc: SourceLocation) -> mut Option<mut Expression> {
         let lex: Lexer = new Lexer("{\n" + text + "\n}", "<specializing>");
         let toks: _utils.List<Token> = lex.tokenize();
         let p: Parser = new Parser(toks);
-        let node: Expression = p.parse_codeBlockExpression();
+        let node: mut Expression = p.parse_codeBlockExpression();
         if (!p.has_errors()) {
-            return new Option<Expression>.some(node);
+            return new Option<mut Expression>.some(node);
         }
-        return new Option<Expression>.none();
+        return new Option<mut Expression>.none();
     }
 
-    fun extract_template_params(this, template_decl: Option<TemplateDeclaration>, generic_params: mut _utils.List<string>) {
+    fun extract_template_params(this, template_decl: Option<mut TemplateDeclaration>, generic_params: mut _utils.List<string>) {
         _utils.trace_enter("Enter extract_template_params");
         if (let td := template_decl.some) {
             for (let param in td.parameters) {
@@ -593,7 +595,7 @@ class BuildScopesPass {
 
     // req5: collect the names of non-type (value) template params (e.g. N in
     // #template<N:i32> class A) so specialization can substitute them -> constants.
-    fun extract_value_param_names(this, template_decl: Option<TemplateDeclaration>, names: mut _utils.List<string>) {
+    fun extract_value_param_names(this, template_decl: Option<mut TemplateDeclaration>, names: mut _utils.List<string>) {
         if (let td := template_decl.some) {
             for (let param in td.parameters) {
                 if (param.is_value_param) {
@@ -603,7 +605,7 @@ class BuildScopesPass {
         }
     }
 
-    fun bind_function_def(mut this, def: FunctionDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_function_def(mut this, def: mut FunctionDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_function_def");
         let full_name: string = scope.full_name + "." + def.name;
         let result: mut BoundFunctionDefinition = new BoundFunctionDefinition(def.name, full_name, def.is_extern, def.is_pure, def.is_new, def.is_extern);
@@ -615,8 +617,8 @@ class BuildScopesPass {
         // __builtin.__array_* intrinsics) still need their scope so the
         // generic type params resolve in the signature.
         if (!def.is_extern) {
-            let func_scope: mut BoundScope = new BoundScope(new ScopeKind.FunctionScope(), def.name, full_name + ".<body>", new Option<BoundScope>.some(scope));
-            result.scope = new Option<BoundScope>.some(func_scope);
+            let func_scope: mut BoundScope = new BoundScope(new ScopeKind.FunctionScope(), def.name, full_name + ".<body>", new Option<mut BoundScope>.some(scope));
+            result.scope = new Option<mut BoundScope>.some(func_scope);
             // Register generic type params in function scope so parameter/return types
             // can resolve them (mirrors bind_class_def). Without this, resolving a
             // type like `T` inside `#template(T: type) fun identity(x: T) -> T` fails.
@@ -626,7 +628,7 @@ class BuildScopesPass {
                     let pt: mut BoundType = new BoundType();
                     pt.kind = new TypeKind.ClassKind();
                     let dummy_def: mut BoundClassDefinition = new BoundClassDefinition(param_name, full_name + "." + param_name);
-                    pt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
+                    pt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
                     param_sym.bound_type = pt;
                     func_scope.add_symbol(new BoundSymbol.type_sym(param_sym));
                 }
@@ -637,8 +639,8 @@ class BuildScopesPass {
         sym.is_static = result.is_static;
         sym.is_pure = def.is_pure;
         sym.is_new = def.is_new;
-        sym.location = def.location;
-        result.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        sym.location = def.location.mutable_copy();
+        result.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
         result.is_exported = def.is_exported;
         if (cast<i64>(result.generic_params.size()) > 0) {
             result.is_generic_template = true;
@@ -646,7 +648,7 @@ class BuildScopesPass {
         // The unambiguous AST handle (see BoundFunctionDefinition.ast_source):
         // bare-name AST lookups mis-resolve same-named methods of different
         // classes (map/filter/... on every iterator class).
-        result.ast_source = new Option<Definition>.some(new Definition.function_def(def));
+        result.ast_source = new Option<mut Definition>.some(new Definition.function_def(def));
         // Compiler-known native-array intrinsics: declaration-only functions
         // whose bodies IRGenerator lowers to the array instructions / extern
         // call. Match the SHORT name (the file namespace prefixes full_name,
@@ -662,10 +664,10 @@ class BuildScopesPass {
         // arguments, nothing for primitives/functions.
         if (def.name == "__gc_promote") { result.array_intrinsic = "gc_promote"; }
         scope.add_symbol(new BoundSymbol.function_sym(sym));
-        return new Option<BoundDefinition>.some(new BoundDefinition.function_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.function_def(result));
     }
 
-    fun bind_meta_function_def(mut this, def: MetaFunctionDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_meta_function_def(mut this, def: mut MetaFunctionDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_meta_function_def");
         let full_name: string = scope.full_name + "." + def.name;
         let result: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(def.name, full_name);
@@ -674,14 +676,14 @@ class BuildScopesPass {
         }
         result.return_type = def.return_type;
         result.body = def.body;
-        result.location = def.location;
+        result.location = def.location.mutable_copy();
         let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol(def.name, full_name);
         sym.is_meta = true;
-        sym.location = def.location;
-        result.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        sym.location = def.location.mutable_copy();
+        result.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
         scope.add_symbol(new BoundSymbol.function_sym(sym));
         this.model.some.meta_function_defs.push(result);
-        return new Option<BoundDefinition>.some(new BoundDefinition.meta_function_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(result));
     }
 
     // ===== E5 RTL desugar (AST-level; runs before any binding) =====
@@ -712,17 +714,17 @@ class BuildScopesPass {
         if (!this.model.some.enable_coroutine) {
             return;
         }
-        let rebuilt: mut _utils.List<Definition> = new _utils.List<Definition>();
+        let rebuilt: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
         let i: mut i64 = 0;
         while (i < cast<i64>(unit.definitions.size())) {
-            let def: Definition = unit.definitions.at(cast<u64>(i)).some;
+            let def: mut Definition = unit.definitions.at(cast<u64>(i)).some;
             if (def is Definition.construct_def) {
                 // Batch 3.4 (class ⑤): per-file construct numbering keyed by
                 // the construct def's OWN source file (a user-written def — it
                 // carries source_file; the batch-1.3 defect was keying on the
                 // DESUGARED defs, which have none).
                 let idx: i64 = next_synth_counter(this.model.some.construct_counter, def.construct_def.source_file);
-                let parts: _utils.List<Definition> = this.split_top_construct(def.construct_def, idx);
+                let parts: _utils.List<mut Definition> = this.split_top_construct(def.construct_def, idx);
                 let pi: mut i64 = 0;
                 while (pi < cast<i64>(parts.size())) {
                     rebuilt.push(parts.at(cast<u64>(pi)).some);
@@ -742,16 +744,16 @@ class BuildScopesPass {
         unit.definitions = rebuilt;
     }
 
-    fun desugar_namespace_rtl(mut this, ns: NamespaceDefinition) {
-        let rebuilt: mut _utils.List<Definition> = new _utils.List<Definition>();
+    fun desugar_namespace_rtl(mut this, ns: mut NamespaceDefinition) {
+        let rebuilt: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
         let i: mut i64 = 0;
         while (i < cast<i64>(ns.children.size())) {
-            let child: Definition = ns.children.at(cast<u64>(i)).some;
+            let child: mut Definition = ns.children.at(cast<u64>(i)).some;
             if (child is Definition.construct_def) {
                 // Batch 3.4 (class ⑤): same per-file construct numbering as
                 // desugar_rtl_defs (the namespace child's own source file).
                 let idx: i64 = next_synth_counter(this.model.some.construct_counter, child.construct_def.source_file);
-                let parts: _utils.List<Definition> = this.split_top_construct(child.construct_def, idx);
+                let parts: _utils.List<mut Definition> = this.split_top_construct(child.construct_def, idx);
                 let pi: mut i64 = 0;
                 while (pi < cast<i64>(parts.size())) {
                     rebuilt.push(parts.at(cast<u64>(pi)).some);
@@ -772,10 +774,10 @@ class BuildScopesPass {
     }
 
     // A class field's declared type specifier, by field name.
-    fun find_class_field_spec(mut this, cls: ClassDefinition, field_name: string) -> Option<TypeSpecifier> {
+    fun find_class_field_spec(mut this, cls: mut ClassDefinition, field_name: string) -> mut Option<mut TypeSpecifier> {
         let fmi: mut i64 = 0;
         while (fmi < cast<i64>(cls.members.size())) {
-            let cm: Definition = cls.members.at(cast<u64>(fmi)).some;
+            let cm: mut Definition = cls.members.at(cast<u64>(fmi)).some;
             if (cm is Definition.class_field) {
                 if (cm.class_field.name == field_name) {
                     return cm.class_field.type_spec;
@@ -783,36 +785,36 @@ class BuildScopesPass {
             }
             fmi = fmi + 1;
         }
-        return new Option<TypeSpecifier>.none();
+        return new Option<mut TypeSpecifier>.none();
     }
 
     // Stdlib channel classes: a hoisted let / class field of one of these
     // types used as a connect source binds DIRECTLY (channels are their own
     // wiring objects) — not an implicit net. (User channel classes are
     // caught by the bind-time channel-like check instead.)
-    fun is_known_channel_spec(this, ts: TypeSpecifier) -> bool {
+    fun is_known_channel_spec(this, ts: mut TypeSpecifier) -> bool {
         let n: string = ts.name;
         return n == "Fifo" || n == "LatestChannel" || n == "MergeChannel" || n == "MultiInput"
             || n == "Event" || n == "_Fanout" || n == "_LateSource" || n == "ConstantSource" || n == "_NeverSource";
     }
 
     // Split one top-level construct into [globals..., net hubs..., hidden function].
-    fun split_top_construct(mut this, cd: ConstructDefinition, idx: i64) -> _utils.List<Definition> {
-        let out: mut _utils.List<Definition> = new _utils.List<Definition>();
-        let stmts: mut _utils.List<Statement> = new _utils.List<Statement>();
+    fun split_top_construct(mut this, cd: mut ConstructDefinition, idx: i64) -> _utils.List<mut Definition> {
+        let out: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+        let stmts: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
         // Hoisted-let bookkeeping for the variable-net pre-scan: (name,
         // mut-ness, payload specifier).
         let hoisted_names: mut _utils.List<string> = new _utils.List<string>();
         let hoisted_mut: mut _utils.List<bool> = new _utils.List<bool>();
-        let hoisted_specs: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+        let hoisted_specs: mut _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
         if (let body := cd.body.some) {
             if (body is Expression.code_block) {
-                let block: CodeBlockExpression = body.code_block;
+                let block: mut CodeBlockExpression = body.code_block;
                 let si: mut i64 = 0;
                 while (si < cast<i64>(block.statements.size())) {
-                    let s: Statement = block.statements.at(cast<u64>(si)).some;
+                    let s: mut Statement = block.statements.at(cast<u64>(si)).some;
                     if (s is Statement.let_decl) {
-                        let ld: LetDeclarationStatement = s.let_decl;
+                        let ld: mut LetDeclarationStatement = s.let_decl;
                         if (ld.type_spec.is_none()) {
                             this.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                                 "construct-block lets must carry an explicit type annotation (they hoist to top-level variables): 'let " + ld.variable_name + " : <type> = ...'",
@@ -822,7 +824,7 @@ class BuildScopesPass {
                             gvar.type_spec = ld.type_spec;
                             gvar.initializer = ld.initializer;
                             gvar.is_mutable = ld.is_mutable;
-                            gvar.location = ld.location;
+                            gvar.location = ld.location.mutable_copy();
                             // Same file namespace as the construct itself —
                             // the hoisted variable must sit next to the file's
                             // other top-level lets so initials see it.
@@ -849,9 +851,9 @@ class BuildScopesPass {
         let netted_here: mut _utils.List<string> = new _utils.List<string>();
         let ci: mut i64 = 0;
         while (ci < cast<i64>(stmts.size())) {
-            let s2: Statement = stmts.at(cast<u64>(ci)).some;
+            let s2: mut Statement = stmts.at(cast<u64>(ci)).some;
             if (s2 is Statement.connect_stmt) {
-                let conn: ConnectStatement = s2.connect_stmt;
+                let conn: mut ConnectStatement = s2.connect_stmt;
                 if (conn.source.is_some() && conn.source.some is Expression.identifier) {
                     let vname: string = conn.source.some.identifier.name;
                     let found: mut i64 = -1;
@@ -880,10 +882,10 @@ class BuildScopesPass {
                                 let net_n: i64 = next_synth_counter(this.model.some.variable_net_counter, cd.source_file);
                                 let hub_name: string = "__net_" + synth_name_file_tag(cd.source_file) + "_" + cast<string>(net_n) + "_" + vname;
                                 let hub: mut GlobalVariableDefinition = new GlobalVariableDefinition(hub_name);
-                                hub.type_spec = new Option<TypeSpecifier>.some(this.mk_fanout_spec(hoisted_specs.at(cast<u64>(found)).some));
-                                hub.initializer = new Option<Expression>.some(this.mk_fanout_new(hoisted_specs.at(cast<u64>(found)).some));
+                                hub.type_spec = new Option<mut TypeSpecifier>.some(this.mk_fanout_spec(hoisted_specs.at(cast<u64>(found)).some));
+                                hub.initializer = new Option<mut Expression>.some(this.mk_fanout_new(hoisted_specs.at(cast<u64>(found)).some));
                                 hub.is_mutable = true;
-                                hub.location = conn.location;
+                                hub.location = conn.location.mutable_copy();
                                 hub.source_file = cd.source_file;
                                 out.push(new Definition.global_var(hub));
                                 this.model.some.pending_net_var.push(vname);
@@ -903,8 +905,8 @@ class BuildScopesPass {
         let fn: mut FunctionDefinition = new FunctionDefinition("__construct_" + synth_name_file_tag(cd.source_file) + "_" + cast<string>(idx));
         let body_block: mut CodeBlockExpression = new CodeBlockExpression();
         body_block.statements = stmts;
-        fn.body = new Option<Expression>.some(new Expression.code_block(body_block));
-        fn.location = cd.location;
+        fn.body = new Option<mut Expression>.some(new Expression.code_block(body_block));
+        fn.location = cd.location.mutable_copy();
         fn.source_file = cd.source_file;
         out.push(new Definition.function_def(fn));
         return out;
@@ -912,8 +914,8 @@ class BuildScopesPass {
 
     // `mut __builtin._Fanout<<payload>>` (payload mutability stripped — the
     // hub owns its storage).
-    fun mk_fanout_spec(mut this, payload: TypeSpecifier) -> TypeSpecifier {
-        let plain: TypeSpecifier = this.strip_spec_mutability(payload);
+    fun mk_fanout_spec(mut this, payload: mut TypeSpecifier) -> mut TypeSpecifier {
+        let plain: mut TypeSpecifier = this.strip_spec_mutability(payload);
         let ts: mut TypeSpecifier = new TypeSpecifier();
         ts.qualified_parts.push("__builtin");
         ts.name = "_Fanout";
@@ -923,7 +925,7 @@ class BuildScopesPass {
     }
 
     // `new __builtin._Fanout<<payload>>()`.
-    fun mk_fanout_new(mut this, payload: TypeSpecifier) -> Expression {
+    fun mk_fanout_new(mut this, payload: mut TypeSpecifier) -> mut Expression {
         let ne: mut NewExpression = new NewExpression();
         ne.type_name = "__builtin._Fanout";
         ne.generic_args.push(this.strip_spec_mutability(payload));
@@ -932,7 +934,7 @@ class BuildScopesPass {
 
     // A shallow copy of a type specifier with top-level mutability stripped
     // (generic args are shared — they are not mutated afterwards).
-    fun strip_spec_mutability(mut this, ts: TypeSpecifier) -> TypeSpecifier {
+    fun strip_spec_mutability(mut this, ts: mut TypeSpecifier) -> mut TypeSpecifier {
         let c: mut TypeSpecifier = new TypeSpecifier();
         c.name = ts.name;
         c.is_mutable = false;
@@ -964,11 +966,11 @@ class BuildScopesPass {
     }
 
     // Transform one class body in place (ports/initial/construct members).
-    fun desugar_class_rtl(mut this, cls: ClassDefinition) {
+    fun desugar_class_rtl(mut this, cls: mut ClassDefinition) {
         let has_rtl: mut bool = false;
         let mi: mut i64 = 0;
         while (mi < cast<i64>(cls.members.size())) {
-            let m: Definition = cls.members.at(cast<u64>(mi)).some;
+            let m: mut Definition = cls.members.at(cast<u64>(mi)).some;
             if (m is Definition.port_def || m is Definition.construct_def || m is Definition.initial_routine) {
                 has_rtl = true;
             }
@@ -982,7 +984,7 @@ class BuildScopesPass {
         if (!this.model.some.enable_coroutine) {
             let gi: mut i64 = 0;
             while (gi < cast<i64>(cls.members.size())) {
-                let gm: Definition = cls.members.at(cast<u64>(gi)).some;
+                let gm: mut Definition = cls.members.at(cast<u64>(gi)).some;
                 if (gm is Definition.port_def) {
                     this.model.some.require_coroutine("port declaration '" + gm.port_def.name + "'", gm.port_def.location);
                 } else if (gm is Definition.construct_def) {
@@ -995,14 +997,14 @@ class BuildScopesPass {
             return;
         }
 
-        let new_members: mut _utils.List<Definition> = new _utils.List<Definition>();
-        let ports: mut _utils.List<PortDefinition> = new _utils.List<PortDefinition>();
-        let ctor_stmts: mut _utils.List<Statement> = new _utils.List<Statement>();
+        let new_members: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+        let ports: mut _utils.List<mut PortDefinition> = new _utils.List<mut PortDefinition>();
+        let ctor_stmts: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
         let initial_count: mut i64 = 0;
         let construct_count: mut i64 = 0;
         let ci: mut i64 = 0;
         while (ci < cast<i64>(cls.members.size())) {
-            let m: Definition = cls.members.at(cast<u64>(ci)).some;
+            let m: mut Definition = cls.members.at(cast<u64>(ci)).some;
             if (m is Definition.port_def) {
                 ports.push(m.port_def);
             } else if (m is Definition.initial_routine) {
@@ -1013,7 +1015,7 @@ class BuildScopesPass {
                 this_p.is_this = true;
                 fn.parameters.push(this_p);
                 fn.body = m.initial_routine.body;
-                fn.location = m.initial_routine.location;
+                fn.location = m.initial_routine.location.mutable_copy();
                 // Batch 3.4 (class ⑤, the batch-1.3 defect A root): the
                 // DESUGARED def inherits the owning class's source file, so
                 // the body-binding file attribution (index_current_file) —
@@ -1031,7 +1033,7 @@ class BuildScopesPass {
                 this_p2.is_this = true;
                 fn.parameters.push(this_p2);
                 fn.body = m.construct_def.body;
-                fn.location = m.construct_def.location;
+                fn.location = m.construct_def.location.mutable_copy();
                 // Same attribution fix as __initial_<i> above.
                 fn.source_file = cls.source_file;
                 new_members.push(new Definition.function_def(fn));
@@ -1048,19 +1050,19 @@ class BuildScopesPass {
         let netted_fields: mut _utils.List<string> = new _utils.List<string>();
         let smi: mut i64 = 0;
         while (smi < cast<i64>(new_members.size())) {
-            let fm: Definition = new_members.at(cast<u64>(smi)).some;
+            let fm: mut Definition = new_members.at(cast<u64>(smi)).some;
             if (fm is Definition.function_def) {
                 if (string_find(fm.function_def.name, "__class_construct_") == 0) {
                     if (let fbody := fm.function_def.body.some) {
                         if (fbody is Expression.code_block) {
-                            let fblk: CodeBlockExpression = fbody.code_block;
+                            let fblk: mut CodeBlockExpression = fbody.code_block;
                             let fi2: mut i64 = 0;
                             while (fi2 < cast<i64>(fblk.statements.size())) {
-                                let fs: Statement = fblk.statements.at(cast<u64>(fi2)).some;
+                                let fs: mut Statement = fblk.statements.at(cast<u64>(fi2)).some;
                                 if (fs is Statement.connect_stmt) {
-                                    let fconn: ConnectStatement = fs.connect_stmt;
+                                    let fconn: mut ConnectStatement = fs.connect_stmt;
                                     if (fconn.source.is_some() && fconn.source.some is Expression.member_access) {
-                                        let fma: MemberAccessExpression = fconn.source.some.member_access;
+                                        let fma: mut MemberAccessExpression = fconn.source.some.member_access;
                                         if (fma.base_expr.is_some() && fma.base_expr.some is Expression.identifier) {
                                             if (fma.base_expr.some.identifier.name == "this") {
                                                 let is_port_name: mut bool = false;
@@ -1070,7 +1072,7 @@ class BuildScopesPass {
                                                     ppi = ppi + 1;
                                                 }
                                                 if (!is_port_name) {
-                                                    let field_spec: Option<TypeSpecifier> = this.find_class_field_spec(cls, fma.member_name);
+                                                    let field_spec: Option<mut TypeSpecifier> = this.find_class_field_spec(cls, fma.member_name);
                                                     if (field_spec.is_some() && !this.is_known_channel_spec(field_spec.some)) {
                                                         let dupf: mut bool = false;
                                                         let dfi: mut i64 = 0;
@@ -1091,9 +1093,9 @@ class BuildScopesPass {
                                                                 let net_n2: i64 = next_synth_counter(this.model.some.variable_net_counter, cls.source_file);
                                                                 let hub_name2: string = "__net_" + synth_name_file_tag(cls.source_file) + "_" + cast<string>(net_n2) + "_" + fma.member_name;
                                                                 let hub_field: mut ClassFieldDefinition = new ClassFieldDefinition(hub_name2);
-                                                                hub_field.type_spec = new Option<TypeSpecifier>.some(this.mk_fanout_spec(field_spec.some));
-                                                                hub_field.initializer = new Option<Expression>.some(this.mk_fanout_new(field_spec.some));
-                                                                hub_field.location = fconn.location;
+                                                                hub_field.type_spec = new Option<mut TypeSpecifier>.some(this.mk_fanout_spec(field_spec.some));
+                                                                hub_field.initializer = new Option<mut Expression>.some(this.mk_fanout_new(field_spec.some));
+                                                                hub_field.location = fconn.location.mutable_copy();
                                                                 new_members.push(new Definition.class_field(hub_field));
                                                                 this.model.some.pending_net_var.push(fma.member_name);
                                                                 this.model.some.pending_net_hub.push(hub_name2);
@@ -1119,7 +1121,7 @@ class BuildScopesPass {
         // affects the class's own layout, not semantics).
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ports.size())) {
-            let p: PortDefinition = ports.at(cast<u64>(pi)).some;
+            let p: mut PortDefinition = ports.at(cast<u64>(pi)).some;
             if (p.type_spec.is_none()) {
                 this.model.some.report_error(new ErrorCode.E_WIRING(),
                     "port '" + p.name + "' must declare a payload type (input x : <type>)",
@@ -1146,9 +1148,9 @@ class BuildScopesPass {
         let ii: mut i64 = 0;
         while (ii < initial_count) {
             let spawn: mut SpawnAsyncExpression = new SpawnAsyncExpression();
-            spawn.expression = new Option<Expression>.some(this.mk_this_call_expr("__initial_" + cast<string>(ii)));
+            spawn.expression = new Option<mut Expression>.some(this.mk_this_call_expr("__initial_" + cast<string>(ii)));
             let es: mut ExpressionStatement = new ExpressionStatement();
-            es.expression = new Option<Expression>.some(new Expression.spawn_async(spawn));
+            es.expression = new Option<mut Expression>.some(new Expression.spawn_async(spawn));
             ctor_stmts.push(new Statement.expression(es));
             ii = ii + 1;
         }
@@ -1158,7 +1160,7 @@ class BuildScopesPass {
             let user_ctor_idx: mut i64 = -1;
             let ui: mut i64 = 0;
             while (ui < cast<i64>(new_members.size())) {
-                let m2: Definition = new_members.at(cast<u64>(ui)).some;
+                let m2: mut Definition = new_members.at(cast<u64>(ui)).some;
                 if (m2 is Definition.function_def) {
                     if (m2.function_def.is_new) { user_ctor_idx = ui; }
                 }
@@ -1185,7 +1187,7 @@ class BuildScopesPass {
                 ctor.parameters.push(this_p3);
                 let blk2: mut CodeBlockExpression = new CodeBlockExpression();
                 blk2.statements = ctor_stmts;
-                ctor.body = new Option<Expression>.some(new Expression.code_block(blk2));
+                ctor.body = new Option<mut Expression>.some(new Expression.code_block(blk2));
                 // Batch 3.4 (class ⑤): same attribution fix as __initial_<i> —
                 // the synthesized constructor's body mints the initial-spawn
                 // ctx classes, which must attribute to the class's file.
@@ -1200,14 +1202,14 @@ class BuildScopesPass {
     // backing-channel default (ConstantSource(default) / _NeverSource /
     // _Fanout). Runs as a field default in the ctor prologue — before the
     // ctor body's seeds/construct calls/spawns.
-    fun synthesize_port_field(mut this, p: PortDefinition) -> ClassFieldDefinition {
+    fun synthesize_port_field(mut this, p: mut PortDefinition) -> ClassFieldDefinition {
         let field: mut ClassFieldDefinition = new ClassFieldDefinition(p.name);
         let ts: mut TypeSpecifier = new TypeSpecifier();
         ts.qualified_parts.push("__builtin");
         ts.name = "IChannel";
         ts.generic_args.push(p.type_spec.some);
         ts.is_mutable = true;
-        field.type_spec = new Option<TypeSpecifier>.some(ts);
+        field.type_spec = new Option<mut TypeSpecifier>.some(ts);
         let ne: mut NewExpression = new NewExpression();
         if (p.is_input) {
             if (p.default_expr.is_some()) {
@@ -1220,8 +1222,8 @@ class BuildScopesPass {
             ne.type_name = "__builtin._Fanout";
         }
         ne.generic_args.push(p.type_spec.some);
-        field.initializer = new Option<Expression>.some(new Expression.new_expr(ne));
-        field.location = p.location;
+        field.initializer = new Option<mut Expression>.some(new Expression.new_expr(ne));
+        field.location = p.location.mutable_copy();
         return field;
     }
 
@@ -1229,14 +1231,14 @@ class BuildScopesPass {
     // weak deliverable transaction (time-0 first-wait wake-up); a type zero
     // value only backs bare reads (deliver=false); reference payloads without
     // a default have no seed at all.
-    fun emit_port_seed_stmt(mut this, p: PortDefinition, out: mut _utils.List<Statement>) {
+    fun emit_port_seed_stmt(mut this, p: mut PortDefinition, out: mut _utils.List<mut Statement>) {
         if (p.is_input) { return; }
-        let seed: Option<Expression> = this.port_seed_expr(p);
+        let seed: Option<mut Expression> = this.port_seed_expr(p);
         if (seed.is_none()) { return; }
         let deliver: bool = p.default_expr.is_some();
         // cast<mut __builtin._Fanout<T>>(this.<port>).set_seed(<seed>, <deliver>);
         let this_ma: mut MemberAccessExpression = new MemberAccessExpression();
-        this_ma.base_expr = new Option<Expression>.some(this.mk_this_expr());
+        this_ma.base_expr = new Option<mut Expression>.some(this.mk_this_expr());
         this_ma.member_name = p.name;
         let fan_ts: mut TypeSpecifier = new TypeSpecifier();
         fan_ts.qualified_parts.push("__builtin");
@@ -1244,74 +1246,74 @@ class BuildScopesPass {
         fan_ts.generic_args.push(p.type_spec.some);
         fan_ts.is_mutable = true;
         let cast_e: mut CastExpression = new CastExpression();
-        cast_e.target_type = new Option<TypeSpecifier>.some(fan_ts);
+        cast_e.target_type = new Option<mut TypeSpecifier>.some(fan_ts);
         cast_e.type_name = "_Fanout";
-        cast_e.inner = new Option<Expression>.some(new Expression.member_access(this_ma));
+        cast_e.inner = new Option<mut Expression>.some(new Expression.member_access(this_ma));
         let call_callee: mut MemberAccessExpression = new MemberAccessExpression();
-        call_callee.base_expr = new Option<Expression>.some(new Expression.cast_expr(cast_e));
+        call_callee.base_expr = new Option<mut Expression>.some(new Expression.cast_expr(cast_e));
         call_callee.member_name = "set_seed";
         let call: mut FunctionCallExpression = new FunctionCallExpression();
-        call.callee = new Option<Expression>.some(new Expression.member_access(call_callee));
+        call.callee = new Option<mut Expression>.some(new Expression.member_access(call_callee));
         call.arguments.push(seed.some);
         let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
         if (deliver) { bl.value = "true"; } else { bl.value = "false"; }
         call.arguments.push(new Expression.bool_literal(bl));
         let es: mut ExpressionStatement = new ExpressionStatement();
-        es.expression = new Option<Expression>.some(new Expression.function_call(call));
+        es.expression = new Option<mut Expression>.some(new Expression.function_call(call));
         out.push(new Statement.expression(es));
     }
 
     // An output port's seed expression: the explicit declared default
     // (deliverable), else the type zero value (bare-read-only), else none.
-    fun port_seed_expr(mut this, p: PortDefinition) -> Option<Expression> {
+    fun port_seed_expr(mut this, p: mut PortDefinition) -> mut Option<mut Expression> {
         if (p.default_expr.is_some()) { return p.default_expr; }
         if (p.type_spec.is_some()) {
             return this.port_zero_literal(p.type_spec.some);
         }
-        return new Option<Expression>.none();
+        return new Option<mut Expression>.none();
     }
 
     // Zero literal for seedable payload types (bool/int/float/double/string);
     // char and reference payloads have no synthesized zero.
-    fun port_zero_literal(mut this, ts: TypeSpecifier) -> Option<Expression> {
+    fun port_zero_literal(mut this, ts: mut TypeSpecifier) -> mut Option<mut Expression> {
         let n: string = ts.name;
         if (n == "bool") {
             let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
             bl.value = "false";
-            return new Option<Expression>.some(new Expression.bool_literal(bl));
+            return new Option<mut Expression>.some(new Expression.bool_literal(bl));
         }
         if (n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" || n == "u32" || n == "u64") {
-            return new Option<Expression>.some(new Expression.constant(new ConstantExpression("0")));
+            return new Option<mut Expression>.some(new Expression.constant(new ConstantExpression("0")));
         }
         if (n == "float" || n == "double") {
-            return new Option<Expression>.some(new Expression.constant(new ConstantExpression("0.0")));
+            return new Option<mut Expression>.some(new Expression.constant(new ConstantExpression("0.0")));
         }
         if (n == "string") {
-            return new Option<Expression>.some(new Expression.string_literal(new StringLiteralExpression("\"\"")));
+            return new Option<mut Expression>.some(new Expression.string_literal(new StringLiteralExpression("\"\"")));
         }
-        return new Option<Expression>.none();
+        return new Option<mut Expression>.none();
     }
 
-    fun mk_this_expr(mut this) -> Expression {
+    fun mk_this_expr(mut this) -> mut Expression {
         return new Expression.identifier(new IdentifierExpression("this"));
     }
 
-    fun mk_this_call_expr(mut this, method_name: string) -> Expression {
+    fun mk_this_call_expr(mut this, method_name: string) -> mut Expression {
         let ma: mut MemberAccessExpression = new MemberAccessExpression();
-        ma.base_expr = new Option<Expression>.some(this.mk_this_expr());
+        ma.base_expr = new Option<mut Expression>.some(this.mk_this_expr());
         ma.member_name = method_name;
         let call: mut FunctionCallExpression = new FunctionCallExpression();
-        call.callee = new Option<Expression>.some(new Expression.member_access(ma));
+        call.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
         return new Expression.function_call(call);
     }
 
-    fun mk_this_call_stmt(mut this, method_name: string) -> Statement {
+    fun mk_this_call_stmt(mut this, method_name: string) -> mut Statement {
         let es: mut ExpressionStatement = new ExpressionStatement();
-        es.expression = new Option<Expression>.some(this.mk_this_call_expr(method_name));
+        es.expression = new Option<mut Expression>.some(this.mk_this_call_expr(method_name));
         return new Statement.expression(es);
     }
 
-    fun bind_class_def(mut this, def: ClassDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_class_def(mut this, def: mut ClassDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_class_def");
         let full_name: string = scope.full_name + "." + def.name;
         // Drain the AST-level port capture into the PortMeta registry under
@@ -1343,16 +1345,16 @@ class BuildScopesPass {
         if (cast<i64>(result.generic_params.size()) > 0) {
             result.is_generic_template = true;
         }
-        let class_scope: mut BoundScope = new BoundScope(new ScopeKind.ClassScope(), def.name, full_name, new Option<BoundScope>.some(scope));
-        result.scope = new Option<BoundScope>.some(class_scope);
+        let class_scope: mut BoundScope = new BoundScope(new ScopeKind.ClassScope(), def.name, full_name, new Option<mut BoundScope>.some(scope));
+        result.scope = new Option<mut BoundScope>.some(class_scope);
         let type_sym: mut BoundTypeSymbol = new BoundTypeSymbol(def.name, full_name);
         this.extract_template_params(def.template_decl, type_sym.generic_params);
-        type_sym.location = def.location;
+        type_sym.location = def.location.mutable_copy();
         let t: mut BoundType = new BoundType();
         t.kind = new TypeKind.ClassKind();
-        t.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(result));
+        t.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(result));
         type_sym.bound_type = t;
-        result.type_symbol = new Option<BoundTypeSymbol>.some(type_sym);
+        result.type_symbol = new Option<mut BoundTypeSymbol>.some(type_sym);
         result.bound_type = t;
         scope.add_symbol(new BoundSymbol.type_sym(type_sym));
         // Register generic type params in class scope so field/method types
@@ -1365,7 +1367,7 @@ class BuildScopesPass {
                 let pt: mut BoundType = new BoundType();
                 pt.kind = new TypeKind.ClassKind();
                 let dummy_def: mut BoundClassDefinition = new BoundClassDefinition(param_name, full_name + "." + param_name);
-                pt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
+                pt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
                 param_sym.bound_type = pt;
                 class_scope.add_symbol(new BoundSymbol.type_sym(param_sym));
             }
@@ -1379,7 +1381,7 @@ class BuildScopesPass {
                 fsym.name = ast_field.name;
                 fsym.full_name = field_full_name;
                 fsym.variable_kind = new VariableSymbolKind.Field();
-                fsym.location = ast_field.location;
+                fsym.location = ast_field.location.mutable_copy();
                 // Read mutability from AST type_spec
                 if (let ts := ast_field.type_spec.some) {
                     if (ts.is_not_mutable) {
@@ -1402,19 +1404,19 @@ class BuildScopesPass {
                     fsym.is_mutable = true;
                     field.mutability = new Mutability.Auto();
                 }
-                fsym.enclosing_scope = new Option<BoundScope>.some(class_scope);
-                field.field_symbol = new Option<BoundVariableSymbol>.some(fsym);
+                fsym.enclosing_scope = new Option<mut BoundScope>.some(class_scope);
+                field.field_symbol = new Option<mut BoundVariableSymbol>.some(fsym);
                 class_scope.add_symbol(new BoundSymbol.variable(fsym));
                 result.fields.push(new BoundDefinition.class_field(field));
             }
             if (member is Definition.function_def) {
-                let bound_member: Option<BoundDefinition> = this.bind_function_def(member.function_def, class_scope);
+                let bound_member: Option<mut BoundDefinition> = this.bind_function_def(member.function_def, class_scope);
                 if (let bm := bound_member.some) {
                     result.methods.push(bm);
                 }
             }
             if (member is Definition.impl_def) {
-                let bound_impl: Option<BoundDefinition> = this.bind_impl_def(member.impl_def, class_scope);
+                let bound_impl: Option<mut BoundDefinition> = this.bind_impl_def(member.impl_def, class_scope);
                 if (let bi := bound_impl.some) {
                     result.interface_impls.push(bi);
                 }
@@ -1435,27 +1437,58 @@ class BuildScopesPass {
                     member.initial_routine.location);
             }
         }
-        result.ast_source = new Option<Definition>.some(new Definition.class_def(def));
-        return new Option<BoundDefinition>.some(new BoundDefinition.class_def(result));
+        result.ast_source = new Option<mut Definition>.some(new Definition.class_def(def));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(result));
     }
 
-    fun bind_enum_def(mut this, def: EnumDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    // The mutability CLASS carried by a declared type specifier — the same
+    // three-way split the class-field binder reads inline above: an explicit
+    // `mut` is always-mutable, `!mut` never-mutable, and no marker (or `auto`)
+    // follows the container (Auto). Shared by the two construction sites of
+    // enum payload declarations (bind_enum_def, specialize_enum_def), which
+    // record it on BoundEnumMemberDefinition. Returns `mut Mutability` because
+    // the result is stored into fields (BabyPenguin rejects an immutable
+    // enum-valued temporary as the source of a field write).
+    fun type_spec_mutability_class(this, ts: Option<mut TypeSpecifier>) -> mut Mutability {
+        if (let s := ts.some) {
+            if (s.is_not_mutable) { return new Mutability.Immutable(); }
+            if (s.is_mutable) { return new Mutability.Mutable(); }
+        }
+        return new Mutability.Auto();
+    }
+
+    // True when the type specifier IS one of the listed generic params (a bare
+    // `some: T`) — as opposed to a type built AROUND one (`some: List<T>`),
+    // whose view follows its container like any other unmarked declaration.
+    fun type_spec_names_a_generic_param(this, ts: Option<mut TypeSpecifier>, generic_params: _utils.List<string>) -> bool {
+        if (let s := ts.some) {
+            let name: string = s.name;
+            let gi: mut i64 = 0;
+            while (gi < cast<i64>(generic_params.size())) {
+                if (generic_params.at(cast<u64>(gi)).some == name) { return true; }
+                gi = gi + 1;
+            }
+        }
+        return false;
+    }
+
+    fun bind_enum_def(mut this, def: mut EnumDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_enum_def");
         let full_name: string = scope.full_name + "." + def.name;
         let result: mut BoundEnumDefinition = new BoundEnumDefinition(def.name, full_name);
         this.extract_template_params(def.template_decl, result.generic_params);
         this.extract_value_param_names(def.template_decl, result.value_param_names);
         result.is_exported = def.is_exported;
-        let enum_scope: mut BoundScope = new BoundScope(new ScopeKind.EnumScope(), def.name, full_name, new Option<BoundScope>.some(scope));
-        result.scope = new Option<BoundScope>.some(enum_scope);
+        let enum_scope: mut BoundScope = new BoundScope(new ScopeKind.EnumScope(), def.name, full_name, new Option<mut BoundScope>.some(scope));
+        result.scope = new Option<mut BoundScope>.some(enum_scope);
         let type_sym: mut BoundTypeSymbol = new BoundTypeSymbol(def.name, full_name);
         this.extract_template_params(def.template_decl, type_sym.generic_params);
-        type_sym.location = def.location;
+        type_sym.location = def.location.mutable_copy();
         let t: mut BoundType = new BoundType();
         t.kind = new TypeKind.EnumKind();
-        t.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.enum_def(result));
+        t.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.enum_def(result));
         type_sym.bound_type = t;
-        result.type_symbol = new Option<BoundTypeSymbol>.some(type_sym);
+        result.type_symbol = new Option<mut BoundTypeSymbol>.some(type_sym);
         result.bound_type = t;
         scope.add_symbol(new BoundSymbol.type_sym(type_sym));
         // Register generic type params in enum scope so payload types can resolve them
@@ -1465,7 +1498,7 @@ class BuildScopesPass {
                 let pt: mut BoundType = new BoundType();
                 pt.kind = new TypeKind.ClassKind();
                 let dummy_def: mut BoundClassDefinition = new BoundClassDefinition(param_name, full_name + "." + param_name);
-                pt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
+                pt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
                 param_sym.bound_type = pt;
                 enum_scope.add_symbol(new BoundSymbol.type_sym(param_sym));
             }
@@ -1478,54 +1511,59 @@ class BuildScopesPass {
                 // enum B { a: A }) are available in scope.
                 let payload_type: mut BoundType = this.model.some.type_registry.void_type;
                 let m: mut BoundEnumMemberDefinition = new BoundEnumMemberDefinition(member.enum_member.name, member_idx, payload_type);
+                // Payload declaration facts (read here, where the AST is at
+                // hand): the mutability class of the declared type and whether
+                // it is one of the enum's own generic params.
+                m.mutability = this.type_spec_mutability_class(member.enum_member.type_spec);
+                m.payload_is_generic_param = this.type_spec_names_a_generic_param(member.enum_member.type_spec, result.generic_params);
                 let msym: mut BoundEnumMemberSymbol = new BoundEnumMemberSymbol(member.enum_member.name, full_name + "." + member.enum_member.name, t, member_idx, payload_type);
                 // Member symbols carry their declaration site (LSP goto-def
                 // lands on the variant, not the enum). Fall back to the enum's
                 // own location when the AST member has none.
                 if (member.enum_member.location.line > 0) {
-                    msym.location = member.enum_member.location;
+                    msym.location = member.enum_member.location.mutable_copy();
                 } else {
-                    msym.location = def.location;
+                    msym.location = def.location.mutable_copy();
                 }
-                m.member_symbol = new Option<BoundEnumMemberSymbol>.some(msym);
+                m.member_symbol = new Option<mut BoundEnumMemberSymbol>.some(msym);
                 enum_scope.add_symbol(new BoundSymbol.enum_member(msym));
                 result.members.push(m);
                 member_idx = member_idx + 1;
             }
             if (member is Definition.impl_def) {
-                let bound_impl: Option<BoundDefinition> = this.bind_impl_def(member.impl_def, enum_scope);
+                let bound_impl: Option<mut BoundDefinition> = this.bind_impl_def(member.impl_def, enum_scope);
                 if (bound_impl.is_some()) {
                     result.interface_impls.push(bound_impl.some);
                 }
             }
             if (member is Definition.function_def) {
-                let bound_method: Option<BoundDefinition> = this.bind_function_def(member.function_def, enum_scope);
+                let bound_method: Option<mut BoundDefinition> = this.bind_function_def(member.function_def, enum_scope);
                 if (let bm := bound_method.some) {
                     result.methods.push(bm);
                 }
             }
         }
-        result.ast_source = new Option<Definition>.some(new Definition.enum_def(def));
-        return new Option<BoundDefinition>.some(new BoundDefinition.enum_def(result));
+        result.ast_source = new Option<mut Definition>.some(new Definition.enum_def(def));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.enum_def(result));
     }
 
-    fun bind_interface_def(mut this, def: InterfaceDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_interface_def(mut this, def: mut InterfaceDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_interface_def");
         let full_name: string = scope.full_name + "." + def.name;
         let result: mut BoundInterfaceDefinition = new BoundInterfaceDefinition(def.name, full_name);
         this.extract_template_params(def.template_decl, result.generic_params);
         this.extract_value_param_names(def.template_decl, result.value_param_names);
         result.is_exported = def.is_exported;
-        let iface_scope: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), def.name, full_name, new Option<BoundScope>.some(scope));
-        result.scope = new Option<BoundScope>.some(iface_scope);
+        let iface_scope: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), def.name, full_name, new Option<mut BoundScope>.some(scope));
+        result.scope = new Option<mut BoundScope>.some(iface_scope);
         let type_sym: mut BoundTypeSymbol = new BoundTypeSymbol(def.name, full_name);
         this.extract_template_params(def.template_decl, type_sym.generic_params);
-        type_sym.location = def.location;
+        type_sym.location = def.location.mutable_copy();
         let t: mut BoundType = new BoundType();
         t.kind = new TypeKind.InterfaceKind();
-        t.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.interface_def(result));
+        t.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.interface_def(result));
         type_sym.bound_type = t;
-        result.type_symbol = new Option<BoundTypeSymbol>.some(type_sym);
+        result.type_symbol = new Option<mut BoundTypeSymbol>.some(type_sym);
         result.bound_type = t;
         scope.add_symbol(new BoundSymbol.type_sym(type_sym));
         // Register generic type params in interface scope so method signatures
@@ -1538,14 +1576,14 @@ class BuildScopesPass {
                 let pt: mut BoundType = new BoundType();
                 pt.kind = new TypeKind.ClassKind();
                 let dummy_def: mut BoundClassDefinition = new BoundClassDefinition(param_name, full_name + "." + param_name);
-                pt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
+                pt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(dummy_def));
                 param_sym.bound_type = pt;
                 iface_scope.add_symbol(new BoundSymbol.type_sym(param_sym));
             }
         }
         for (let member in def.members) {
             if (member is Definition.function_def) {
-                let bound_member: Option<BoundDefinition> = this.bind_function_def(member.function_def, iface_scope);
+                let bound_member: Option<mut BoundDefinition> = this.bind_function_def(member.function_def, iface_scope);
                 if (let bm := bound_member.some) {
                     result.methods.push(bm);
                 }
@@ -1554,50 +1592,50 @@ class BuildScopesPass {
                 // Nested `impl IOther<T> { ... }` (interface inheritance): bind the
                 // impl's methods in this interface's scope so they can be emitted and
                 // referenced by the interface's own vtables.
-                let bound_impl: Option<BoundDefinition> = this.bind_impl_def(member.impl_def, iface_scope);
+                let bound_impl: Option<mut BoundDefinition> = this.bind_impl_def(member.impl_def, iface_scope);
                 if (let bi := bound_impl.some) {
                     result.interface_impls.push(bi);
                 }
             }
         }
-        result.ast_source = new Option<Definition>.some(new Definition.interface_def(def));
-        return new Option<BoundDefinition>.some(new BoundDefinition.interface_def(result));
+        result.ast_source = new Option<mut Definition>.some(new Definition.interface_def(def));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.interface_def(result));
     }
 
-    fun bind_namespace_def(mut this, def: NamespaceDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_namespace_def(mut this, def: mut NamespaceDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_namespace_def");
         let ns_scope: mut BoundScope = scope.add_or_merge_namespace(def.name);
         let result: mut BoundNamespaceDefinition = new BoundNamespaceDefinition(def.name, ns_scope.full_name);
-        result.scope = new Option<BoundScope>.some(ns_scope);
+        result.scope = new Option<mut BoundScope>.some(ns_scope);
         if (!ns_scope.lookup_symbol_local(def.name).is_some()) {
-            let ns_sym: BoundNamespaceSymbol = new BoundNamespaceSymbol(def.name, ns_scope.full_name, new Option<BoundScope>.some(ns_scope));
+            let ns_sym: BoundNamespaceSymbol = new BoundNamespaceSymbol(def.name, ns_scope.full_name, new Option<mut BoundScope>.some(ns_scope));
             scope.add_symbol(new BoundSymbol.namespace_sym(ns_sym));
         }
         for (let child in def.children) {
-            let bound: Option<BoundDefinition> = this.bind_definition(child, ns_scope);
+            let bound: Option<mut BoundDefinition> = this.bind_definition(child, ns_scope);
             if (bound.is_some()) {
                 result.children.push(bound.some);
             }
         }
-        return new Option<BoundDefinition>.some(new BoundDefinition.namespace_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.namespace_def(result));
     }
 
-    fun bind_initial_routine(mut this, def: InitialRoutineDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_initial_routine(mut this, def: mut InitialRoutineDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_initial_routine");
         let count: i64 = scope.init_routine_count;
         scope.init_routine_count = count + 1;
         let full_name: string = scope.full_name + ".<initial>" + cast<string>(count);
         let result: mut BoundInitialRoutineDefinition = new BoundInitialRoutineDefinition(full_name);
-        let init_scope: mut BoundScope = new BoundScope(new ScopeKind.InitialRoutineScope(), "<initial>", full_name + ".<body>", new Option<BoundScope>.some(scope));
-        result.scope = new Option<BoundScope>.some(init_scope);
+        let init_scope: mut BoundScope = new BoundScope(new ScopeKind.InitialRoutineScope(), "<initial>", full_name + ".<body>", new Option<mut BoundScope>.some(scope));
+        result.scope = new Option<mut BoundScope>.some(init_scope);
         let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol("<initial>", full_name);
-        sym.location = def.location;
-        result.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        sym.location = def.location.mutable_copy();
+        result.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
         scope.add_symbol(new BoundSymbol.function_sym(sym));
-        return new Option<BoundDefinition>.some(new BoundDefinition.initial_routine(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.initial_routine(result));
     }
 
-    fun bind_impl_def(mut this, def: InterfaceImplementation, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_impl_def(mut this, def: mut InterfaceImplementation, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_impl_def");
         // A no-`for` impl implements the interface for its ENCLOSING type, so it
         // is only valid inside a class/enum/interface body (every member-loop and
@@ -1611,7 +1649,7 @@ class BuildScopesPass {
             this.model.some.report_error(new ErrorCode.E_ORPHAN_IMPL(),
                 "file-level 'impl' requires a 'for' clause (impl <Interface> for <Type> { ... }); the no-'for' form is only valid inside a class, enum, or interface body",
                 def.location);
-            return new Option<BoundDefinition>.none();
+            return new Option<mut BoundDefinition>.none();
         }
         let result: mut BoundInterfaceImplementation = new BoundInterfaceImplementation();
         // Resolve the implemented interface type (with generic args, e.g.
@@ -1627,12 +1665,12 @@ class BuildScopesPass {
                 // (a #specializing impl like `impl IHasValue` injected into a
                 // specialized enum resolves from the SPECIALIZED scope, where a
                 // cross-namespace interface is invisible).
-                let iface_opt: Option<BoundType> = this.model.some.try_resolve_qualified_type(def.type_spec.some, scope);
+                let iface_opt: mut Option<mut BoundType> = this.model.some.try_resolve_qualified_type(def.type_spec.some, scope);
                 if (iface_opt.is_some()) {
                     let iface_bt: mut BoundType = iface_opt.some;
                     result.interface_type = iface_bt;
                 } else {
-                    let anywhere: Option<BoundSymbol> = this.model.some.global_scope.lookup_type_anywhere(def.type_spec.some.name);
+                    let anywhere: mut Option<mut BoundSymbol> = this.model.some.global_scope.lookup_type_anywhere(def.type_spec.some.name);
                     if (anywhere.is_some() && anywhere.some is BoundSymbol.type_sym) {
                         let abt: mut BoundType = anywhere.some.type_sym.bound_type;
                         result.interface_type = abt;
@@ -1646,16 +1684,16 @@ class BuildScopesPass {
         }
         for (let func in def.functions) {
             if (func is Definition.function_def) {
-                let bound: Option<BoundDefinition> = this.bind_function_def(func.function_def, scope);
+                let bound: Option<mut BoundDefinition> = this.bind_function_def(func.function_def, scope);
                 if (bound.is_some()) {
                     result.methods.push(bound.some);
                 }
             }
         }
-        return new Option<BoundDefinition>.some(new BoundDefinition.impl_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.impl_def(result));
     }
 
-    fun bind_impl_for_def(mut this, def: InterfaceForImplementation, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_impl_for_def(mut this, def: mut InterfaceForImplementation, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_impl_for_def");
         let result: mut BoundInterfaceForImplementation = new BoundInterfaceForImplementation();
         // Primitive impls (`impl IHash for i64 { ... }`): each method name is
@@ -1667,7 +1705,7 @@ class BuildScopesPass {
         // The for_type is probed via type_registry.resolve_type (no error emitted)
         // — legacy empty impls like `impl ICopy<float> for float;` name non-types
         // and must stay on the unchanged path.
-        let for_type_opt: Option<BoundType> = this.model.some.type_registry.resolve_type(def.for_type_name);
+        let for_type_opt: Option<mut BoundType> = this.model.some.type_registry.resolve_type(def.for_type_name);
         let is_primitive_for: mut bool = false;
         let prim_display: mut string = "";
         if (let ft := for_type_opt.some) {
@@ -1679,10 +1717,13 @@ class BuildScopesPass {
         for (let func in def.functions) {
             if (func is Definition.function_def) {
                 if (is_primitive_for) {
-                    let orig_name: string = func.function_def.name;
-                    func.function_def.name = orig_name + "$$" + prim_display;
-                    let bound: Option<BoundDefinition> = this.bind_function_def(func.function_def, scope);
-                    func.function_def.name = orig_name;
+                    // rebind the enum payload to a mut local: the temporary
+                    // rename writes the Auto field through it (is_exported pattern)
+                    let fd: mut FunctionDefinition = func.function_def;
+                    let orig_name: string = fd.name;
+                    fd.name = orig_name + "$$" + prim_display;
+                    let bound: Option<mut BoundDefinition> = this.bind_function_def(fd, scope);
+                    fd.name = orig_name;
                     if (bound.is_some()) {
                         result.methods.push(bound.some);
                         if (bound.some is BoundDefinition.function_def) {
@@ -1695,35 +1736,35 @@ class BuildScopesPass {
                         }
                     }
                 } else {
-                    let bound: Option<BoundDefinition> = this.bind_function_def(func.function_def, scope);
+                    let bound: Option<mut BoundDefinition> = this.bind_function_def(func.function_def, scope);
                     if (bound.is_some()) {
                         result.methods.push(bound.some);
                     }
                 }
             }
         }
-        return new Option<BoundDefinition>.some(new BoundDefinition.impl_for_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.impl_for_def(result));
     }
 
-    fun bind_type_ref_def(mut this, def: TypeReferenceDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_type_ref_def(mut this, def: mut TypeReferenceDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_type_ref_def");
         let result: mut BoundTypeReferenceDefinition = new BoundTypeReferenceDefinition(def.name);
         result.is_exported = def.is_exported;
         let type_sym: mut BoundTypeSymbol = new BoundTypeSymbol(def.name, scope.full_name + "." + def.name);
-        result.type_symbol = new Option<BoundTypeSymbol>.some(type_sym);
+        result.type_symbol = new Option<mut BoundTypeSymbol>.some(type_sym);
         scope.add_symbol(new BoundSymbol.type_sym(type_sym));
-        return new Option<BoundDefinition>.some(new BoundDefinition.type_ref_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.type_ref_def(result));
     }
 
-    fun bind_global_var_def(mut this, def: GlobalVariableDefinition, scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun bind_global_var_def(mut this, def: mut GlobalVariableDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_global_var_def");
         let full_name: string = scope.full_name + "." + def.name;
         let result: mut BoundGlobalVariableDefinition = new BoundGlobalVariableDefinition();
         result.name = def.name;
         result.full_name = full_name;
         result.is_mutable = def.is_mutable;
-        result.scope = new Option<BoundScope>.some(scope);
-        result.ast_source = new Option<Definition>.some(new Definition.global_var(def));
+        result.scope = new Option<mut BoundScope>.some(scope);
+        result.ast_source = new Option<mut Definition>.some(new Definition.global_var(def));
         let var_sym: mut BoundVariableSymbol = new BoundVariableSymbol();
         var_sym.name = def.name;
         var_sym.full_name = full_name;
@@ -1734,10 +1775,10 @@ class BuildScopesPass {
                 var_sym.is_mutable = true;
             }
         }
-        var_sym.enclosing_scope = new Option<BoundScope>.some(scope);
-        result.variable_symbol = new Option<BoundVariableSymbol>.some(var_sym);
+        var_sym.enclosing_scope = new Option<mut BoundScope>.some(scope);
+        result.variable_symbol = new Option<mut BoundVariableSymbol>.some(var_sym);
         scope.add_symbol(new BoundSymbol.variable(var_sym));
-        return new Option<BoundDefinition>.some(new BoundDefinition.global_var_def(result));
+        return new Option<mut BoundDefinition>.some(new BoundDefinition.global_var_def(result));
     }
 
 }

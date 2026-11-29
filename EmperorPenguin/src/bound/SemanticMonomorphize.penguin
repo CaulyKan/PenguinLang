@@ -13,24 +13,31 @@
 // helpers). Method bodies moved verbatim (zero semantic change).
 namespace emperor {
 
+// Fields follow the receiver (Auto): the pass's own state (active_result, the
+// sub-collaborators specialize/collect/specializing/adjudicate, the b1_* memo
+// tables, stat_* counters, inc_* incremental windows and scan_covered)
+// accumulates through this.<field>.push/set(...) inside `mut this` methods.
 class MonomorphizePass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破解 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // Follows the receiver (Auto): immut-this helpers read `this.model.some`
+    // and write the model's interior-`mut` fields / accumulators (the Option
+    // payload view is immutable, which is exactly why those fields are mut).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     // The compilation unit pass 3's run() is currently fixpointing. On-demand
     // specializations (resolve_field_specialization) must be APPENDED to it so
     // passes 4-9 process them (symbol binding, constructors, vtables, bodies).
     // model.current_unit is only set during pass 8, so it cannot be used here.
-    active_result: mut Option<BoundCompilationUnit> = new Option<BoundCompilationUnit>.none();
+    active_result: Option<BoundCompilationUnit> = new Option<BoundCompilationUnit>.none();
 
     // ---- Per-concern collaborator modules (batch 0.3 split) ----
-    specialize: mut MonoSpecialize;
-    collect: mut MonoCollect;
-    specializing: mut MonoSpecializing;
+    specialize: MonoSpecialize;
+    collect: MonoCollect;
+    specializing: MonoSpecializing;
     // Batch 3.2: the B1 adjudication half (type/function request adjudication
     // + the round finalize). See SemanticMonomorphizeAdjudicate.penguin.
-    adjudicate: mut MonoAdjudicate;
+    adjudicate: MonoAdjudicate;
 
     // ---- Batch 3.2: the B1 adjudication record ----
     // Every specialized def created through the creation funnels
@@ -44,14 +51,14 @@ class MonomorphizePass {
     // GlobalIndex instances table joins on it (the reserved request-site
     // column). The record is per-compilation (SemanticModel is created fresh
     // per compile_sources), first-wins like the dedup itself.
-    b1_adjudicated: mut _utils.StrMap<string> = new _utils.StrMap<string>();
+    b1_adjudicated: _utils.StrMap<string> = new _utils.StrMap<string>();
     // The ambient request-site tag. Every entry path that can trigger a
     // specialization sets this right before its funnel call; the funnels
     // CAPTURE it at entry (innermost entry wins — a cascade records its own
     // reason, not the outer caller's, even when the cascade fires mid-
     // construction and overwrites the ambient). "" = untagged (libmeta
     // pre-specialized instances render an empty site).
-    b1_site: mut string = "";
+    b1_site: string = "";
 
     // ---- P0 (incremental stage timing): fixpoint round statistics. ----
     // Populated ONLY when model.timing_enabled (the session's
@@ -63,16 +70,16 @@ class MonomorphizePass {
     //   stat_round_new    new specializations each round created
     //   stat_collect_ms   cumulative A4 collection time (type + fun sweeps)
     //   stat_adjudicate_ms cumulative B1 adjudication time
-    stat_rounds: mut i64 = 0;
-    stat_round_ms: mut _utils.List<i64> = new _utils.List<i64>();
-    stat_round_new: mut _utils.List<i64> = new _utils.List<i64>();
-    stat_collect_ms: mut i64 = 0;
-    stat_adjudicate_ms: mut i64 = 0;
+    stat_rounds: i64 = 0;
+    stat_round_ms: _utils.List<i64> = new _utils.List<i64>();
+    stat_round_new: _utils.List<i64> = new _utils.List<i64>();
+    stat_collect_ms: i64 = 0;
+    stat_adjudicate_ms: i64 = 0;
     // O1: how many defs the A4 sweeps actually scanned this run (full mode
     // scans every top-level def; incremental mode only the dirty ranges +
     // the uncovered append zone). Surfaced on the [SessionTiming] line so a
     // perf run can see the incremental path engaged.
-    stat_inc_scanned: mut i64 = 0;
+    stat_inc_scanned: i64 = 0;
 
     // ---- O1 (roadmap: per-file A4 collector / fixpoint incrementality) ----
     // INCREMENTAL COLLECTION MODE. Configured by IncrementalSession.
@@ -99,13 +106,13 @@ class MonomorphizePass {
     //   namespace def belongs to exactly one file (bind_namespace_def
     //   creates one per file's AST namespace block, children all from that
     //   file), so an ungated namespace's subtree is entirely clean.
-    inc_active: mut bool = false;
+    inc_active: bool = false;
     // dirty file names (the AST-side gate: ast_def_filename ∈ inc_files)
-    inc_files: mut _utils.List<string> = new _utils.List<string>();
+    inc_files: _utils.List<string> = new _utils.List<string>();
     // dirty bound segments as [lo, hi) index pairs into result.definitions
     // (captured during the fast lane's AST swap — see recompute_fast)
-    inc_lo: mut _utils.List<i64> = new _utils.List<i64>();
-    inc_hi: mut _utils.List<i64> = new _utils.List<i64>();
+    inc_lo: _utils.List<i64> = new _utils.List<i64>();
+    inc_hi: _utils.List<i64> = new _utils.List<i64>();
 
     fun inc_range_contains(this, i: i64) -> bool {
         let k: mut i64 = 0;
@@ -163,7 +170,7 @@ class MonomorphizePass {
     // O2 reconciliation's dead specializations, the fast lane's synthesized
     // class eviction) UNCOVER the name so a recreated def is re-scanned
     // (recreations land in the append zone uncovered — see scan_uncover).
-    scan_covered: mut _utils.StrMap<string> = new _utils.StrMap<string>();
+    scan_covered: _utils.StrMap<string> = new _utils.StrMap<string>();
 
     fun scan_is_covered(this, name: string) -> bool {
         if (string_length(name) == 0) { return false; }
@@ -201,11 +208,11 @@ class MonomorphizePass {
     // occurring in two files belongs to both files' buckets). The session
     // harvests the pairs after run() to maintain the per-file request cache
     // (fast-lane rounds) or rebuild/verify it (full compiles, verify rounds).
-    attrib_on: mut bool = false;
+    attrib_on: bool = false;
     // the def whose contributions are being scanned right now ("" = none)
-    attrib_file: mut string = "";
-    attrib_files: mut _utils.List<string> = new _utils.List<string>();
-    attrib_keys: mut _utils.List<string> = new _utils.List<string>();
+    attrib_file: string = "";
+    attrib_files: _utils.List<string> = new _utils.List<string>();
+    attrib_keys: _utils.List<string> = new _utils.List<string>();
 
     fun attrib_reset(mut this) {
         this.attrib_files = new _utils.List<string>();
@@ -221,7 +228,7 @@ class MonomorphizePass {
 
     // The canonical key of one TYPE instantiation request (the name B1's
     // funnel would give the specialized def).
-    fun attrib_type_key(this, bt: BoundType) -> string {
+    fun attrib_type_key(this, bt: mut BoundType) -> string {
         return MonomorphizePass.mangle_generic_name(bound_def_full_name(bt.type_definition.some), bt.generic_args);
     }
 
@@ -249,14 +256,14 @@ class MonomorphizePass {
     }
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
         this.specialize = new MonoSpecialize(this);
         this.collect = new MonoCollect(this);
         this.specializing = new MonoSpecializing(this);
         this.adjudicate = new MonoAdjudicate(this);
     }
 
-    fun mangle_generic_name(base_name: string, generic_args: _utils.List<BoundTypeArg>) -> string {
+    fun mangle_generic_name(base_name: string, generic_args: _utils.List<mut BoundTypeArg>) -> string {
         _utils.trace_enter("Enter mangle_generic_name");
         // THE unified mangle (see BoundType.penguin): fully-qualified
         // serialization → fixed-width base62 groups, joined with `$`. The `$`
@@ -312,7 +319,7 @@ class MonomorphizePass {
             let t4: mut i64 = 0;
             if (timing) { t0 = __builtin.now_ms(); }
             // ---- A4: collect this round's TYPE instantiation requests ----
-            let instantiations: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let instantiations: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             // Speculative window W1 (batch 3.4 semantics fixed — see
             // SemanticModel.suppress_report_errors): collection resolves
             // method-body type args with the def's CLASS/file scope, where
@@ -338,8 +345,8 @@ class MonomorphizePass {
             m.speculative_window_end(saved_suppress);
             this.model.some.trace("monomorphize iteration " + cast<string>(iteration) + " start: " + cast<string>(instantiations.size()) + " instantiation(s) collected");
 
-            let specialized_defs: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-            let specialized_asts: mut _utils.List<Definition> = new _utils.List<Definition>();
+            let specialized_defs: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+            let specialized_asts: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
             // ---- B1: adjudicate the type requests (single point) ----
             if (timing) { t1 = __builtin.now_ms(); }
             this.adjudicate.adjudicate_type_requests(instantiations, result, unit, specialized_defs, specialized_asts);
@@ -400,35 +407,35 @@ class MonomorphizePass {
     // to their concern module; delegates kept verbatim so SemanticModel /
     // other passes' call sites are unchanged. ----
 
-    fun ensure_specialized_def(mut this, inst: BoundType, global_scope: mut BoundScope) -> Option<BoundDefinition> {
+    fun ensure_specialized_def(mut this, inst: mut BoundType, global_scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         return this.specialize.ensure_specialized_def(inst, global_scope);
     }
 
-    fun ensure_specialized_type(mut this, template_name: string, type_args: _utils.List<BoundTypeArg>) -> BoundType {
+    fun ensure_specialized_type(mut this, template_name: string, type_args: _utils.List<mut BoundTypeArg>) -> mut BoundType {
         return this.specialize.ensure_specialized_type(template_name, type_args);
     }
 
-    fun find_ast_def_by_name(this, defs: _utils.List<Definition>, name: string) -> Option<Definition> {
+    fun find_ast_def_by_name(this, defs: _utils.List<mut Definition>, name: string) -> mut Option<mut Definition> {
         return this.specialize.find_ast_def_by_name(defs, name);
     }
 
-    fun ensure_function_specialization_now(mut this, tmpl_def: BoundDefinition, type_args: _utils.List<BoundTypeArg>, result: mut BoundCompilationUnit) -> Option<BoundFunctionSymbol> {
+    fun ensure_function_specialization_now(mut this, tmpl_def: mut BoundDefinition, type_args: _utils.List<mut BoundTypeArg>, result: mut BoundCompilationUnit) -> mut Option<mut BoundFunctionSymbol> {
         return this.specialize.ensure_function_specialization_now(tmpl_def, type_args, result);
     }
 
-    fun late_ensure_def_signatures(mut this, def: BoundDefinition, global_scope: mut BoundScope) {
+    fun late_ensure_def_signatures(mut this, def: mut BoundDefinition, global_scope: mut BoundScope) {
         this.specialize.late_ensure_def_signatures(def, global_scope);
     }
 
-    fun resolve_field_specialization(mut this, bt: BoundType, global_scope: mut BoundScope) -> mut BoundType {
+    fun resolve_field_specialization(mut this, bt: mut BoundType, global_scope: mut BoundScope) -> mut BoundType {
         return this.specialize.resolve_field_specialization(bt, global_scope);
     }
 
-    fun native_umangleable_type(this, bt: BoundType) -> bool {
+    fun native_umangleable_type(this, bt: mut BoundType) -> bool {
         return this.specializing.native_umangleable_type(bt);
     }
 
-    fun bound_type_meta_name(this, bt: BoundType) -> string {
+    fun bound_type_meta_name(this, bt: mut BoundType) -> string {
         return this.specializing.bound_type_meta_name(bt);
     }
 }

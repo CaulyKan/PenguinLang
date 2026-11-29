@@ -106,7 +106,6 @@ namespace emperor {
         // RTL ports / concurrency vocabulary
         Connect;
         ConstructKw;
-        Tick;
         TryKw;
         CatchKw;
         Input;
@@ -132,10 +131,13 @@ namespace emperor {
 
 
     class TokenStream {
-        tokens: _utils.List<Token> = new _utils.List<Token>();
+        tokens: !mut _utils.List<Token> = new _utils.List<Token>();
+        // interior: the stream cursor — advance()/match() take an
+        // IMMUTABLE this (peeks must be callable on any view) yet still
+        // move the cursor; classic cursor interior mutability.
         pos: mut i64 = 0;
 
-        fun new(mut this, tokens: mut _utils.List<Token>) {
+        fun new(mut this, tokens: !mut _utils.List<Token>) {
             this.tokens = tokens;
         }
 

@@ -1,6 +1,8 @@
 # WaitNormalFunctionTest
 ## Description
-Wait on a normal (non-async) function call.
+Wait on a normal (non-async, stateless) function call returning an integer.
+`wait test()` is the TIMER form: `test()` runs first and its result (1) is the
+tick count, so the wait expression's type is the timer's i64 (not test's i32).
 
 ## Apply To
 * BabyPenguin
@@ -9,7 +11,7 @@ Wait on a normal (non-async) function call.
 ## Test Code
 ```
     initial {
-        let a : i32 = wait test();
+        let a : i64 = wait test();
         println(cast<string>(a));
     } 
     fun test() -> i32 {

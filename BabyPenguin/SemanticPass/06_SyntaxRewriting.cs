@@ -104,7 +104,8 @@ namespace BabyPenguin.SemanticPass
                 if (node is PrimaryExpression primaryExp && primaryExp.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
                 {
                     var localSymbol = Model.ResolveShortSymbol(primaryExp.Identifier!.Name,
-                        s => s.IsLocal, scope: codeContainer);
+                        s => s.IsLocal, scope: codeContainer, requireSymbolTypeInferred: false,
+                        expressionScopeId: primaryExp.ScopeId, referenceLocation: primaryExp.SourceLocation);
 
                     if (localSymbol != null && IsFromOuterScope(localSymbol, codeBlock))
                     {
@@ -189,7 +190,8 @@ namespace BabyPenguin.SemanticPass
                         else if (callee is PrimaryExpression primaryExp && primaryExp.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
                         {
                             symbol = Model.ResolveShortSymbol(primaryExp.Identifier!.Name,
-                                s => !s.IsClassMember, scope: codeContainer);
+                                s => !s.IsClassMember, scope: codeContainer, requireSymbolTypeInferred: false,
+                                expressionScopeId: primaryExp.ScopeId, referenceLocation: primaryExp.SourceLocation);
                         }
                         else
                         {
@@ -233,6 +235,7 @@ namespace BabyPenguin.SemanticPass
                             (parent as ISyntaxNode).ReplaceChild(node, node.Build<WaitExpression>(e =>
                             {
                                 e.Expression = exp;
+                                e.IsImplicitWait = true;
                             }));
                             Model.Reporter.Write(DiagnosticLevel.Debug, $"Added implicit wait for function call: {exp}", exp.SourceLocation);
                         }
@@ -393,29 +396,27 @@ namespace BabyPenguin.SemanticPass
             // `change(x)` operand must NOT be resolved as a call.
             if (waitExpression.IsChangeUnit) return;
 
-            if (waitExpression.IsTickUnit)
-            {
-                // wait <expr> tick -> __builtin._after(cast<i64>(<expr>))
-                // (cast<_> is the identity on i64; narrower integer operands
-                // ride it into _after's i64 parameter)
-                var callExp = waitExpression.Build<FunctionCallExpression>(e =>
-                {
-                    e.FromString($"__builtin._after(cast<i64>({waitExpression.Expression.BuildText()}))", Model.Reporter);
-                });
-                waitExpression.Expression = callExp;
-                waitExpression.IsTickUnit = false;
-                AddRewritedSource(codeContainer.FullName(), Tools.FormatPenguinLangSource(codeContainer.SyntaxNode!.BuildText()));
-                return;
-            }
-
-            // `wait <int>` — the short timer form: `wait n;` == `wait n tick;`.
-            // Any integer width (literal, variable, expression); the cast feeds
-            // _after's i64 deadline parameter.
-            // EXCEPT a CALL: `wait f()` waits on the CALL'S RESULT (implicit-wait
-            // for async callees, plain-value wait otherwise) — even when it
-            // returns an integer. Routing calls into the timer form regressed
-            // `wait test()` with `fun test() -> i32` into a timer (i64 payload,
-            // wrong semantics).
+            // `wait <expr>` — the TIMER form `wait n;` (the long `wait n tick;`
+            // spelling was removed in M0 and never had a grammar arm here)
+            // applies to integer operands (literal, variable, arithmetic) and
+            // to CALLS whose declared return type is an integer: `wait f()`
+            // evaluates the call and uses the returned value as the tick
+            // count. The cast feeds _wait_ticks' i64 parameter (the deadline).
+            //
+            // A call is classified by the callee's declaration:
+            //   * IFuture<T>            -> wait for the future's result (the
+            //                              generic wait path below)
+            //   * integer return        -> the timer form (deadline = result)
+            //   * stateful (the body has
+            //     wait/yield or the callee
+            //     is declared `async`) and
+            //     does NOT return IFuture
+            //                           -> E_TYPE_MISMATCH: an async function
+            //                              must surface as an IFuture, because
+            //                              a plain-value wait on it has no
+            //                              well-defined value
+            //   * anything else         -> unchanged (sequential call /
+            //                              plain-value wait)
             // EXCEPT a PORT member access: `wait this.x` is a transaction wait
             // on the port's channel. An i64-payload port operand resolves to
             // int here, but routing it into the timer form both misreads the
@@ -423,10 +424,17 @@ namespace BabyPenguin.SemanticPass
             // timer source (annoymous), where the input-port read matrix no
             // longer sees the owning `this` — "Cannot read input port 'x' of
             // another module" on the module's OWN port.
+            // The rules above apply to a USER-written `wait f()`. The synthetic
+            // wait node that RewriteImplicitWait inserts around a bare call to
+            // an async function (`f();` — the documented shorthand) keeps the
+            // pre-existing call semantics: it is never the timer form and never
+            // the stateful-callee error.
+            var isImplicitWait = waitExpression.IsImplicitWait;
             var waitType = codeContainer.ResolveExpressionType(waitExpression.Expression);
-            var operandIsCall = waitExpression.Expression is FunctionCallExpression;
+            var waitOperand = waitExpression.Expression.GetEffectiveExpression();
+            var operandIsCall = waitOperand is FunctionCallExpression;
             var operandIsPort = false;
-            if (waitExpression.Expression.GetEffectiveExpression() is MemberAccessExpression portMa)
+            if (waitOperand is MemberAccessExpression portMa)
             {
                 try
                 {
@@ -439,7 +447,16 @@ namespace BabyPenguin.SemanticPass
                 {
                 }
             }
-            if (waitType.IsIntType && !operandIsCall && !operandIsPort)
+
+            if (!isImplicitWait && operandIsCall && !waitType.IsFutureType
+                && IsStatefulCallee(codeContainer, (FunctionCallExpression)waitOperand!, out var statefulCalleeName))
+            {
+                throw new BabyPenguinException(
+                    $"wait on a stateful function call requires the callee to return IFuture<T> (async functions should return IFuture<T> rather than a plain value); '{statefulCalleeName}' is stateful but returns '{waitType.FullName()}'",
+                    waitExpression.SourceLocation, code: ErrorCode.E_TYPE_MISMATCH);
+            }
+
+            if (waitType.IsIntType && !operandIsPort && (!operandIsCall || !isImplicitWait))
             {
                 // `wait <int>` routes into _wait_ticks — the M0 runtime sign
                 // branch (mirrors the mt scheduler's _mt_wait_ticks): n < 0
@@ -480,6 +497,60 @@ namespace BabyPenguin.SemanticPass
                 Model.Reporter.Write(DiagnosticLevel.Debug, $"rewriting wait expression: '{expression}' to '{primaryExp}'", expression.SourceLocation);
                 AddRewritedSource(codeContainer.FullName(), Tools.FormatPenguinLangSource(codeContainer.SyntaxNode!.BuildText()));
             }
+        }
+
+        /// <summary>
+        /// Whether a `wait f()` operand names a STATEFUL callee — a function
+        /// whose body can suspend (it contains wait/yield) or that is declared
+        /// `async`. IdentifyAsyncFunction (run at the start of this pass, before
+        /// any rewriting) already computes that flag for every function and
+        /// propagates it through call chains, so FunctionSymbol.IsAsync is
+        /// authoritative here; `!async` suppresses it there as well.
+        /// Function-VALUE callees (`t: async_fun<T>`) are deliberately not
+        /// classified: the value's body is unknown at the call site, and an
+        /// async_fun-typed value already spells its async-ness in its type.
+        /// </summary>
+        private bool IsStatefulCallee(ICodeContainer codeContainer, FunctionCallExpression call, out string calleeName)
+        {
+            calleeName = "the callee";
+            if (call.Callee == null) return false;
+
+            ISymbol? symbol;
+            try
+            {
+                var callee = call.Callee.GetEffectiveExpression();
+                if (callee is MemberAccessExpression memberAccess)
+                {
+                    codeContainer.ResolveMemberAccessExpressionSymbol(memberAccess, out _, out symbol);
+                }
+                else if (callee is PrimaryExpression primaryExp && primaryExp.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
+                {
+                    symbol = Model.ResolveShortSymbol(primaryExp.Identifier!.Name, s => !s.IsClassMember, scope: codeContainer as ISemanticScope, requireSymbolTypeInferred: false, expressionScopeId: primaryExp.ScopeId, referenceLocation: primaryExp.SourceLocation);
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            catch (BabyPenguinException)
+            {
+                // Unresolvable callee — keep the pre-existing behavior rather
+                // than guessing statefulness.
+                return false;
+            }
+
+            if (symbol is MutableSymbolProxy proxy)
+                symbol = proxy.Symbol;
+
+            if (symbol is FunctionSymbol fs)
+            {
+                calleeName = fs.Name;
+                // A generator body contains yield statements — stateful per the
+                // wait<call> rule even though the implicit-wait rewriting
+                // deliberately does not treat generator calls as async.
+                return fs.IsAsync || fs.IsGenerator;
+            }
+            return false;
         }
 
         private void RewriteAsyncExpression(ICodeContainer codeContainer)
@@ -592,7 +663,8 @@ namespace BabyPenguin.SemanticPass
                             else if (callee is PrimaryExpression primaryExp && primaryExp.PrimaryExpressionType == PrimaryExpression.Type.Identifier)
                             {
                                 symbol = Model.ResolveShortSymbol(primaryExp.Identifier!.Name,
-                                    s => !s.IsClassMember, scope: func);
+                                    s => !s.IsClassMember, scope: func, requireSymbolTypeInferred: false,
+                                    expressionScopeId: primaryExp.ScopeId, referenceLocation: primaryExp.SourceLocation);
                             }
                             else
                             {
@@ -685,11 +757,17 @@ namespace BabyPenguin.SemanticPass
                     // cast<IGenerator<T>> failed with E_CAST_INVALID.)
                     var lambdaClass = typeContainer.AddLambdaClass(func.Name, functionDefinition.CodeBlockExpression, [], returnType, [], func.SourceLocation.StartLocation, false, func.IsAsync, func.Parameters);
                     var ctorArgs = string.Join(", ", func.Parameters.Where(p => p.Name != "this").Select(p => p.Name));
+                    // The synthesized generator object is FRESH; mirror the
+                    // declared return mutability (`-> mut IGenerator<T>` must
+                    // receive a mutable view, or the generated `return` trips the
+                    // immut -> mut store rule). EmperorPenguin's generator
+                    // synthesis mirrors the declared mutability the same way.
+                    var retMutPrefix = func.ReturnTypeInfo.IsMutable == Mutability.Mutable ? "mut " : "";
                     var cb = new CodeBlockExpression();
                     cb.FromString(@$"
                             {{
                                 let owner: mut {lambdaClass.Name} = new {lambdaClass.Name}({ctorArgs});
-                                return cast<__builtin.IGenerator<{returnType.FullName()}>>(new __builtin._DefaultRoutine<{returnType.FullName()}>(owner.call, true));
+                                return cast<{retMutPrefix}__builtin.IGenerator<{returnType.FullName()}>>(new __builtin._DefaultRoutine<{returnType.FullName()}>(owner.call, true));
                             }}
                         ", Model.Reporter);
                     functionDefinition.CodeBlockExpression = cb;

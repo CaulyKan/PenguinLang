@@ -238,7 +238,7 @@ BoundScope
 | `type_ref_def` | BoundTypeReferenceDefinition | `name`, `alias_type`, `type_symbol` |
 | `class_field` | BoundClassFieldDefinition | `name`, `bound_type`, `field_symbol`, `initializer`, `mutability`, `is_static` |
 | `global_var_def` | BoundGlobalVariableDefinition | `name`, `full_name`, `variable_symbol`, `bound_type`, `initializer`, `is_mutable`, `scope` |
-| `meta_function_def` | BoundMetaFunctionDefinition | `name`, `full_name`, `parameters: List<MetaParameter>`, `return_type`, `body`, `native_ptr`, `is_compiled` |
+| `meta_function_def` | BoundMetaFunctionDefinition | `name`, `full_name`, `parameters: List<MetaParameter>`, `return_type`, `body` |
 | `meta_if_def` | BoundMetaIfDefinition | `ast_source: Option<Definition>` |
 | `meta_for_def` | BoundMetaForDefinition | `ast_source: Option<Definition>` |
 | `meta_while_def` | BoundMetaWhileDefinition | `ast_source: Option<Definition>` |

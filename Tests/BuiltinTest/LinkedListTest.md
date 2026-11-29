@@ -32,7 +32,7 @@ namespace ll {
 
         fun print_all(this: LinkedList<T>) {
             if (this.size > 0) {
-                let current : mut LinkedListNode<T> = this.head;
+                let current : mut LinkedListNode<T> = cast<mut LinkedListNode<T>>(this.head);
                 while (true) {
                     print(current.value);
                     if (current.link is LinkedListLink<T>.end) {

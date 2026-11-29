@@ -9,17 +9,18 @@ class BindExprCall {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1
     // LLVMEmitter split): all shared binding state stays on
     // BindExpressionsPass (whose own model field is reached via owner).
-    owner: mut Option<BindExpressionsPass> = new Option<BindExpressionsPass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut BindExpressionsPass> = new Option<mut BindExpressionsPass>.none();
 
     fun new(mut this, owner: mut BindExpressionsPass) {
-        this.owner = new Option<BindExpressionsPass>.some(owner);
+        this.owner = new Option<mut BindExpressionsPass>.some(owner);
     }
 
     fun rewrite_array_member_call(mut this, expr: mut FunctionCallExpression, scope: mut BoundScope) -> bool {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (expr.callee.is_none()) { return false; }
         if (!(expr.callee.some is Expression.member_access)) { return false; }
-        let ma: MemberAccessExpression = expr.callee.some.member_access;
+        let ma: mut MemberAccessExpression = expr.callee.some.member_access;
         if (ma.base_expr.is_none()) { return false; }
         let method: string = ma.member_name;
         if (method != "at" && method != "set" && method != "size" && method != "iter" && method != "iter_mut") {
@@ -27,32 +28,45 @@ class BindExprCall {
         }
         // Probe the receiver's type (bind only — no code is generated from the
         // probe; the rewritten call re-binds the same AST as an argument).
-        let bound_base: Option<BoundExpression> = owner.bind_expression(ma.base_expr.some, scope);
+        let bound_base: Option<mut BoundExpression> = owner.bind_expression(ma.base_expr.some, scope);
         if (bound_base.is_none()) { return false; }
-        let base_type: BoundType = bound_base.some.get_bound_type();
+        let base_type: mut BoundType = bound_base.some.get_bound_type();
         if (!(base_type.kind is TypeKind.ArrayKind)) { return false; }
-        // set/iter_mut are the WRITE paths of the magic surface: an immutable
-        // BINDING is a mutability violation (the same rule as calling a
-        // `mut this` method on an immutable binding). at/size/iter are
-        // read-only and fine on any receiver. The check is BINDING-based:
-        // array types normalize their element position to immutable (the
-        // dedup identity), so a derived receiver (`grid.at(0).some` — an
-        // element reference read out of a container) would be wrongly
-        // rejected by a type-based test; BabyPenguin's element reads come
-        // back mutable via ToType(Auto), and this matches that behavior.
-        // Write enforcement through derived references stays open (documented
-        // corner). Report and continue with the rewrite — the recorded error
-        // already fails the compile.
-        if (method == "set" || method == "iter_mut") {
-            if (bound_base.some is BoundExpression.identifier) {
-                let bsym: Option<BoundSymbol> = bound_base.some.identifier.symbol;
-                if (bsym.is_some() && bsym.some is BoundSymbol.variable) {
-                    if (!bsym.some.variable.is_mutable) {
-                        owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
-                            "Cannot call '" + method + "' on an immutable array binding: writing to a native array requires a mut reference (at/size/iter work on any binding)",
-                            new SourceLocation("", 0, 0));
-                    }
-                }
+        // `set` is the STRUCTURAL write path: replacing an element needs a
+        // MUTABLE array view — the same rule as calling a `mut this` method on
+        // an immutable receiver. at/size/iter are read-only and fine on any
+        // view. The check is TYPE-based (the receiver's bound type), so it
+        // covers every receiver shape: a plain binding, a member read, an
+        // element read out of a container (`grid.at(0).some.set(1, 42)` — the
+        // row carries the outer array's ELEMENT type, bare `array<T>`,
+        // immutable by default), a call result. A bare `array<T>` type
+        // specifier resolves IMMUTABLE (resolve_type_specifier), so `let a :
+        // array<i32>` is caught here too; `let mut a` and `mut array<T>`
+        // resolve mutable and pass.
+        // Report and continue with the rewrite — the recorded error already
+        // fails the compile.
+        if (method == "set") {
+            if (base_type.mutability is Mutability.Immutable) {
+                owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot call '" + method + "' on an immutable array: writing to a native array requires a mutable array view (at/size/iter work on any view)",
+                    new SourceLocation("", 0, 0));
+            }
+        }
+        // `iter_mut` is judged by the ELEMENT view (R1/R4): callable exactly
+        // when the elements are mutable (`array<mut T>`), independent of the
+        // array binding's own mutability (the iterator only reads the array).
+        if (method == "iter_mut") {
+            let elem_mutable: mut bool = false;
+            let elem_text: mut string = "?";
+            if (cast<i64>(base_type.generic_args.size()) > 0) {
+                let elem: mut BoundType = arg_as_bound_type(base_type.generic_args.at(0).some);
+                elem_text = elem.display_name();
+                elem_mutable = elem.mutability is Mutability.Mutable;
+            }
+            if (!elem_mutable) {
+                owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot call 'iter_mut' on 'array<" + elem_text + ">': iter_mut requires a mutable element type (use a container of `mut T`, e.g. array<mut T>) or iter()",
+                    new SourceLocation("", 0, 0));
             }
         }
         let fn_name: mut string = "";
@@ -69,17 +83,97 @@ class BindExprCall {
             ai = ai + 1;
         }
         expr.arguments = new_args;
-        let id: IdentifierExpression = new IdentifierExpression(fn_name);
-        expr.callee = new Option<Expression>.some(new Expression.identifier(id));
+        let id: mut IdentifierExpression = new IdentifierExpression(fn_name);
+        expr.callee = new Option<mut Expression>.some(new Expression.identifier(id));
         return true;
     }
 
+    // The ELEMENT type of an ITERATOR type for the `iter_mut()` call-site
+    // rule (R1): the LAST type argument of the returned iterator type
+    // (`_ListIterator<mut RFoo>`, `KeyValuePairIterator<K, mut V>`,
+    // `IIterator<mut T>`). A SPECIALIZED def may lose its argument list (the
+    // F2c residual), in which case the element is recovered from its `next`
+    // method's `Option<E>` return payload (the specialized method's return
+    // type is substituted). None = undecidable; the caller then skips the
+    // check rather than guessing (a legitimate container must never be
+    // rejected for lack of info).
+    fun iterator_element_type(this, bt: mut BoundType) -> mut Option<mut BoundType> {
+        let n: i64 = cast<i64>(bt.generic_args.size());
+        if (n > 0) {
+            return new Option<mut BoundType>.some(arg_as_bound_type(bt.generic_args.at(cast<u64>(n - 1)).some));
+        }
+        if (let td := bt.type_definition.some) {
+            if (td is BoundDefinition.class_def) {
+                let cls: mut BoundClassDefinition = td.class_def;
+                for (let m in cls.methods) {
+                    if (m is BoundDefinition.function_def && m.function_def.name == "next") {
+                        return this.option_payload_type(m.function_def.return_type);
+                    }
+                }
+            }
+            if (td is BoundDefinition.interface_def) {
+                let iface: mut BoundInterfaceDefinition = td.interface_def;
+                // NOTE: the loop variable must not reuse the name `m` from the
+                // class branch above — BabyPenguin (which compiles the compiler
+                // for pass1) fails to infer the type of the FIRST of two
+                // same-named untyped loop variables in one function (pre-existing
+                // BP bug, sentinel: Tests/LetMutTest/TwoSameNamedUntypedLoopVars.md).
+                for (let m2 in iface.methods) {
+                    if (m2 is BoundDefinition.function_def && m2.function_def.name == "next") {
+                        return this.option_payload_type(m2.function_def.return_type);
+                    }
+                }
+            }
+        }
+        return new Option<mut BoundType>.none();
+    }
+
+    // The payload type E of an `Option<E>` return type (the element an
+    // iterator's next() yields).
+    fun option_payload_type(this, ret: mut BoundType) -> mut Option<mut BoundType> {
+        if (cast<i64>(ret.generic_args.size()) > 0) {
+            return new Option<mut BoundType>.some(arg_as_bound_type(ret.generic_args.at(0).some));
+        }
+        return new Option<mut BoundType>.none();
+    }
+
+    // R1: `iter_mut()` is callable only when the ITERATOR's element type is
+    // MUTABLE — judged on the LAST type argument of the returned iterator
+    // type, NOT on the receiver (`MultiInput<T>`'s type parameter is the
+    // VALUE type T, not its element type ISource<T>; judging by the receiver
+    // would be wrong). The receiver's own mutability plays no part:
+    // `List<mut RFoo>` allows iter_mut() on an immutable list binding, while
+    // `List<RFoo>` never does.
+    fun check_iter_mut_call(mut this, expr: mut FunctionCallExpression, bound: Option<mut BoundExpression>) {
+        if (bound.is_none()) { return; }
+        if (expr.callee.is_none()) { return; }
+        if (!(expr.callee.some is Expression.member_access)) { return; }
+        let ma: mut MemberAccessExpression = expr.callee.some.member_access;
+        if (ma.member_name != "iter_mut") { return; }
+        let ret: mut BoundType = bound.some.get_bound_type();
+        if (ret.kind is TypeKind.ErrorKind) { return; }
+        let elem_opt: Option<mut BoundType> = this.iterator_element_type(ret);
+        if (elem_opt.is_none()) { return; }
+        let elem: mut BoundType = elem_opt.some;
+        // Undecidable element types (error recovery, an unresolved generic
+        // parameter) are not judged.
+        if (elem.kind is TypeKind.ErrorKind) { return; }
+        if (elem.kind is TypeKind.TypeReferenceKind) { return; }
+        if (elem.mutability is Mutability.Mutable) { return; }
+        // FunctionCallExpression carries no location of its own; the AST-level
+        // array check reports with the empty location too.
+        this.owner.some.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+            "Cannot call 'iter_mut': the iterator's element type " + elem.display_name()
+            + " is immutable — iter_mut requires a mutable element type (use a container of `mut T`, e.g. List<mut T>) or iter()",
+            new SourceLocation("", 0, 0));
+    }
+
     // Build `__builtin._co_wait()`.
-    fun find_function_def_in_defs(this, unit: BoundCompilationUnit, target_full_name: string) -> Option<BoundDefinition> {
+    fun find_function_def_in_defs(this, unit: BoundCompilationUnit, target_full_name: string) -> mut Option<mut BoundDefinition> {
         this.ensure_func_def_index(unit);
         let idx: i64 = unit.func_def_index.get(target_full_name, -1);
         if (idx >= 0) {
-            return new Option<BoundDefinition>.some(unit.func_defs_flat.at_unchecked(cast<u64>(idx)));
+            return new Option<mut BoundDefinition>.some(unit.func_defs_flat.at_unchecked(cast<u64>(idx)));
         }
         return this.find_function_def_linear(target_full_name, unit.definitions);
     }
@@ -97,47 +191,47 @@ class BindExprCall {
             unit.func_defs_indexed_upto = defs_len;
         }
     }
-    fun find_function_def_linear(this, target_full_name: string, defs: _utils.List<BoundDefinition>) -> Option<BoundDefinition> {
+    fun find_function_def_linear(this, target_full_name: string, defs: _utils.List<mut BoundDefinition>) -> mut Option<mut BoundDefinition> {
         let i: mut i64 = 0;
         let n: i64 = cast<i64>(defs.size());
         while (i < n) {
-            let def: BoundDefinition = defs.at_unchecked(cast<u64>(i));
+            let def: mut BoundDefinition = defs.at_unchecked(cast<u64>(i));
             if (def is BoundDefinition.function_def) {
                 if (def.function_def.full_name == target_full_name) {
-                    return new Option<BoundDefinition>.some(def);
+                    return new Option<mut BoundDefinition>.some(def);
                 }
             }
             if (def is BoundDefinition.namespace_def) {
-                let r: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.namespace_def.children);
+                let r: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.namespace_def.children);
                 if (r.is_some()) { return r; }
             }
             if (def is BoundDefinition.class_def) {
-                let rm: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.methods);
+                let rm: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.methods);
                 if (rm.is_some()) { return rm; }
-                let rc: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.constructors);
+                let rc: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.constructors);
                 if (rc.is_some()) { return rc; }
-                let ri: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.interface_impls);
+                let ri: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.class_def.interface_impls);
                 if (ri.is_some()) { return ri; }
             }
             if (def is BoundDefinition.impl_for_def) {
-                let rf: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.impl_for_def.methods);
+                let rf: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.impl_for_def.methods);
                 if (rf.is_some()) { return rf; }
             }
             if (def is BoundDefinition.impl_def) {
-                let r2: Option<BoundDefinition> = this.find_function_def_linear(target_full_name, def.impl_def.methods);
+                let r2: mut Option<mut BoundDefinition> = this.find_function_def_linear(target_full_name, def.impl_def.methods);
                 if (r2.is_some()) { return r2; }
             }
             i = i + 1;
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
-    fun register_func_def(this, full_name: string, def: BoundDefinition, index: mut _utils.StrMap<i64>, flat: mut _utils.List<BoundDefinition>) {
+    fun register_func_def(this, full_name: string, def: mut BoundDefinition, index: mut _utils.StrMap<i64>, flat: mut _utils.List<mut BoundDefinition>) {
         if (index.get(full_name, -1) < 0) {
             flat.push(def);
             index.set(full_name, cast<i64>(flat.size()) - 1);
         }
     }
-    fun collect_function_defs(this, defs: _utils.List<BoundDefinition>, unit: BoundCompilationUnit) {
+    fun collect_function_defs(this, defs: _utils.List<mut BoundDefinition>, unit: BoundCompilationUnit) {
         let i: mut i64 = 0;
         let n: i64 = cast<i64>(defs.size());
         while (i < n) {
@@ -145,7 +239,7 @@ class BindExprCall {
             i = i + 1;
         }
     }
-    fun collect_function_defs_one(this, def: BoundDefinition, unit: BoundCompilationUnit) {
+    fun collect_function_defs_one(this, def: mut BoundDefinition, unit: BoundCompilationUnit) {
         if (def is BoundDefinition.function_def) {
             this.register_func_def(def.function_def.full_name, def, unit.func_def_index, unit.func_defs_flat);
         }
@@ -177,40 +271,40 @@ class BindExprCall {
     // is still a template param (create_array's own __array_new<T> call),
     // returns none so the caller keeps the historical unspecialized fallback
     // (the enclosing body's specialization rewrites it later).
-    fun try_explicit_generic_specialization(mut this, sym: BoundFunctionSymbol, type_args: _utils.List<BoundTypeArg>, scope: mut BoundScope) -> Option<BoundFunctionSymbol> {
+    fun try_explicit_generic_specialization(mut this, sym: mut BoundFunctionSymbol, type_args: _utils.List<mut BoundTypeArg>, scope: mut BoundScope) -> mut Option<mut BoundFunctionSymbol> {
         let owner: mut BindExpressionsPass = this.owner.some;
         let mangled: string = MonomorphizePass.mangle_generic_name(sym.full_name, type_args);
-        let found: Option<BoundSymbol> = scope.lookup_symbol(mangled);
+        let found: Option<mut BoundSymbol> = scope.lookup_symbol(mangled);
         if (found.is_some() && found.some is BoundSymbol.function_sym) {
-            return new Option<BoundFunctionSymbol>.some(found.some.function_sym);
+            return new Option<mut BoundFunctionSymbol>.some(found.some.function_sym);
         }
-        if (owner.model.some.current_unit.is_none()) { return new Option<BoundFunctionSymbol>.none(); }
-        let tmpl_def: Option<BoundDefinition> = this.find_function_def_in_defs(owner.model.some.current_unit.some, sym.full_name);
-        if (tmpl_def.is_none()) { return new Option<BoundFunctionSymbol>.none(); }
+        if (owner.model.some.current_unit.is_none()) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let tmpl_def: Option<mut BoundDefinition> = this.find_function_def_in_defs(owner.model.some.current_unit.some, sym.full_name);
+        if (tmpl_def.is_none()) { return new Option<mut BoundFunctionSymbol>.none(); }
         owner.model.some.monomorphize_pass.b1_site = "call-explicit";
         return owner.model.some.monomorphize_pass.ensure_function_specialization_now(tmpl_def.some, type_args, owner.model.some.current_unit.some);
     }
-    fun try_infer_generic_call(mut this, sym: BoundFunctionSymbol, args: _utils.List<BoundExpression>, skip_this: bool, scope: mut BoundScope, out_types: mut _utils.List<BoundType>) -> Option<BoundFunctionSymbol> {
+    fun try_infer_generic_call(mut this, sym: mut BoundFunctionSymbol, args: _utils.List<mut BoundExpression>, skip_this: bool, scope: mut BoundScope, out_types: mut _utils.List<mut BoundType>) -> mut Option<mut BoundFunctionSymbol> {
         let owner: mut BindExpressionsPass = this.owner.some;
         let m: mut SemanticModel = owner.model.some;
-        if (m.current_unit.is_none()) { return new Option<BoundFunctionSymbol>.none(); }
-        let tmpl_def: Option<BoundDefinition> = this.find_function_def_in_defs(m.current_unit.some, sym.full_name);
-        if (tmpl_def.is_none()) { return new Option<BoundFunctionSymbol>.none(); }
-        if (!(tmpl_def.some is BoundDefinition.function_def)) { return new Option<BoundFunctionSymbol>.none(); }
-        let tf: BoundFunctionDefinition = tmpl_def.some.function_def;
-        if (cast<i64>(tf.generic_params.size()) == 0) { return new Option<BoundFunctionSymbol>.none(); }
-        if (cast<i64>(tf.value_param_names.size()) > 0) { return new Option<BoundFunctionSymbol>.none(); }
-        let ast_def2: Option<Definition> = if (tf.ast_source.is_some()) {
+        if (m.current_unit.is_none()) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let tmpl_def: Option<mut BoundDefinition> = this.find_function_def_in_defs(m.current_unit.some, sym.full_name);
+        if (tmpl_def.is_none()) { return new Option<mut BoundFunctionSymbol>.none(); }
+        if (!(tmpl_def.some is BoundDefinition.function_def)) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let tf: mut BoundFunctionDefinition = tmpl_def.some.function_def;
+        if (cast<i64>(tf.generic_params.size()) == 0) { return new Option<mut BoundFunctionSymbol>.none(); }
+        if (cast<i64>(tf.value_param_names.size()) > 0) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let ast_def2: Option<mut Definition> = if (tf.ast_source.is_some()) {
             tf.ast_source
         } else {
             m.monomorphize_pass.find_ast_def_by_name(m.ast_definitions, tf.name)
         };
-        if (ast_def2.is_none()) { return new Option<BoundFunctionSymbol>.none(); }
-        if (!(ast_def2.some is Definition.function_def)) { return new Option<BoundFunctionSymbol>.none(); }
-        let ast_func: FunctionDefinition = ast_def2.some.function_def;
+        if (ast_def2.is_none()) { return new Option<mut BoundFunctionSymbol>.none(); }
+        if (!(ast_def2.some is Definition.function_def)) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let ast_func: mut FunctionDefinition = ast_def2.some.function_def;
         let skip: i64 = if (skip_this) { 1 } else { 0 };
         let names: mut _utils.List<string> = new _utils.List<string>();
-        let types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(ast_func.parameters.size())) {
             let ai2: i64 = pi - skip;
@@ -222,8 +316,8 @@ class BindExprCall {
             }
             pi = pi + 1;
         }
-        if (cast<i64>(names.size()) != cast<i64>(tf.generic_params.size())) { return new Option<BoundFunctionSymbol>.none(); }
-        let type_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        if (cast<i64>(names.size()) != cast<i64>(tf.generic_params.size())) { return new Option<mut BoundFunctionSymbol>.none(); }
+        let type_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let gi: mut i64 = 0;
         while (gi < cast<i64>(tf.generic_params.size())) {
             let want: string = tf.generic_params.at(cast<u64>(gi)).some;
@@ -231,14 +325,14 @@ class BindExprCall {
             let ni2: mut i64 = 0;
             while (ni2 < cast<i64>(names.size())) {
                 if (names.at(cast<u64>(ni2)).some == want) {
-                    let solved: BoundType = types.at(cast<u64>(ni2)).some;
+                    let solved: mut BoundType = types.at(cast<u64>(ni2)).some;
                     type_args.push(make_type_arg(solved));
                     out_types.push(solved);
                     found = true;
                 }
                 ni2 = ni2 + 1;
             }
-            if (!found) { return new Option<BoundFunctionSymbol>.none(); }
+            if (!found) { return new Option<mut BoundFunctionSymbol>.none(); }
             gi = gi + 1;
         }
         // Refuse template-param solutions: inference firing inside a
@@ -248,14 +342,14 @@ class BindExprCall {
         let ti: mut i64 = 0;
         while (ti < cast<i64>(type_args.size())) {
             if (bound_type_is_template_param(arg_as_bound_type(type_args.at(cast<u64>(ti)).some))) {
-                return new Option<BoundFunctionSymbol>.none();
+                return new Option<mut BoundFunctionSymbol>.none();
             }
             ti = ti + 1;
         }
         let mangled: string = MonomorphizePass.mangle_generic_name(sym.full_name, type_args);
-        let spec_sym: Option<BoundSymbol> = scope.lookup_symbol(mangled);
+        let spec_sym: Option<mut BoundSymbol> = scope.lookup_symbol(mangled);
         if (spec_sym.is_some() && spec_sym.some is BoundSymbol.function_sym) {
-            return new Option<BoundFunctionSymbol>.some(spec_sym.some.function_sym);
+            return new Option<mut BoundFunctionSymbol>.some(spec_sym.some.function_sym);
         }
         m.monomorphize_pass.b1_site = "call-infer";
         return m.monomorphize_pass.ensure_function_specialization_now(tmpl_def.some, type_args, m.current_unit.some);
@@ -282,17 +376,17 @@ class BindExprCall {
     // its own stack on first call, then parks one delta round between polls;
     // __gen_yield publishes the value and parks until next() consumes it (the
     // handshake costs ~1 round per element, like BabyPenguin's do_wait_any).
-    fun infer_member_callee_sym(mut this, base_opt: Option<BoundExpression>, method_name: string, fallback: BoundFunctionSymbol, scope: mut BoundScope) -> mut BoundFunctionSymbol {
+    fun infer_member_callee_sym(mut this, base_opt: Option<mut BoundExpression>, method_name: string, fallback: mut BoundFunctionSymbol, scope: mut BoundScope) -> mut BoundFunctionSymbol {
         let owner: mut BindExpressionsPass = this.owner.some;
         if (base_opt.is_none()) { return fallback; }
-        let recv_bt: BoundType = base_opt.some.get_bound_type();
+        let recv_bt: mut BoundType = base_opt.some.get_bound_type();
         if (cast<i64>(recv_bt.generic_args.size()) == 0 || recv_bt.type_definition.is_none()) { return fallback; }
-        let spec_def2: Option<BoundDefinition> = owner.member.ensure_receiver_class_spec(recv_bt, scope);
+        let spec_def2: Option<mut BoundDefinition> = owner.member.ensure_receiver_class_spec(recv_bt, scope);
         if (spec_def2.is_some() && spec_def2.some is BoundDefinition.class_def) {
-            let spec_cls2: BoundClassDefinition = spec_def2.some.class_def;
+            let spec_cls2: mut BoundClassDefinition = spec_def2.some.class_def;
             let mi3: mut i64 = 0;
             while (mi3 < cast<i64>(spec_cls2.methods.size())) {
-                let smd: BoundDefinition = spec_cls2.methods.at(cast<u64>(mi3)).some;
+                let smd: mut BoundDefinition = spec_cls2.methods.at(cast<u64>(mi3)).some;
                 if (smd is BoundDefinition.function_def) {
                     if (smd.function_def.name == method_name && smd.function_def.symbol.is_some()) {
                         return smd.function_def.symbol.some;
@@ -310,7 +404,7 @@ class BindExprCall {
     // bind_new_expr on-demand protocol). Generic-method inference must
     // specialize methods UNDER the specialized class (this = the spec type),
     // never the template.
-    fun substitute_class_params_type(this, bt: BoundType, cls: BoundClassDefinition, args: _utils.List<BoundTypeArg>) -> mut BoundType {
+    fun substitute_class_params_type(this, bt: mut BoundType, cls: mut BoundClassDefinition, args: _utils.List<mut BoundTypeArg>) -> mut BoundType {
         let dn: string = bt.display_name();
         let pi: mut i64 = 0;
         while (pi < cast<i64>(cls.generic_params.size()) && pi < cast<i64>(args.size())) {
@@ -320,14 +414,14 @@ class BindExprCall {
             pi = pi + 1;
         }
         if (cast<i64>(bt.generic_args.size()) > 0) {
-            let new_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+            let new_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
             let changed: mut bool = false;
             let gi: mut i64 = 0;
             while (gi < cast<i64>(bt.generic_args.size())) {
-                let one_arg: BoundTypeArg = bt.generic_args.at(cast<u64>(gi)).some;
+                let one_arg: mut BoundTypeArg = bt.generic_args.at(cast<u64>(gi)).some;
                 if (!arg_is_value(one_arg)) {
                     let before_dn: string = arg_as_bound_type(one_arg).display_name();
-                    let sub: BoundType = this.substitute_class_params_type(arg_as_bound_type(one_arg), cls, args);
+                    let sub: mut BoundType = this.substitute_class_params_type(arg_as_bound_type(one_arg), cls, args);
                     if (sub.display_name() != before_dn) { changed = true; }
                     new_args.push(make_type_arg(sub));
                 } else {
@@ -341,14 +435,14 @@ class BindExprCall {
         }
         return bt;
     }
-    fun find_function_return_type(this, sym: mut BoundFunctionSymbol) -> BoundType {
+    fun find_function_return_type(this, sym: mut BoundFunctionSymbol) -> mut BoundType {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter find_function_return_type");
         if (sym.resolved_return_type.is_some()) {
             return sym.resolved_return_type.some;
         }
         if (owner.model.some.current_unit.is_some()) {
-            let found: BoundType = this.search_function_return_type_in_defs(owner.model.some.current_unit.some, sym.full_name);
+            let found: mut BoundType = this.search_function_return_type_in_defs(owner.model.some.current_unit.some, sym.full_name);
             if (found.kind is TypeKind.PrimitiveKind) {
                 let pt: PrimitiveType = found.primitive;
                 if (pt is PrimitiveType.VoidType) {
@@ -359,20 +453,20 @@ class BindExprCall {
                     // def) no matching def was found. The symbol's own return_type is
                     // authoritative in both cases, so prefer it (returning `found`
                     // here would wrongly make every such call void-typed).
-                    sym.resolved_return_type = new Option<BoundType>.some(sym.return_type);
+                    sym.resolved_return_type = new Option<mut BoundType>.some(sym.return_type);
                     return sym.return_type;
                 } else {
-                    sym.resolved_return_type = new Option<BoundType>.some(found);
+                    sym.resolved_return_type = new Option<mut BoundType>.some(found);
                 }
                 return found;
             } else {
-                sym.resolved_return_type = new Option<BoundType>.some(found);
+                sym.resolved_return_type = new Option<mut BoundType>.some(found);
                 return found;
             }
         }
         return sym.return_type;
     }
-    fun is_nonvoid_type(this, t: BoundType) -> bool {
+    fun is_nonvoid_type(this, t: mut BoundType) -> bool {
         if (t.kind is TypeKind.PrimitiveKind) {
             return !(t.primitive is PrimitiveType.VoidType);
         }
@@ -388,7 +482,7 @@ class BindExprCall {
     // absent name resolves through the linear fallback below (same walk as
     // the index build, so nested late injections stay visible). The index
     // covers one more scope than func_def_index above: enum interface_impls.
-    fun search_function_return_type_in_defs(this, unit: BoundCompilationUnit, target_full_name: string) -> BoundType {
+    fun search_function_return_type_in_defs(this, unit: BoundCompilationUnit, target_full_name: string) -> mut BoundType {
         _utils.trace_enter("Enter search_function_return_type_in_defs");
         this.ensure_func_ret_index(unit);
         let idx: i64 = unit.func_ret_index.get(target_full_name, -1);
@@ -411,33 +505,33 @@ class BindExprCall {
             unit.func_ret_indexed_upto = defs_len;
         }
     }
-    fun search_ret_type_linear(this, target_full_name: string, defs: mut _utils.List<BoundDefinition>) -> BoundType {
+    fun search_ret_type_linear(this, target_full_name: string, defs: mut _utils.List<mut BoundDefinition>) -> mut BoundType {
         let owner: mut BindExpressionsPass = this.owner.some;
         let i: mut i64 = 0;
         let n: i64 = cast<i64>(defs.size());
         while (i < n) {
-            let def: BoundDefinition = defs.at_unchecked(cast<u64>(i));
+            let def: mut BoundDefinition = defs.at_unchecked(cast<u64>(i));
             if (def is BoundDefinition.function_def) {
                 if (def.function_def.full_name == target_full_name) {
                     return def.function_def.return_type;
                 }
             }
             if (def is BoundDefinition.namespace_def) {
-                let ns_result: BoundType = this.search_ret_type_linear(target_full_name, def.namespace_def.children);
+                let ns_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.namespace_def.children);
                 if (this.is_nonvoid_type(ns_result)) {
                     return ns_result;
                 }
             }
             if (def is BoundDefinition.class_def) {
-                let cls_result: BoundType = this.search_ret_type_linear(target_full_name, def.class_def.methods);
+                let cls_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.class_def.methods);
                 if (this.is_nonvoid_type(cls_result)) {
                     return cls_result;
                 }
-                let ctor_result: BoundType = this.search_ret_type_linear(target_full_name, def.class_def.constructors);
+                let ctor_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.class_def.constructors);
                 if (this.is_nonvoid_type(ctor_result)) {
                     return ctor_result;
                 }
-                let cls_impl_result: BoundType = this.search_ret_type_linear(target_full_name, def.class_def.interface_impls);
+                let cls_impl_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.class_def.interface_impls);
                 if (this.is_nonvoid_type(cls_impl_result)) {
                     return cls_impl_result;
                 }
@@ -449,19 +543,19 @@ class BindExprCall {
             // the methods recovers the authoritative type regardless of object
             // identity/sharing between the registry and the definition.
             if (def is BoundDefinition.impl_for_def) {
-                let impl_for_result: BoundType = this.search_ret_type_linear(target_full_name, def.impl_for_def.methods);
+                let impl_for_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.impl_for_def.methods);
                 if (this.is_nonvoid_type(impl_for_result)) {
                     return impl_for_result;
                 }
             }
             if (def is BoundDefinition.impl_def) {
-                let impl_result: BoundType = this.search_ret_type_linear(target_full_name, def.impl_def.methods);
+                let impl_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.impl_def.methods);
                 if (this.is_nonvoid_type(impl_result)) {
                     return impl_result;
                 }
             }
             if (def is BoundDefinition.enum_def) {
-                let enum_impl_result: BoundType = this.search_ret_type_linear(target_full_name, def.enum_def.interface_impls);
+                let enum_impl_result: mut BoundType = this.search_ret_type_linear(target_full_name, def.enum_def.interface_impls);
                 if (this.is_nonvoid_type(enum_impl_result)) {
                     return enum_impl_result;
                 }
@@ -470,7 +564,7 @@ class BindExprCall {
         }
         return owner.model.some.type_registry.void_type;
     }
-    fun register_ret_type_def(this, def: BoundDefinition, unit: BoundCompilationUnit) {
+    fun register_ret_type_def(this, def: mut BoundDefinition, unit: BoundCompilationUnit) {
         if (this.is_nonvoid_type(def.function_def.return_type)) {
             if (unit.func_ret_index.get(def.function_def.full_name, -1) < 0) {
                 unit.func_ret_flat.push(def);
@@ -478,7 +572,7 @@ class BindExprCall {
             }
         }
     }
-    fun collect_ret_type_defs(this, defs: _utils.List<BoundDefinition>, unit: BoundCompilationUnit) {
+    fun collect_ret_type_defs(this, defs: _utils.List<mut BoundDefinition>, unit: BoundCompilationUnit) {
         let i: mut i64 = 0;
         let n: i64 = cast<i64>(defs.size());
         while (i < n) {
@@ -486,7 +580,7 @@ class BindExprCall {
             i = i + 1;
         }
     }
-    fun collect_ret_type_defs_one(this, def: BoundDefinition, unit: BoundCompilationUnit) {
+    fun collect_ret_type_defs_one(this, def: mut BoundDefinition, unit: BoundCompilationUnit) {
         if (def is BoundDefinition.function_def) {
             this.register_ret_type_def(def, unit);
         }
@@ -514,7 +608,7 @@ class BindExprCall {
     // `this`. Free functions / static helpers declared inside a class have no
     // `this` parameter. function_sym.parameters is populated for every function
     // in bind_function_symbols (and for externs at registration).
-    fun function_is_method(this, sym: BoundFunctionSymbol) -> bool {
+    fun function_is_method(this, sym: mut BoundFunctionSymbol) -> bool {
         _utils.trace_enter("Enter function_is_method");
         if (cast<i64>(sym.parameters.size()) > 0) {
             return sym.parameters.at(cast<u64>(0)).some.name == "this";
@@ -533,11 +627,11 @@ class BindExprCall {
     // bind_class_def / specialize_class_def, which set ast_source, so they never
     // match. This is strictly "is this the scope-registered template param",
     // not a name guess — a real type named `T` is not a template param.
-    fun is_template_param_type(this, bt: BoundType) -> bool {
+    fun is_template_param_type(this, bt: mut BoundType) -> bool {
         if (bt.kind is TypeKind.ClassKind && bt.type_definition.is_some()) {
-            let td: BoundDefinition = bt.type_definition.some;
+            let td: mut BoundDefinition = bt.type_definition.some;
             if (td is BoundDefinition.class_def) {
-                let cls: BoundClassDefinition = td.class_def;
+                let cls: mut BoundClassDefinition = td.class_def;
                 if (cls.ast_source.is_none()
                     && cast<i64>(cls.fields.size()) == 0
                     && cast<i64>(cls.methods.size()) == 0
@@ -553,7 +647,7 @@ class BindExprCall {
     // True when a type (or a generic arg nested in it) is an unsubstituted
     // template param (e.g. `T` or `Option<T>`). Such params can't be checked
     // against call args until the callee is monomorphized.
-    fun param_type_is_template(this, param_type: BoundType) -> bool {
+    fun param_type_is_template(this, param_type: mut BoundType) -> bool {
         if (this.is_template_param_type(param_type)) {
             return true;
         }
@@ -576,7 +670,7 @@ class BindExprCall {
     // Check call arguments against a fun VALUE's type (`fun<...>`: arg 0 is
     // the return type, the rest are the parameter types). Arity and implicit
     // castability per argument; reports E_CALL_ARITY / E_TYPE_MISMATCH.
-    fun check_fun_value_args(mut this, ftype: BoundType, args: mut _utils.List<BoundExpression>, loc: SourceLocation) {
+    fun check_fun_value_args(mut this, ftype: mut BoundType, args: mut _utils.List<mut BoundExpression>, loc: SourceLocation) {
         let owner: mut BindExpressionsPass = this.owner.some;
         let param_count: i64 = cast<i64>(ftype.generic_args.size()) - 1;
         let arg_count: i64 = cast<i64>(args.size());
@@ -589,33 +683,37 @@ class BindExprCall {
         }
         let i: mut i64 = 0;
         while (i < arg_count) {
-            let param_type: BoundType = arg_as_bound_type(ftype.generic_args.at(cast<u64>(i + 1)).some);
-            let arg_expr: BoundExpression = args.at(cast<u64>(i)).some;
-            let arg_type: BoundType = arg_expr.get_bound_type();
+            let param_type: mut BoundType = arg_as_bound_type(ftype.generic_args.at(cast<u64>(i + 1)).some);
+            let arg_expr: mut BoundExpression = args.at(cast<u64>(i)).some;
+            let arg_type: mut BoundType = arg_expr.get_bound_type();
             if (owner.model.some.type_registry.is_void(param_type) || owner.model.some.type_registry.is_void(arg_type)
                 || param_type.kind is TypeKind.ErrorKind || arg_type.kind is TypeKind.ErrorKind) {
                 i = i + 1;
                 continue;
             }
-            // Integer literals coerce to any integer parameter type (the IR
-            // layer re-types constants in the destination register type) —
-            // same relaxation as check_argument_types.
-            let is_int_lit: bool = if (arg_expr is BoundExpression.literal) {
-                arg_expr.literal.literal_kind is LiteralKind.IntegerLiteral
-            } else {
-                false
-            };
-            if (!owner.model.some.type_registry.can_implicitly_cast(arg_type, param_type)
-                && !(is_int_lit && owner.model.some.type_registry.is_integer(param_type))) {
-                owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
-                    "Cannot convert argument " + cast<string>(i + 1) + " of type "
-                    + arg_type.display_name() + " to parameter type " + param_type.display_name(),
+            // Assignment compatibility (SemanticModel.check_store_type): an
+            // argument must be implicitly convertible to the parameter type
+            // (the E_TYPE_MISMATCH this check always reported), and a literal
+            // is judged by its value — it must fit the parameter type, which
+            // it then adopts (the IR layer emits the constant in it).
+            let checked_arg: mut BoundExpression = owner.model.some.check_store_type(
+                new StoreSite.fun_value_argument(), arg_expr, param_type, "<function value>", i + 1, loc);
+            args.set(cast<u64>(i), checked_arg);
+            // Argument mutability (F2d), the same call-boundary rule as a
+            // direct call: an immutable reference argument may not be passed to
+            // a `mut` parameter. `arg_type` is the original bound type.
+            if (!this.param_type_is_template(param_type)
+                && owner.model.some.type_registry.mut_argument_violation(arg_type, param_type)) {
+                owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
+                    "Cannot pass an immutable argument of type '" + arg_type.display_name()
+                    + "' to a mutable parameter of type '" + param_type.display_name()
+                    + "' in a function value call (argument " + cast<string>(i + 1) + "): declare the argument as a 'mut' binding first",
                     loc);
             }
             i = i + 1;
         }
     }
-    fun check_argument_types(mut this, sym: BoundFunctionSymbol, args: mut _utils.List<BoundExpression>) {
+    fun check_argument_types(mut this, sym: mut BoundFunctionSymbol, args: mut _utils.List<mut BoundExpression>) {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter check_argument_types");
         let arg_i: mut i64 = 0;
@@ -625,9 +723,9 @@ class BindExprCall {
                 param_idx = arg_i + 1;
             }
             if (param_idx < cast<i64>(sym.parameters.size())) {
-                let param_type: BoundType = sym.parameters.at(cast<u64>(param_idx)).some.bound_type;
-                let arg_expr: BoundExpression = args.at(cast<u64>(arg_i)).some;
-                let arg_type: BoundType = arg_expr.get_bound_type();
+                let param_type: mut BoundType = sym.parameters.at(cast<u64>(param_idx)).some.bound_type;
+                let arg_expr: mut BoundExpression = args.at(cast<u64>(arg_i)).some;
+                let arg_type: mut BoundType = arg_expr.get_bound_type();
                 if (owner.model.some.type_registry.is_void(param_type) || owner.model.some.type_registry.is_void(arg_type)
                     || param_type.kind is TypeKind.ErrorKind || arg_type.kind is TypeKind.ErrorKind) {
                     arg_i = arg_i + 1;
@@ -646,34 +744,33 @@ class BindExprCall {
                     arg_i = arg_i + 1;
                     continue;
                 }
-                let is_int_lit: bool = if (arg_expr is BoundExpression.literal) {
-                    arg_expr.literal.literal_kind is LiteralKind.IntegerLiteral
-                } else if (arg_expr is BoundExpression.unary) {
-                    // Negative integer literal: `-1` binds as a unary negation of a
-                    // literal, which should coerce to an integer param like `0` does.
-                    arg_expr.unary.operator_value is UnaryOperator.Negate
-                    && arg_expr.unary.operand.is_some()
-                    && arg_expr.unary.operand.some is BoundExpression.literal
-                    && arg_expr.unary.operand.some.literal.literal_kind is LiteralKind.IntegerLiteral
-                } else {
-                    false
-                };
-                let int_literal_coercion: bool = is_int_lit && owner.model.some.type_registry.is_integer(param_type);
-                if (!owner.model.some.type_registry.can_implicitly_cast(arg_type, param_type) && !int_literal_coercion) {
-                    owner.model.some.report_error(new ErrorCode.E_CAST_INVALID(),
-                        "Argument " + cast<string>(arg_i + 1) + " type mismatch in '" + sym.name + "': expected " + param_type.display_name() + " but got " + arg_type.display_name(),
+                // Assignment compatibility (SemanticModel.check_store_type):
+                // an argument must be implicitly convertible to the parameter
+                // type — the E_CAST_INVALID this check always reported — and a
+                // literal is judged by its value: it must fit the parameter
+                // type, which it then adopts (the IR layer emits the constant
+                // in it; out of range is E_TYPE_MISMATCH). `arg_type` stays
+                // the bound type the checks below were written against.
+                let checked_arg: mut BoundExpression = owner.model.some.check_store_type(
+                    new StoreSite.argument(), arg_expr, param_type, sym.name, arg_i + 1, sym.location);
+                args.set(cast<u64>(arg_i), checked_arg);
+                // Argument mutability (F2d): passing an immutable reference
+                // value to a `mut` reference parameter would let the callee
+                // mutate an object the caller holds immutably — the
+                // let/assignment imm->mut rule applied at call boundaries.
+                // Value types (deep) are copies, dropping mutability is always
+                // fine; array parameters are covered by the same rule.
+                // `arg_type` is the ORIGINAL bound type (check_store_type may
+                // have rewritten the expression into a literal/coerced form).
+                // The array magic surface's VALUE slots (`set`'s v,
+                // `create_array*`'s fill) are ordinary arguments and obey the
+                // same rule — the pre-F3-A exemption is gone (F7).
+                if (owner.model.some.type_registry.mut_argument_violation(arg_type, param_type)) {
+                    owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
+                        "Cannot pass an immutable argument of type '" + arg_type.display_name()
+                        + "' to a mutable parameter of type '" + param_type.display_name()
+                        + "' in '" + sym.name + "' (argument " + cast<string>(arg_i + 1) + "): declare the argument as a 'mut' binding first",
                         sym.location);
-                }
-                // Array mutability compatibility: passing an immutable array
-                // to a `mut array<T>` parameter would let the callee mutate
-                // through the shared reference — the let/assignment
-                // imm-to-mut rule applied at call boundaries.
-                if (param_type.kind is TypeKind.ArrayKind && arg_type.kind is TypeKind.ArrayKind) {
-                    if (param_type.mutability is Mutability.Mutable && arg_type.mutability is Mutability.Immutable) {
-                        owner.model.some.report_error(new ErrorCode.E_MUTABILITY(),
-                            "Cannot pass an immutable array to a mutable array parameter in '" + sym.name + "' (argument " + cast<string>(arg_i + 1) + ")",
-                            sym.location);
-                    }
                 }
             }
             arg_i = arg_i + 1;
@@ -686,7 +783,7 @@ class BindExprCall {
     // of plain identifiers with no generic/value args. Returns none for any
     // other shape (a receiver expression obj.f<4>() is a method call, not a
     // namespace-qualified free function, and does not take this path).
-    fun member_base_qualified_path(this, expr: Option<Expression>, acc: string) -> Option<string> {
+    fun member_base_qualified_path(this, expr: Option<mut Expression>, acc: string) -> Option<string> {
         if (expr.is_none()) { return new Option<string>.none(); }
         if (expr.some is Expression.identifier) {
             let idp: IdentifierExpression = expr.some.identifier;
@@ -697,7 +794,7 @@ class BindExprCall {
             return new Option<string>.some(idp.name + "." + acc);
         }
         if (expr.some is Expression.member_access) {
-            let ma: MemberAccessExpression = expr.some.member_access;
+            let ma: mut MemberAccessExpression = expr.some.member_access;
             if (cast<i64>(ma.generic_args.size()) > 0 || cast<i64>(ma.value_generic_args.size()) > 0) {
                 return new Option<string>.none();
             }
@@ -730,7 +827,7 @@ class BindExprCall {
     // though they are plain extern calls syntactically. Mark the unit as
     // suspending (emit_main then runs initials on the coroutine scheduler)
     // and apply the same --enable-coroutine gate as the wait forms.
-    fun bind_function_call(mut this, expr: FunctionCallExpression, scope: mut BoundScope) -> Option<BoundExpression> {
+    fun bind_function_call(mut this, expr: mut FunctionCallExpression, scope: mut BoundScope) -> mut Option<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_function_call");
         // mut-this core methods (bind_meta_call / resolve_type_name) need a
@@ -760,23 +857,23 @@ class BindExprCall {
                     // value args to value BoundTypeArgs, mangle to the specialized name
                     // (filled__3), and re-bind as a plain call to the specialized
                     // function (which monomorphize already created + registered).
-                    let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                    let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                     let vai: mut i64 = 0;
                     while (vai < cast<i64>(vid.value_generic_args.size())) {
-                        let varg: Expression = vid.value_generic_args.at(cast<u64>(vai)).some;
+                        let varg: mut Expression = vid.value_generic_args.at(cast<u64>(vai)).some;
                         resolved_args.push(owner.model.some.meta_rewriter.value_expr_to_bound_type(varg));
                         vai = vai + 1;
                     }
                     // Full base from the function symbol (mangle encodes it).
                     let v_full: mut string = vid.name;
-                    let vsym: Option<BoundSymbol> = scope.lookup_symbol(vid.name);
+                    let vsym: Option<mut BoundSymbol> = scope.lookup_symbol(vid.name);
                     if (vsym.is_some() && vsym.some is BoundSymbol.function_sym) {
                         v_full = vsym.some.function_sym.full_name;
                     }
                     let mangled: string = MonomorphizePass.mangle_generic_name(v_full, resolved_args);
                     let rewritten: mut FunctionCallExpression = new FunctionCallExpression();
                     let clean_callee: mut IdentifierExpression = new IdentifierExpression(mangled);
-                    rewritten.callee = new Option<Expression>.some(new Expression.identifier(clean_callee));
+                    rewritten.callee = new Option<mut Expression>.some(new Expression.identifier(clean_callee));
                     let oi: mut i64 = 0;
                     while (oi < cast<i64>(expr.arguments.items.size())) {
                         rewritten.arguments.push(expr.arguments.items.at(cast<u64>(oi)).some);
@@ -795,20 +892,20 @@ class BindExprCall {
             // namespace function call (the fixpoint's collection created the
             // specialization in the template's namespace scope).
             if (expr.callee.some is Expression.member_access) {
-                let vma: MemberAccessExpression = expr.callee.some.member_access;
+                let vma: mut MemberAccessExpression = expr.callee.some.member_access;
                 if (cast<i64>(vma.value_generic_args.size()) > 0) {
                     let base_path: Option<string> = this.member_base_qualified_path(vma.base_expr, "");
                     if (base_path.is_some()) {
-                        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                         let vai2: mut i64 = 0;
                         while (vai2 < cast<i64>(vma.value_generic_args.size())) {
-                            let varg: Expression = vma.value_generic_args.at(cast<u64>(vai2)).some;
+                            let varg: mut Expression = vma.value_generic_args.at(cast<u64>(vai2)).some;
                             resolved_args.push(owner.model.some.meta_rewriter.value_expr_to_bound_type(varg));
                             vai2 = vai2 + 1;
                         }
                         let qual: string = base_path.some + "." + vma.member_name;
                         let v_full: mut string = qual;
-                        let qs: Option<BoundSymbol> = scope.resolve_qualified(this.split_dotted_parts(qual));
+                        let qs: Option<mut BoundSymbol> = scope.resolve_qualified(this.split_dotted_parts(qual));
                         if (qs.is_some() && qs.some is BoundSymbol.function_sym) {
                             v_full = qs.some.function_sym.full_name;
                         }
@@ -817,7 +914,7 @@ class BindExprCall {
                         let ma_callee: mut MemberAccessExpression = new MemberAccessExpression();
                         ma_callee.base_expr = vma.base_expr;
                         ma_callee.member_name = mangled;
-                        rewritten2.callee = new Option<Expression>.some(new Expression.member_access(ma_callee));
+                        rewritten2.callee = new Option<mut Expression>.some(new Expression.member_access(ma_callee));
                         let oi2: mut i64 = 0;
                         while (oi2 < cast<i64>(expr.arguments.items.size())) {
                             rewritten2.arguments.push(expr.arguments.items.at(cast<u64>(oi2)).some);
@@ -828,10 +925,10 @@ class BindExprCall {
                 }
             }
         }
-        let args: mut _utils.List<BoundExpression> = this.bind_arguments(expr.arguments.items, scope);
-        let mut empty_generic_args = new _utils.List<BoundType>();
+        let args: mut _utils.List<mut BoundExpression> = this.bind_arguments(expr.arguments.items, scope);
+        let mut empty_generic_args = new _utils.List<mut BoundType>();
         if (expr.callee.is_some()) {
-            let callee: Option<BoundExpression> = owner.bind_expression(expr.callee.some, scope);
+            let callee: Option<mut BoundExpression> = owner.bind_expression(expr.callee.some, scope);
             if (callee.is_some()) {
                 if (callee.some is BoundExpression.identifier) {
                     let id_expr: BoundIdentifierExpression = callee.some.identifier;
@@ -846,7 +943,7 @@ class BindExprCall {
                             }
                             owner.coroutine.mark_fd_park_suspension(sym.function_sym);
                             // Resolve generic args from AST callee
-                            let resolved_generic_args: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+                            let resolved_generic_args: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
                             let is_generic_call: mut bool = false;
                             if (let ast_callee := expr.callee.some) {
                                 if (ast_callee is Expression.identifier) {
@@ -862,7 +959,7 @@ class BindExprCall {
                             }
                             // For generic function calls, use specialized function's return type
                             if (is_generic_call) {
-                                let type_arg_wrap: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                                let type_arg_wrap: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                                 let wi: mut i64 = 0;
                                 while (wi < cast<i64>(resolved_generic_args.size())) {
                                     let a: mut BoundType = resolved_generic_args.at(cast<u64>(wi)).some;
@@ -870,12 +967,18 @@ class BindExprCall {
                                     wi = wi + 1;
                                 }
                                 let mangled: string = MonomorphizePass.mangle_generic_name(sym.function_sym.full_name, type_arg_wrap);
-                                let spec_fn: Option<BoundFunctionSymbol> = this.try_explicit_generic_specialization(sym.function_sym, type_arg_wrap, scope);
+                                let spec_fn: mut Option<mut BoundFunctionSymbol> = this.try_explicit_generic_specialization(sym.function_sym, type_arg_wrap, scope);
                                 if (spec_fn.is_some()) {
                                     let spec_func_sym: mut BoundFunctionSymbol = spec_fn.some;
+                                    // Assignment compatibility against the SPECIALIZED
+                                    // callee's parameters (create_array<i32>(3, 7):
+                                    // the fill literal must fit i32). The generic
+                                    // call paths return here, so without this the
+                                    // arguments of a generic call were never checked.
+                                    this.check_argument_types(spec_func_sym, args);
                                     let bt: mut BoundType = this.find_function_return_type(spec_func_sym);
                                     let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(bt, callee, id_expr.symbol, args, false, resolved_generic_args, true);
-                                    return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
                                 }
                             }
                             // Inference fallback: a TEMPLATE callee called without explicit
@@ -883,13 +986,17 @@ class BindExprCall {
                             // (direct, fun-typed, same-base container matches) and dispatch to
                             // the (created-on-demand) specialization.
                             if (!is_generic_call) {
-                                let inferred_types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
-                                let spec_sym_inf: Option<BoundFunctionSymbol> = this.try_infer_generic_call(sym.function_sym, args, false, scope, inferred_types);
+                                let inferred_types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
+                                let spec_sym_inf: mut Option<mut BoundFunctionSymbol> = this.try_infer_generic_call(sym.function_sym, args, false, scope, inferred_types);
                                 if (spec_sym_inf.is_some()) {
                                     let inf_sym: mut BoundFunctionSymbol = spec_sym_inf.some;
+                                    // Assignment compatibility against the inferred
+                                    // specialization's parameters (see the explicit
+                                    // generic call above).
+                                    this.check_argument_types(inf_sym, args);
                                     let inf_bt: mut BoundType = this.find_function_return_type(inf_sym);
                                     let inf_result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(inf_bt, callee, id_expr.symbol, args, false, inferred_types, true);
-                                    return new Option<BoundExpression>.some(new BoundExpression.function_call(inf_result));
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.function_call(inf_result));
                                 }
                             }
                             // Check argument count
@@ -906,9 +1013,9 @@ class BindExprCall {
                                     sym.function_sym.location);
                             }
                             this.check_argument_types(sym.function_sym, args);
-                            let bt: mut BoundType = this.find_function_return_type(sym.function_sym);
+                            let bt: mut BoundType = this.find_function_return_type(cast<mut BoundFunctionSymbol>(sym.function_sym));
                             let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(bt, callee, id_expr.symbol, args, false, resolved_generic_args, false);
-                            return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                            return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
                         }
                         if (sym is BoundSymbol.variable) {
                             // fun-typed VARIABLE call: `f(21)` where `f` is a
@@ -916,16 +1023,16 @@ class BindExprCall {
                             // function value (a callable object). Mirrors the
                             // fun-typed FIELD branch below: return type is
                             // generic_args[0], the rest are parameter types.
-                            let ftype: BoundType = sym.variable.bound_type;
+                            let ftype: mut BoundType = sym.variable.bound_type;
                             if (ftype.kind is TypeKind.FunctionKind) {
                                 let ret: mut BoundType = owner.model.some.type_registry.void_type;
                                 if (cast<i64>(ftype.generic_args.size()) > 0) {
                                     ret = arg_as_bound_type(ftype.generic_args.at(cast<u64>(0)).some);
                                 }
                                 this.check_fun_value_args(ftype, args, sym.variable.location);
-                                let empty_ga2: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+                                let empty_ga2: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
                                 let fvc: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(ret, callee, id_expr.symbol, args, false, empty_ga2, false);
-                                return new Option<BoundExpression>.some(new BoundExpression.function_call(fvc));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.function_call(fvc));
                             }
                         }
                     }
@@ -937,9 +1044,9 @@ class BindExprCall {
                     // assignment anyway, so lower the call to the base expression
                     // itself — no runtime function call is needed.
                     if (ma_expr.member_name == "copy" && ma_expr.base_expr.is_some()) {
-                        let base_type: BoundType = ma_expr.base_expr.some.get_bound_type();
+                        let base_type: mut BoundType = ma_expr.base_expr.some.get_bound_type();
                         if (owner.model.some.classify_value_types_pass.base_type_has_icopy(base_type)) {
-                            return new Option<BoundExpression>.some(ma_expr.base_expr.some);
+                            return new Option<mut BoundExpression>.some(ma_expr.base_expr.some);
                         }
                     }
                     if (let sym := ma_expr.member_symbol.some) {
@@ -950,15 +1057,15 @@ class BindExprCall {
                             // the field access, returning the fun type's
                             // return type (generic_args[0]; the rest are the
                             // parameter types).
-                            let ftype: BoundType = sym.variable.bound_type;
+                            let ftype: mut BoundType = sym.variable.bound_type;
                             if (ftype.kind is TypeKind.FunctionKind) {
                                 let ret: mut BoundType = owner.model.some.type_registry.void_type;
                                 if (cast<i64>(ftype.generic_args.size()) > 0) {
                                     ret = arg_as_bound_type(ftype.generic_args.at(cast<u64>(0)).some);
                                 }
-                                let empty_ga: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+                                let empty_ga: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
                                 let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(ret, callee, ma_expr.member_symbol, args, false, empty_ga, false);
-                                return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                                return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
                             }
                         }
                         if (sym is BoundSymbol.function_sym) {
@@ -976,9 +1083,9 @@ class BindExprCall {
                             // ("Cant use !mut A as 'this' param of type mut A"), so an
                             // inferred `let mut a = new A()` (type is mutable) is allowed.
                             if (this.function_is_method(sym.function_sym) && ma_expr.base_expr.is_some()) {
-                                let this_param: BoundFunctionParameter = sym.function_sym.parameters.at(cast<u64>(0)).some;
+                                let this_param: mut BoundFunctionParameter = sym.function_sym.parameters.at(cast<u64>(0)).some;
                                 if (this_param.is_mutable) {
-                                    let base_type: BoundType = ma_expr.base_expr.some.get_bound_type();
+                                    let base_type: mut BoundType = ma_expr.base_expr.some.get_bound_type();
                                     if (base_type.mutability is Mutability.Immutable) {
                                         owner.model.some.report_error(new ErrorCode.E_TYPE_MISMATCH(),
                                             "Cannot call method '" + sym.function_sym.name + "' with 'mut this' on an immutable binding",
@@ -987,7 +1094,7 @@ class BindExprCall {
                                 }
                             }
                             // Resolve generic args from AST callee (member access with <T>)
-                            let resolved_generic_args: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+                            let resolved_generic_args: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
                             let is_generic_method_call: mut bool = false;
                             if (let ast_callee := expr.callee.some) {
                                 if (ast_callee is Expression.member_access) {
@@ -1003,7 +1110,7 @@ class BindExprCall {
                             }
                             // For generic method calls, look up specialized method
                             if (is_generic_method_call) {
-                                let type_arg_wrap: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                                let type_arg_wrap: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                                 let wi: mut i64 = 0;
                                 while (wi < cast<i64>(resolved_generic_args.size())) {
                                     let a: mut BoundType = resolved_generic_args.at(cast<u64>(wi)).some;
@@ -1015,28 +1122,28 @@ class BindExprCall {
                                 // scoped; specializing it leaves `this` unresolved).
                                 let gen_callee: mut BoundFunctionSymbol = this.infer_member_callee_sym(ma_expr.base_expr, sym.function_sym.name, sym.function_sym, scope);
                                 let mangled: string = MonomorphizePass.mangle_generic_name(gen_callee.full_name, type_arg_wrap);
-                                let spec_sym: Option<BoundSymbol> = scope.lookup_symbol(mangled);
+                                let spec_sym: mut Option<mut BoundSymbol> = scope.lookup_symbol(mangled);
                                 if (spec_sym.is_some() && spec_sym.some is BoundSymbol.function_sym) {
                                     let spec_func_sym: mut BoundFunctionSymbol = spec_sym.some.function_sym;
                                     let bt: mut BoundType = this.find_function_return_type(spec_func_sym);
                                     // Spec symbol's name is already mangled — plain call
                                     // (is_generic_function_call would mangle it a second time).
-                                    let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(bt, callee, spec_sym, args, false, new _utils.List<BoundType>(), false);
-                                    return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                                    let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(bt, callee, spec_sym, args, false, new _utils.List<mut BoundType>(), false);
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
                                 }
                                 // Bind-time creation: explicit-arg method calls on
                                 // bind-time-born receivers (the inferred map just
                                 // returned a MapIterator whose spec class exists only
                                 // since this expression) were never collected by the
                                 // pass-3 fixpoint — create the specialization now.
-                                let gen_tmpl_def: Option<BoundDefinition> = this.find_function_def_in_defs(owner.model.some.current_unit.some, gen_callee.full_name);
+                                let gen_tmpl_def: Option<mut BoundDefinition> = this.find_function_def_in_defs(owner.model.some.current_unit.some, gen_callee.full_name);
                                 if (gen_tmpl_def.is_some() && owner.model.some.current_unit.is_some()) {
                                     owner.model.some.monomorphize_pass.b1_site = "call-genmethod";
-                                    let ensured2: Option<BoundFunctionSymbol> = owner.model.some.monomorphize_pass.ensure_function_specialization_now(gen_tmpl_def.some, type_arg_wrap, owner.model.some.current_unit.some);
+                                    let ensured2: Option<mut BoundFunctionSymbol> = owner.model.some.monomorphize_pass.ensure_function_specialization_now(gen_tmpl_def.some, type_arg_wrap, owner.model.some.current_unit.some);
                                     if (ensured2.is_some()) {
-                                        let ens_bt: mut BoundType = this.find_function_return_type(ensured2.some);
-                                        let ens_result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(ens_bt, callee, new Option<BoundSymbol>.some(new BoundSymbol.function_sym(ensured2.some)), args, false, new _utils.List<BoundType>(), false);
-                                        return new Option<BoundExpression>.some(new BoundExpression.function_call(ens_result));
+                                        let ens_bt: mut BoundType = this.find_function_return_type(cast<mut BoundFunctionSymbol>(ensured2.some));
+                                        let ens_result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(ens_bt, callee, new Option<mut BoundSymbol>.some(new BoundSymbol.function_sym(ensured2.some)), args, false, new _utils.List<mut BoundType>(), false);
+                                        return new Option<mut BoundExpression>.some(new BoundExpression.function_call(ens_result));
                                     }
                                 }
                             }
@@ -1051,8 +1158,8 @@ class BindExprCall {
                                 // mis-resolves. Prefer the receiver's SPECIALIZED
                                 // class's own method def.
                                 let infer_sym: mut BoundFunctionSymbol = this.infer_member_callee_sym(ma_expr.base_expr, sym.function_sym.name, sym.function_sym, scope);
-                                let inferred_types2: mut _utils.List<BoundType> = new _utils.List<BoundType>();
-                                let spec_sym_inf2: Option<BoundFunctionSymbol> = this.try_infer_generic_call(infer_sym, args, true, scope, inferred_types2);
+                                let inferred_types2: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
+                                let spec_sym_inf2: mut Option<mut BoundFunctionSymbol> = this.try_infer_generic_call(infer_sym, args, true, scope, inferred_types2);
                                 if (spec_sym_inf2.is_some()) {
                                     let inf_sym2: mut BoundFunctionSymbol = spec_sym_inf2.some;
                                     let inf_bt2: mut BoundType = this.find_function_return_type(inf_sym2);
@@ -1062,32 +1169,32 @@ class BindExprCall {
                                     // nobody emitted (undefined at link). The spec symbol's
                                     // name is ALREADY mangled — pass it as a plain (non-
                                     // generic) call so IRGen does not mangle it a second time.
-                                    let inf_result2: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(inf_bt2, callee, new Option<BoundSymbol>.some(new BoundSymbol.function_sym(inf_sym2)), args, false, new _utils.List<BoundType>(), false);
-                                    return new Option<BoundExpression>.some(new BoundExpression.function_call(inf_result2));
+                                    let inf_result2: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(inf_bt2, callee, new Option<mut BoundSymbol>.some(new BoundSymbol.function_sym(inf_sym2)), args, false, new _utils.List<mut BoundType>(), false);
+                                    return new Option<mut BoundExpression>.some(new BoundExpression.function_call(inf_result2));
                                 }
                             }
-                            let bt: mut BoundType = this.find_function_return_type(sym.function_sym);
+                            let bt: mut BoundType = this.find_function_return_type(cast<mut BoundFunctionSymbol>(sym.function_sym));
                             // Look up updated return type from class method definitions
                             if (ma_expr.base_expr.is_some()) {
-                                let base_type: BoundType = ma_expr.base_expr.some.get_bound_type();
+                                let base_type: mut BoundType = ma_expr.base_expr.some.get_bound_type();
                                 // For generic types, look up the specialized definition
                                 if (cast<i64>(base_type.generic_args.size()) > 0 && base_type.type_definition.is_some()) {
-                                    let orig_def: BoundDefinition = base_type.type_definition.some;
+                                    let orig_def: mut BoundDefinition = base_type.type_definition.some;
                                     // A GENERIC INTERFACE base (cast<ISource<i64>>(x).current())
                                     // carries the TEMPLATE def: its methods keep unresolved
                                     // returns. The specialized interface def holds the
                                     // resolved signatures.
                                     if (orig_def is BoundDefinition.interface_def) {
-                                        let gen_iface: BoundInterfaceDefinition = orig_def.interface_def;
+                                        let gen_iface: mut BoundInterfaceDefinition = orig_def.interface_def;
                                         let gsi_name: string = MonomorphizePass.mangle_generic_name(gen_iface.full_name, base_type.generic_args);
-                                        let gsi_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(gsi_name);
+                                        let gsi_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(gsi_name);
                                         if (gsi_sym.is_some() && gsi_sym.some is BoundSymbol.type_sym) {
-                                            let gsi_type: BoundType = gsi_sym.some.type_sym.bound_type;
+                                            let gsi_type: mut BoundType = gsi_sym.some.type_sym.bound_type;
                                             if (gsi_type.type_definition.is_some() && gsi_type.type_definition.some is BoundDefinition.interface_def) {
-                                                let gsi_def: BoundInterfaceDefinition = gsi_type.type_definition.some.interface_def;
+                                                let gsi_def: mut BoundInterfaceDefinition = gsi_type.type_definition.some.interface_def;
                                                 let gsi: mut i64 = 0;
                                                 while (gsi < cast<i64>(gsi_def.methods.size())) {
-                                                    let gmd: BoundDefinition = gsi_def.methods.at(cast<u64>(gsi)).some;
+                                                    let gmd: mut BoundDefinition = gsi_def.methods.at(cast<u64>(gsi)).some;
                                                     if (gmd is BoundDefinition.function_def) {
                                                         if (gmd.function_def.name == sym.function_sym.name) {
                                                             bt = gmd.function_def.return_type;
@@ -1100,16 +1207,16 @@ class BindExprCall {
                                     }
                                     if (orig_def is BoundDefinition.enum_def) {
                                         let spec_name: string = MonomorphizePass.mangle_generic_name(orig_def.enum_def.full_name, base_type.generic_args);
-                                        let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(spec_name);
+                                        let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(spec_name);
                                         if (spec_sym.is_some()) {
                                             if (spec_sym.some is BoundSymbol.type_sym) {
-                                                let spec_type: BoundType = spec_sym.some.type_sym.bound_type;
+                                                let spec_type: mut BoundType = spec_sym.some.type_sym.bound_type;
                                                 if (let spec_def := spec_type.type_definition.some) {
                                                     if (spec_def is BoundDefinition.enum_def) {
-                                                        let spec_enum: BoundEnumDefinition = spec_def.enum_def;
+                                                        let spec_enum: mut BoundEnumDefinition = spec_def.enum_def;
                                                         let mi: mut i64 = 0;
                                                         while (mi < cast<i64>(spec_enum.methods.size())) {
-                                                            let md: BoundDefinition = spec_enum.methods.at(cast<u64>(mi)).some;
+                                                            let md: mut BoundDefinition = spec_enum.methods.at(cast<u64>(mi)).some;
                                                             if (md is BoundDefinition.function_def) {
                                                                 if (md.function_def.name == sym.function_sym.name) {
                                                                     bt = md.function_def.return_type;
@@ -1124,7 +1231,7 @@ class BindExprCall {
                                     }
                                     if (orig_def is BoundDefinition.class_def) {
                                         let spec_name: string = MonomorphizePass.mangle_generic_name(orig_def.class_def.full_name, base_type.generic_args);
-                                        let spec_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(spec_name);
+                                        let spec_sym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(spec_name);
                                         if (spec_sym.is_none()) {
                                             // The specialized def does not exist YET: it is created
                                             // later, when the expression producing the receiver has
@@ -1139,13 +1246,13 @@ class BindExprCall {
                                         }
                                         if (spec_sym.is_some()) {
                                             if (spec_sym.some is BoundSymbol.type_sym) {
-                                                let spec_type: BoundType = spec_sym.some.type_sym.bound_type;
+                                                let spec_type: mut BoundType = spec_sym.some.type_sym.bound_type;
                                                 if (let spec_def := spec_type.type_definition.some) {
                                                     if (spec_def is BoundDefinition.class_def) {
-                                                                        let spec_cls: BoundClassDefinition = spec_def.class_def;
+                                                                        let spec_cls: mut BoundClassDefinition = spec_def.class_def;
                                                                         let mi: mut i64 = 0;
                                                                         while (mi < cast<i64>(spec_cls.methods.size())) {
-                                                                            let md: BoundDefinition = spec_cls.methods.at(cast<u64>(mi)).some;
+                                                                            let md: mut BoundDefinition = spec_cls.methods.at(cast<u64>(mi)).some;
                                                                             if (md is BoundDefinition.function_def) {
                                                                                 if (md.function_def.name == sym.function_sym.name) {
                                                                                     bt = md.function_def.return_type;
@@ -1161,11 +1268,11 @@ class BindExprCall {
                                                                         // here too.
                                                                         let ii2: mut i64 = 0;
                                                                         while (ii2 < cast<i64>(spec_cls.interface_impls.size())) {
-                                                                            let idf: BoundDefinition = spec_cls.interface_impls.at(cast<u64>(ii2)).some;
+                                                                            let idf: mut BoundDefinition = spec_cls.interface_impls.at(cast<u64>(ii2)).some;
                                                                             if (idf is BoundDefinition.impl_def) {
                                                                                 let mi2: mut i64 = 0;
                                                                                 while (mi2 < cast<i64>(idf.impl_def.methods.size())) {
-                                                                                    let md: BoundDefinition = idf.impl_def.methods.at(cast<u64>(mi2)).some;
+                                                                                    let md: mut BoundDefinition = idf.impl_def.methods.at(cast<u64>(mi2)).some;
                                                                                     if (md is BoundDefinition.function_def) {
                                                                                         if (md.function_def.name == sym.function_sym.name) {
                                                                                             bt = md.function_def.return_type;
@@ -1182,30 +1289,30 @@ class BindExprCall {
                                         }
                                     }
                                 } else if (base_type.type_definition.is_some()) {
-                                    let td: BoundDefinition = base_type.type_definition.some;
+                                    let td: mut BoundDefinition = base_type.type_definition.some;
                                     // Interface type: look up return type from interface definition
                                     if (td is BoundDefinition.interface_def) {
-                                        let iface: BoundInterfaceDefinition = td.interface_def;
+                                        let iface: mut BoundInterfaceDefinition = td.interface_def;
                                         // A GENERIC interface base (ISource<i64>) carries the
                                         // TEMPLATE def + args: its methods keep the unresolved
                                         // Option<T>-shaped returns. The SPECIALIZED def
                                         // (ISource$<mangle>) holds the resolved signatures —
                                         // prefer it when it exists.
-                                        let spec_if: mut Option<BoundInterfaceDefinition> = new Option<BoundInterfaceDefinition>.none();
+                                        let spec_if: mut Option<mut BoundInterfaceDefinition> = new Option<mut BoundInterfaceDefinition>.none();
                                         if (cast<i64>(base_type.generic_args.size()) > 0) {
                                             let spec_iname: string = MonomorphizePass.mangle_generic_name(iface.full_name, base_type.generic_args);
-                                            let spec_isym: Option<BoundSymbol> = scope.lookup_type_in_scope(spec_iname);
+                                            let spec_isym: Option<mut BoundSymbol> = scope.lookup_type_in_scope(spec_iname);
                                             if (spec_isym.is_some() && spec_isym.some is BoundSymbol.type_sym) {
-                                                let spec_itype: BoundType = spec_isym.some.type_sym.bound_type;
+                                                let spec_itype: mut BoundType = spec_isym.some.type_sym.bound_type;
                                                 if (spec_itype.type_definition.is_some() && spec_itype.type_definition.some is BoundDefinition.interface_def) {
-                                                    spec_if = new Option<BoundInterfaceDefinition>.some(spec_itype.type_definition.some.interface_def);
+                                                    spec_if = new Option<mut BoundInterfaceDefinition>.some(spec_itype.type_definition.some.interface_def);
                                                 }
                                             }
                                         }
-                                        let method_src: BoundInterfaceDefinition = if (spec_if.is_some()) { spec_if.some } else { iface };
+                                        let method_src: mut BoundInterfaceDefinition = if (spec_if.is_some()) { spec_if.some } else { iface };
                                         let imi: mut i64 = 0;
                                         while (imi < cast<i64>(method_src.methods.size())) {
-                                            let md: BoundDefinition = method_src.methods.at(cast<u64>(imi)).some;
+                                            let md: mut BoundDefinition = method_src.methods.at(cast<u64>(imi)).some;
                                             if (md is BoundDefinition.function_def) {
                                                 if (md.function_def.name == sym.function_sym.name) {
                                                     bt = md.function_def.return_type;
@@ -1215,7 +1322,7 @@ class BindExprCall {
                                         }
                                     }
                                     if (td is BoundDefinition.class_def) {
-                                        let cls: BoundClassDefinition = td.class_def;
+                                        let cls: mut BoundClassDefinition = td.class_def;
                                         // Only apply the vtable default-method fallback below if the
                                         // class does not define the method itself (own methods or
                                         // interface_impls). Otherwise the interface's default return
@@ -1225,7 +1332,7 @@ class BindExprCall {
                                         let cls_defines_method: mut bool = false;
                                         let mi: mut i64 = 0;
                                         while (mi < cast<i64>(cls.methods.size())) {
-                                            let md: BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
+                                            let md: mut BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
                                             if (md is BoundDefinition.function_def) {
                                                 if (md.function_def.name == sym.function_sym.name) {
                                                     bt = md.function_def.return_type;
@@ -1236,12 +1343,12 @@ class BindExprCall {
                                         }
                                         let ii: mut i64 = 0;
                                         while (ii < cast<i64>(cls.interface_impls.size())) {
-                                            let impl_def: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                                            let impl_def: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                                             if (impl_def is BoundDefinition.impl_def) {
-                                                let iface_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                                                let iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                                                 let imi: mut i64 = 0;
                                                 while (imi < cast<i64>(iface_impl.methods.size())) {
-                                                    let md: BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
+                                                    let md: mut BoundDefinition = iface_impl.methods.at(cast<u64>(imi)).some;
                                                     if (md is BoundDefinition.function_def) {
                                                         if (md.function_def.name == sym.function_sym.name) {
                                                             bt = md.function_def.return_type;
@@ -1257,13 +1364,13 @@ class BindExprCall {
                                         let vi: mut i64 = 0;
                                         while (vi < cast<i64>(cls.vtables.size())) {
                                             let vtable: BoundVTable = cls.vtables.at(cast<u64>(vi)).some;
-                                            let iface_type: BoundType = vtable.interface_type;
+                                            let iface_type: mut BoundType = vtable.interface_type;
                                             if (let iface_def := iface_type.type_definition.some) {
                                                 if (iface_def is BoundDefinition.interface_def) {
-                                                    let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                                                    let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                                                     let imi: mut i64 = 0;
                                                     while (imi < cast<i64>(iface.methods.size())) {
-                                                        let md: BoundDefinition = iface.methods.at(cast<u64>(imi)).some;
+                                                        let md: mut BoundDefinition = iface.methods.at(cast<u64>(imi)).some;
                                                         if (md is BoundDefinition.function_def) {
                                                             if (md.function_def.name == sym.function_sym.name) {
                                                                 if (!cls_defines_method) {
@@ -1279,10 +1386,10 @@ class BindExprCall {
                                         }
                                     }
                                     if (td is BoundDefinition.enum_def) {
-                                        let e: BoundEnumDefinition = td.enum_def;
+                                        let e: mut BoundEnumDefinition = td.enum_def;
                                         let mi: mut i64 = 0;
                                         while (mi < cast<i64>(e.methods.size())) {
-                                            let md: BoundDefinition = e.methods.at(cast<u64>(mi)).some;
+                                            let md: mut BoundDefinition = e.methods.at(cast<u64>(mi)).some;
                                             if (md is BoundDefinition.function_def) {
                                                 if (md.function_def.name == sym.function_sym.name) {
                                                     bt = md.function_def.return_type;
@@ -1292,16 +1399,16 @@ class BindExprCall {
                                         }
                                     }
                                     if (td is BoundDefinition.enum_def) {
-                                        let enum_d: BoundEnumDefinition = td.enum_def;
+                                        let enum_d: mut BoundEnumDefinition = td.enum_def;
                                         let impl_found: mut bool = false;
                                         let eii: mut i64 = 0;
                                         while (eii < cast<i64>(enum_d.interface_impls.size())) {
-                                            let impl_def: BoundDefinition = enum_d.interface_impls.at(cast<u64>(eii)).some;
+                                            let impl_def: mut BoundDefinition = enum_d.interface_impls.at(cast<u64>(eii)).some;
                                             if (impl_def is BoundDefinition.impl_def) {
-                                                let iface_impl: BoundInterfaceImplementation = impl_def.impl_def;
+                                                let iface_impl: mut BoundInterfaceImplementation = impl_def.impl_def;
                                                 let eimi: mut i64 = 0;
                                                 while (eimi < cast<i64>(iface_impl.methods.size())) {
-                                                    let md: BoundDefinition = iface_impl.methods.at(cast<u64>(eimi)).some;
+                                                    let md: mut BoundDefinition = iface_impl.methods.at(cast<u64>(eimi)).some;
                                                     if (md is BoundDefinition.function_def) {
                                                         if (md.function_def.name == sym.function_sym.name) {
                                                             bt = md.function_def.return_type;
@@ -1322,13 +1429,13 @@ class BindExprCall {
                                             let evi: mut i64 = 0;
                                             while (evi < cast<i64>(enum_d.vtables.size())) {
                                                 let vtable: BoundVTable = enum_d.vtables.at(cast<u64>(evi)).some;
-                                                let iface_type: BoundType = vtable.interface_type;
+                                                let iface_type: mut BoundType = vtable.interface_type;
                                                 if (let iface_def := iface_type.type_definition.some) {
                                                     if (iface_def is BoundDefinition.interface_def) {
-                                                        let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                                                        let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                                                         let eimi: mut i64 = 0;
                                                         while (eimi < cast<i64>(iface.methods.size())) {
-                                                            let md: BoundDefinition = iface.methods.at(cast<u64>(eimi)).some;
+                                                            let md: mut BoundDefinition = iface.methods.at(cast<u64>(eimi)).some;
                                                             if (md is BoundDefinition.function_def) {
                                                                 if (md.function_def.name == sym.function_sym.name) {
                                                                     bt = md.function_def.return_type;
@@ -1346,9 +1453,12 @@ class BindExprCall {
                             }
                             let is_virt: mut bool = false;
                             let direct_disp: mut bool = false;
-                            let direct_sym: mut Option<BoundSymbol> = ma_expr.member_symbol;
+                            let mut direct_sym = new Option<mut BoundSymbol>.none();
+                            if (ma_expr.member_symbol.is_some()) {
+                                direct_sym = new Option<mut BoundSymbol>.some(ma_expr.member_symbol.some);
+                            }
                             if (ma_expr.base_expr.is_some()) {
-                                let base_type: BoundType = ma_expr.base_expr.some.get_bound_type();
+                                let base_type: mut BoundType = ma_expr.base_expr.some.get_bound_type();
                                 if (base_type.kind is TypeKind.InterfaceKind) {
                                     // Check if this is a temporary box that can be elided:
                                     // cast<Interface>(value).method() → call method directly
@@ -1358,10 +1468,10 @@ class BindExprCall {
                                             direct_disp = true;
                                             // Resolve the concrete implementation method from the value type's vtable
                                             if (cast_e.inner.is_some() && ma_expr.member_symbol.is_some()) {
-                                                let inner_type: BoundType = cast_e.inner.some.get_bound_type();
-                                                let resolved: Option<BoundFunctionSymbol> = owner.castnew.resolve_implementation_method(inner_type, base_type, ma_expr.member_symbol.some);
+                                                let inner_type: mut BoundType = cast_e.inner.some.get_bound_type();
+                                                let resolved: Option<mut BoundFunctionSymbol> = owner.castnew.resolve_implementation_method(inner_type, base_type, ma_expr.member_symbol.some);
                                                 if (resolved.is_some()) {
-                                                    direct_sym = new Option<BoundSymbol>.some(new BoundSymbol.function_sym(resolved.some));
+                                                    direct_sym = new Option<mut BoundSymbol>.some(new BoundSymbol.function_sym(resolved.some));
                                                 }
                                             }
                                         } else {
@@ -1405,7 +1515,7 @@ class BindExprCall {
                                             // Static interface methods (no 'this' parameter) called on
                                             // the interface type name directly: no object receiver, so
                                             // no virtual dispatch.
-                                            let ms: BoundSymbol = ma_expr.member_symbol.some;
+                                            let ms: mut BoundSymbol = ma_expr.member_symbol.some;
                                             if (ms is BoundSymbol.function_sym) {
                                                 if (this.function_is_method(ms.function_sym)) {
                                                     is_virt = true;
@@ -1422,7 +1532,7 @@ class BindExprCall {
                             if (direct_disp) {
                                 result.direct_dispatch = true;
                             }
-                            return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                            return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
                         }
                     }
                     // Constructing an enum variant WITHOUT `new` (e.g.
@@ -1451,21 +1561,21 @@ class BindExprCall {
                             new SourceLocation("", 0, 0));
                     }
                 }
-                let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(new BoundType(), callee, new Option<BoundSymbol>.none(), args, false, empty_generic_args, false);
-                return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+                let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(new BoundType(), callee, new Option<mut BoundSymbol>.none(), args, false, empty_generic_args, false);
+                return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
             }
         }
         owner.model.some.trace("bind_function_call no candidate matched: " + (if (expr.callee.is_some()) { expr.callee.some.build_text() } else { "?" }) + " (" + cast<string>(args.size()) + " arg(s))");
-        let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(new BoundType(), new Option<BoundExpression>.none(), new Option<BoundSymbol>.none(), args, false, empty_generic_args, false);
-        return new Option<BoundExpression>.some(new BoundExpression.function_call(result));
+        let result: mut BoundFunctionCallExpression = new BoundFunctionCallExpression(new BoundType(), new Option<mut BoundExpression>.none(), new Option<mut BoundSymbol>.none(), args, false, empty_generic_args, false);
+        return new Option<mut BoundExpression>.some(new BoundExpression.function_call(result));
     }
-    fun bind_arguments(mut this, args: _utils.List<Expression>, scope: mut BoundScope) -> mut _utils.List<BoundExpression> {
+    fun bind_arguments(mut this, args: _utils.List<mut Expression>, scope: mut BoundScope) -> mut _utils.List<mut BoundExpression> {
         let owner: mut BindExpressionsPass = this.owner.some;
         _utils.trace_enter("Enter bind_arguments");
-        let result: mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+        let result: mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
         let i: mut i64 = 0;
         while (i < cast<i64>(args.size())) {
-            let bound_arg: Option<BoundExpression> = owner.bind_expression(args.at(cast<u64>(i)).some, scope);
+            let bound_arg: Option<mut BoundExpression> = owner.bind_expression(args.at(cast<u64>(i)).some, scope);
             if (bound_arg.is_some()) {
                 result.push(bound_arg.some);
             }
@@ -1476,7 +1586,7 @@ class BindExprCall {
 
 
     // Extract an i64 from a bound integer literal, or none if not a constant int.
-    fun bound_literal_i64_value(this, bexpr: BoundExpression) -> Option<i64> {
+    fun bound_literal_i64_value(this, bexpr: mut BoundExpression) -> Option<i64> {
         if (bexpr is BoundExpression.literal) {
             if (bexpr.literal.literal_kind is LiteralKind.IntegerLiteral) {
                 return new Option<i64>.some(string_to_int(bexpr.literal.value));

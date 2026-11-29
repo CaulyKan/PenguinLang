@@ -1,5 +1,3 @@
-using Antlr4.Runtime.Tree;
-
 namespace BabyPenguin.Parser.SyntaxNodes
 {
 
@@ -12,7 +10,6 @@ namespace BabyPenguin.Parser.SyntaxNodes
             if (ctx is PostfixExpressionContext context)
             {
                 Expression = context.expression().Length > 0 ? Build<Expression>(walker, context.expression(0)).GetEffectiveExpression() : null;
-                IsTickUnit = context.children.Any(c => c is ITerminalNode t && t.Symbol.Text == "tick");
             }
             else throw new NotImplementedException();
         }
@@ -27,7 +24,15 @@ namespace BabyPenguin.Parser.SyntaxNodes
         [ChildrenNode]
         public ISyntaxExpression? Expression { get; set; }
 
-        public bool IsTickUnit { get; set; } = false;
+        /// <summary>
+        /// True when this node was synthesized by the implicit-wait rewriting:
+        /// a bare call to a stateful (async) function is the documented
+        /// shorthand for waiting on it, so the wait-rewrite pass must keep the
+        /// pre-existing call semantics (never the timer form, never the
+        /// "stateful callee must return IFuture" error — that rule applies
+        /// only to a USER-written `wait f()`).
+        /// </summary>
+        public bool IsImplicitWait { get; set; }
 
         /// <summary>
         /// `wait change(x)` edge-detection sugar. The parser reads this as a
@@ -56,8 +61,6 @@ namespace BabyPenguin.Parser.SyntaxNodes
         {
             if (Expression == null)
                 return "wait";
-            else if (IsTickUnit)
-                return $"wait {Expression!.BuildText()} tick";
             else
                 return $"wait {Expression!.BuildText()}";
         }

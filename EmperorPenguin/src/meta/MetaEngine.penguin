@@ -10,6 +10,10 @@ namespace emperor {
 //
 // Supports a seed set of trampoline signatures (i64->i64, i64,i64->i64)
 // for calling JIT-compiled code.
+// M4 mutability note: JIT/engine state — compiled_names/compiled_ptrs and
+// the stub registries fill via this.<field>.push(...) chains while seeds
+// and callbacks mutate engine scalars through immutable views; all
+// deliberate interior mutability, keep mut.
 class MetaEngine {
     jit_ctx: mut u64 = 0;
     verbose: mut i64 = 0;
@@ -31,7 +35,7 @@ class MetaEngine {
     // #fun sees its own file's defines + the CLI seeds, never another file's.
     option_view_file: string = "";
     host_type_registry: mut BoundTypeRegistry = new BoundTypeRegistry();
-    global_scope: Option<BoundScope> = new Option<BoundScope>.none();
+    global_scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
     // Phase 6 v2: collected `#class` source (build_text of each), fed into unit B
     // as a <meta_classes> input so #funs can use these meta-only data structures.
     meta_class_source: mut string = "";
@@ -43,13 +47,13 @@ class MetaEngine {
     // MetaHost diagnostic responders (penguin_meta_error/warn/info) reach the
     // active SemanticModel through active_meta.owner_model so a #fun can emit
     // compile-time diagnostics. Restored after the unit-B nested compile clobbers it.
-    owner_model: Option<SemanticModel> = new Option<SemanticModel>.none();
+    owner_model: mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
     // R3b: AST definitions (from unit.definitions), set by seed_meta_engine. Used as
     // a fallback in resolve_type_by_name when the type isn't in global_scope yet
     // (because def-splice runs in the early pre-rewrite, before pass_build_scopes).
     // Builds a BoundType from the AST ClassDefinition so t.fields() works for
     // reflection-based code generation (e.g. #derive_clone).
-    ast_definitions: Option<_utils.List<Definition>> = new Option<_utils.List<Definition>>.none();
+    ast_definitions: Option<_utils.List<mut Definition>> = new Option<_utils.List<mut Definition>>.none();
     type_token_keys: mut _utils.List<string> = new _utils.List<string>();
     type_token_values: mut _utils.List<u64> = new _utils.List<u64>();
     next_type_token: mut u64 = 0;
@@ -147,12 +151,12 @@ class MetaEngine {
             + "    extern fun penguin_meta_set_option(key: string, value: string);\n"
             + "    extern fun penguin_meta_get_option(key: string) -> string;\n"
             + "    extern fun penguin_meta_has_option(key: string) -> bool;\n"
-            + "    extern fun penguin_meta_resolve_type(name: string) -> Option<BoundType>;\n"
-            + "    extern fun penguin_meta_resolve_symbol(name: string) -> Option<BoundSymbol>;\n"
+            + "    extern fun penguin_meta_resolve_type(name: string) -> mut Option<mut BoundType>;\n"
+            + "    extern fun penguin_meta_resolve_symbol(name: string) -> mut Option<mut BoundSymbol>;\n"
             + "    extern fun penguin_meta_has_type(name: string) -> bool;\n"
             + "    extern fun penguin_meta_create_ast(code: string) -> i64;\n"
             + "    extern fun penguin_meta_create_empty_ast() -> i64;\n"
-            + "    extern fun penguin_meta_create_function_ast(name: string, return_type: BoundType, body: string) -> i64;\n"
+            + "    extern fun penguin_meta_create_function_ast(name: string, return_type: mut BoundType, body: string) -> i64;\n"
             + "    extern fun penguin_meta_get_current_scope() -> BoundType;\n"
             + "    extern fun penguin_meta_get_definition_kind(token: i64) -> string;\n"
             + "    extern fun penguin_meta_activate_impl(slot: i64);\n"
@@ -235,14 +239,14 @@ class MetaEngine {
     // unit-B synthesis and the "every other #fun" include below — the latter
     // also needs the def itself to emit a matching top-level forwarder when
     // the #fun is namespace-wrapped.
-    fun synthesize_meta_function_def(mut this, mf: BoundMetaFunctionDefinition) -> FunctionDefinition {
-        let synth: FunctionDefinition = new FunctionDefinition(mf.name);
+    fun synthesize_meta_function_def(mut this, mf: BoundMetaFunctionDefinition) -> mut FunctionDefinition {
+        let synth: mut FunctionDefinition = new FunctionDefinition(mf.name);
         let pi: mut i64 = 0;
         while (pi < cast<i64>(mf.parameters.size())) {
             let mp: MetaParameter = mf.parameters.at(cast<u64>(pi)).some;
-            let p: Parameter = new Parameter(mp.name);
+            let p: mut Parameter = new Parameter(mp.name);
             if (string_length(mp.kind) > 0) {
-                let ts: TypeSpecifier = new TypeSpecifier();
+                let ts: mut TypeSpecifier = new TypeSpecifier();
                 if (mp.kind == "type") {
                     ts.name = "BoundType";
                     ts.qualified_parts.push("emperor");
@@ -272,22 +276,22 @@ class MetaEngine {
                 } else {
                     ts.name = mp.kind;
                 }
-                p.type_spec = new Option<TypeSpecifier>.some(ts);
+                p.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             synth.parameters.push(p);
             pi = pi + 1;
         }
         if (mf.return_type.is_some()) {
-            let rt: TypeSpecifier = mf.return_type.some;
+            let rt: mut TypeSpecifier = mf.return_type.some;
             if (rt.name == "type") {
                 let s: mut TypeSpecifier = new TypeSpecifier();
                 s.name = "BoundType";
                 s.qualified_parts.push("emperor");
-                synth.return_type = new Option<TypeSpecifier>.some(s);
+                synth.return_type = new Option<mut TypeSpecifier>.some(s);
             } else if (rt.name == "ast") {
                 let s: mut TypeSpecifier = new TypeSpecifier();
                 s.name = "i64";
-                synth.return_type = new Option<TypeSpecifier>.some(s);
+                synth.return_type = new Option<mut TypeSpecifier>.some(s);
             } else {
                 synth.return_type = mf.return_type;
             }
@@ -296,9 +300,9 @@ class MetaEngine {
         }
         synth.body = mf.body;
         if (synth.body.is_some()) {
-            synth.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
+            synth.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
         }
-        synth.location = mf.location;
+        synth.location = mf.location.mutable_copy();
         return synth;
     }
 
@@ -334,7 +338,7 @@ class MetaEngine {
     // written for top-level synthesis and are never wrapped.
     // `fun <name>(<params>) -> <ret> { return <ns>.<name>(<args>); }` —
     // keeps the bare-name JIT lookup working for a namespace-wrapped #fun.
-    fun synthesize_top_level_forwarder(this, bmf: BoundMetaFunctionDefinition, synth: FunctionDefinition) -> string {
+    fun synthesize_top_level_forwarder(this, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
         let sb: mut StringBuilder = new StringBuilder();
         sb.append("fun ");
         sb.append(bmf.name);
@@ -347,7 +351,7 @@ class MetaEngine {
             sb.append(p.name);
             sb.append(": ");
             if (p.type_spec.is_some()) {
-                let ts: TypeSpecifier = p.type_spec.some;
+                let ts: mut TypeSpecifier = p.type_spec.some;
                 let qi: mut i64 = 0;
                 while (qi < cast<i64>(ts.qualified_parts.size())) {
                     sb.append(ts.qualified_parts.at(cast<u64>(qi)).some);
@@ -392,16 +396,16 @@ class MetaEngine {
         // against the #fun's DEFINING file's define view (file-scoped store).
         this.option_view_file = bmf.location.filename;
         // ---- Step (a): synthesize a plain FunctionDefinition from bmf ----
-        let synth: FunctionDefinition = new FunctionDefinition(bmf.name);
+        let synth: mut FunctionDefinition = new FunctionDefinition(bmf.name);
 
         // Convert each MetaParameter to a Parameter (the kind string becomes
         // the type-specifier name; if kind is empty, the parameter is untyped).
         let pi: mut i64 = 0;
         while (pi < cast<i64>(bmf.parameters.size())) {
             let mp: MetaParameter = bmf.parameters.at(cast<u64>(pi)).some;
-            let p: Parameter = new Parameter(mp.name);
+            let p: mut Parameter = new Parameter(mp.name);
             if (string_length(mp.kind) > 0) {
-                let ts: TypeSpecifier = new TypeSpecifier();
+                let ts: mut TypeSpecifier = new TypeSpecifier();
                 if (mp.kind == "type") {
                     // Phase 6 v2: `type` is the real emperor.BoundType (a reference).
                     // Unit B compiles the bound types, so the #fun receives a live
@@ -435,7 +439,7 @@ class MetaEngine {
                 } else {
                     ts.name = mp.kind;
                 }
-                p.type_spec = new Option<TypeSpecifier>.some(ts);
+                p.type_spec = new Option<mut TypeSpecifier>.some(ts);
             }
             synth.parameters.push(p);
             pi = pi + 1;
@@ -454,11 +458,11 @@ class MetaEngine {
                 let rt_sub: mut TypeSpecifier = new TypeSpecifier();
                 rt_sub.name = "BoundType";
                 rt_sub.qualified_parts.push("emperor");
-                synth.return_type = new Option<TypeSpecifier>.some(rt_sub);
+                synth.return_type = new Option<mut TypeSpecifier>.some(rt_sub);
             } else if (rt.name == "ast") {
                 let rt_sub: mut TypeSpecifier = new TypeSpecifier();
                 rt_sub.name = "i64";
-                synth.return_type = new Option<TypeSpecifier>.some(rt_sub);
+                synth.return_type = new Option<mut TypeSpecifier>.some(rt_sub);
             } else {
                 // Phase 5: string (and any other real type) returns as-is —
                 // the caller-stub stores a non-i64 return into the matching
@@ -470,9 +474,9 @@ class MetaEngine {
         }
         synth.body = bmf.body;
         if (synth.body.is_some()) {
-            synth.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
+            synth.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
         }
-        synth.location = bmf.location;
+        synth.location = bmf.location.mutable_copy();
 
         // ---- Step (b): build the unit B source text ----
         // The synthesized #funs live at top level and call the base sources'
@@ -506,7 +510,7 @@ class MetaEngine {
         while (oi < cast<i64>(this.all_meta_function_defs.size())) {
             let other: BoundMetaFunctionDefinition = this.all_meta_function_defs.at(cast<u64>(oi)).some;
             if (other.name != bmf.name) {
-                let other_def: FunctionDefinition = this.synthesize_meta_function_def(other);
+                let other_def: mut FunctionDefinition = this.synthesize_meta_function_def(other);
                 if (this.should_wrap_meta_fun(other)) {
                     unit_b_source = unit_b_source + "\n" + this.wrap_in_namespace(other.enclosing_ns, other.file_usings, other_def.build_text())
                         + "\n" + this.synthesize_top_level_forwarder(other, other_def);
@@ -566,7 +570,7 @@ class MetaEngine {
         compiler.top_level_in_global = true;
         compiler.is_unit_b = true;
         compiler.enable_coroutine = this.host_coroutine;
-        let unit_b: BoundCompilationUnit = compiler.compile_sources(inputs);
+        let unit_b: mut BoundCompilationUnit = compiler.compile_sources(inputs);
 
         if (unit_b.has_errors()) {
             __builtin.eprintln("MetaEngine ERROR: unit B compilation failed for '" + bmf.name + "':");
@@ -1110,18 +1114,18 @@ class MetaEngine {
 
     // Phase 6: resolve a type by name, first checking the host_type_registry
     // (primitives), then falling back to the global scope for user-defined types.
-    fun resolve_type_by_name(this, name: string) -> Option<BoundType> {
-        let prim: Option<BoundType> = this.host_type_registry.resolve_type(name);
+    fun resolve_type_by_name(this, name: string) -> mut Option<mut BoundType> {
+        let prim: mut Option<mut BoundType> = this.host_type_registry.resolve_type(name);
         if (prim.is_some()) {
             return prim;
         }
         if (this.global_scope.is_some()) {
             // Anywhere-scan: meta code names types by simple name; they may live
             // in named or file namespaces (user-code lookups never use this path).
-            let sym_opt: Option<BoundSymbol> = this.global_scope.some.lookup_type_anywhere(name);
+            let sym_opt: Option<mut BoundSymbol> = this.global_scope.some.lookup_type_anywhere(name);
             if (sym_opt.is_some()) {
                 if (sym_opt.some is BoundSymbol.type_sym) {
-                    return new Option<BoundType>.some(sym_opt.some.type_sym.bound_type);
+                    return new Option<mut BoundType>.some(sym_opt.some.type_sym.bound_type);
                 }
             }
         }
@@ -1131,12 +1135,12 @@ class MetaEngine {
         // the AST ClassDefinition so t.fields() works for reflection-based
         // code generation (e.g. #derive_clone at definition position).
         if (this.ast_definitions.is_some()) {
-            let found: Option<BoundType> = this.resolve_type_from_ast(this.ast_definitions.some, name);
+            let found: mut Option<mut BoundType> = this.resolve_type_from_ast(this.ast_definitions.some, name);
             if (found.is_some()) {
                 return found;
             }
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
     // R3b: scan AST definitions for a class/enum/interface by name → build a
@@ -1149,10 +1153,10 @@ class MetaEngine {
     // (display_name / generic_args) before types are bound in global_scope.
     // mutability mirrors bind_class_def's field-mutability rules so codegen can
     // skip !mut fields on deserialize.
-    fun resolve_type_from_ast(this, defs: _utils.List<Definition>, name: string) -> Option<BoundType> {
+    fun resolve_type_from_ast(this, defs: _utils.List<mut Definition>, name: string) -> mut Option<mut BoundType> {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let d: Definition = defs.at(cast<u64>(i)).some;
+            let d: mut Definition = defs.at(cast<u64>(i)).some;
             if (d is Definition.class_def) {
                 if (d.class_def.name == name) {
                     let bt: mut BoundType = new BoundType();
@@ -1160,7 +1164,7 @@ class MetaEngine {
                     let bcd: mut BoundClassDefinition = new BoundClassDefinition(name, name);
                     let mi: mut i64 = 0;
                     while (mi < cast<i64>(d.class_def.members.size())) {
-                        let m: Definition = d.class_def.members.at(cast<u64>(mi)).some;
+                        let m: mut Definition = d.class_def.members.at(cast<u64>(mi)).some;
                         if (m is Definition.class_field) {
                             let field_name: string = m.class_field.name;
                             let bcf: mut BoundClassFieldDefinition = new BoundClassFieldDefinition(field_name);
@@ -1179,16 +1183,16 @@ class MetaEngine {
                         }
                         mi = mi + 1;
                     }
-                    bt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(bcd));
-                    return new Option<BoundType>.some(bt);
+                    bt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(bcd));
+                    return new Option<mut BoundType>.some(bt);
                 }
             } else if (d is Definition.namespace_def) {
-                let inner: Option<BoundType> = this.resolve_type_from_ast(d.namespace_def.children, name);
+                let inner: mut Option<mut BoundType> = this.resolve_type_from_ast(d.namespace_def.children, name);
                 if (inner.is_some()) { return inner; }
             }
             i = i + 1;
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
     // Build a BoundType from an AST TypeSpecifier WITHOUT binding: primitives
@@ -1197,7 +1201,7 @@ class MetaEngine {
     // "penguin.Vector<i32>") and whose generic_args are recursively resolved.
     // Used by resolve_type_from_ast so t.fields().at(i).some.bound_type is
     // usable at def-splice time.
-    fun spec_to_bound_type(this, ts: TypeSpecifier) -> BoundType {
+    fun spec_to_bound_type(this, ts: mut TypeSpecifier) -> mut BoundType {
         let base: mut string = "";
         let qi: mut i64 = 0;
         while (qi < cast<i64>(ts.qualified_parts.size())) {
@@ -1207,7 +1211,7 @@ class MetaEngine {
         }
         if (string_length(base) > 0) { base = base + "."; }
         base = base + ts.name;
-        let prim: Option<BoundType> = this.host_type_registry.resolve_type(base);
+        let prim: Option<mut BoundType> = this.host_type_registry.resolve_type(base);
         if (prim.is_some()) {
             return prim.some;
         }
@@ -1220,7 +1224,7 @@ class MetaEngine {
         if (this.ast_definitions.is_some()) {
             this.fill_class_impls(dummy, this.ast_definitions.some, this.last_name_segment(base));
         }
-        bt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(dummy));
+        bt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(dummy));
         let ai: mut i64 = 0;
         while (ai < cast<i64>(ts.generic_args.size())) {
             bt.generic_args.push(make_type_arg(this.spec_to_bound_type(ts.generic_args.at(cast<u64>(ai)).some)));
@@ -1244,15 +1248,15 @@ class MetaEngine {
     // Fill `bcd.implemented_interfaces` with the interface names this class
     // implements (from its AST `impl` members), scanning ast_definitions by the
     // class's SIMPLE name. Mirrors resolve_type_from_ast's name matching.
-    fun fill_class_impls(this, bcd: mut BoundClassDefinition, defs: _utils.List<Definition>, simple_name: string) -> bool {
+    fun fill_class_impls(this, bcd: mut BoundClassDefinition, defs: _utils.List<mut Definition>, simple_name: string) -> bool {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let d: Definition = defs.at(cast<u64>(i)).some;
+            let d: mut Definition = defs.at(cast<u64>(i)).some;
             if (d is Definition.class_def) {
                 if (d.class_def.name == simple_name) {
                     let mi: mut i64 = 0;
                     while (mi < cast<i64>(d.class_def.members.size())) {
-                        let m: Definition = d.class_def.members.at(cast<u64>(mi)).some;
+                        let m: mut Definition = d.class_def.members.at(cast<u64>(mi)).some;
                         if (m is Definition.impl_def) {
                             if (let ts := m.impl_def.type_spec.some) {
                                 bcd.implemented_interfaces.push(ts.name);
@@ -1278,7 +1282,7 @@ class MetaEngine {
     // Phase 5c (type-return splice): resolve a type token back to its BoundType
     // via the host registry. Used when a #fun -> type is called in type-specifier
     // position: the JIT returns the token (i64) and the host substitutes the type.
-    fun resolve_type_token(this, token: u64) -> Option<BoundType> {
+    fun resolve_type_token(this, token: u64) -> mut Option<mut BoundType> {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.type_token_values.size())) {
             if (this.type_token_values.at(cast<u64>(i)).some == token) {
@@ -1287,7 +1291,7 @@ class MetaEngine {
             }
             i = i + 1;
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
     // String-value registry: a compile-time string literal passed as a #fun arg
@@ -1354,15 +1358,15 @@ class MetaEngine {
     // does not match, so a position mismatch (e.g. a definition returned where
     // an expression is expected) is detected instead of silently spliced wrong.
     // -----------------------------------------------------------------
-    fun register_ast_expression(mut this, expr: Expression) -> u64 {
+    fun register_ast_expression(mut this, expr: mut Expression) -> u64 {
         let t: mut AstToken = new AstToken();
         t.kind = "expression";
-        t.expr = new Option<Expression>.some(expr);
+        t.expr = new Option<mut Expression>.some(expr);
         this.ast_tokens.push(t);
         return cast<u64>(this.ast_tokens.size());
     }
 
-    fun get_ast_expression(this, token: u64) -> Option<Expression> {
+    fun get_ast_expression(this, token: u64) -> mut Option<mut Expression> {
         if (token >= 1) {
             if (token <= cast<u64>(this.ast_tokens.size())) {
                 let t: AstToken = this.ast_tokens.at(token - 1).some;
@@ -1371,18 +1375,18 @@ class MetaEngine {
                 }
             }
         }
-        return new Option<Expression>.none();
+        return new Option<mut Expression>.none();
     }
 
-    fun register_ast_definition(mut this, def: Definition) -> u64 {
+    fun register_ast_definition(mut this, def: mut Definition) -> u64 {
         let t: mut AstToken = new AstToken();
         t.kind = "definition";
-        t.def = new Option<Definition>.some(def);
+        t.def = new Option<mut Definition>.some(def);
         this.ast_tokens.push(t);
         return cast<u64>(this.ast_tokens.size());
     }
 
-    fun get_ast_definition(this, token: u64) -> Option<Definition> {
+    fun get_ast_definition(this, token: u64) -> mut Option<mut Definition> {
         if (token >= 1) {
             if (token <= cast<u64>(this.ast_tokens.size())) {
                 let t: AstToken = this.ast_tokens.at(token - 1).some;
@@ -1394,19 +1398,19 @@ class MetaEngine {
                 // a group whose later elements are the re-emitted originals).
                 if (t.kind == "definition_group") {
                     if (cast<i64>(t.defs.size()) >= 1) {
-                        return new Option<Definition>.some(t.defs.at(cast<u64>(0)).some);
+                        return new Option<mut Definition>.some(t.defs.at(cast<u64>(0)).some);
                     }
                 }
             }
         }
-        return new Option<Definition>.none();
+        return new Option<mut Definition>.none();
     }
 
     // Multi-definition form: #create_definition parses a definition LIST
     // (e.g. an annotation #fun returning "generated marker + re-emitted
     // field") and registers all of it under one token; the def-position
     // splice (try_splice_meta_fun_def) expands the whole group in order.
-    fun register_ast_definition_group(mut this, defs: _utils.List<Definition>) -> u64 {
+    fun register_ast_definition_group(mut this, defs: _utils.List<mut Definition>) -> u64 {
         let t: mut AstToken = new AstToken();
         t.kind = "definition_group";
         let i: mut i64 = 0;
@@ -1418,21 +1422,21 @@ class MetaEngine {
         return cast<u64>(this.ast_tokens.size());
     }
 
-    fun get_ast_definition_list(this, token: u64) -> Option<_utils.List<Definition>> {
+    fun get_ast_definition_list(this, token: u64) -> Option<_utils.List<mut Definition>> {
         if (token >= 1) {
             if (token <= cast<u64>(this.ast_tokens.size())) {
                 let t: AstToken = this.ast_tokens.at(token - 1).some;
                 if (t.kind == "definition_group") {
-                    return new Option<_utils.List<Definition>>.some(t.defs);
+                    return new Option<_utils.List<mut Definition>>.some(t.defs);
                 }
                 if (t.kind == "definition") {
-                    let single: mut _utils.List<Definition> = new _utils.List<Definition>();
+                    let single: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
                     single.push(t.def.some);
-                    return new Option<_utils.List<Definition>>.some(single);
+                    return new Option<_utils.List<mut Definition>>.some(single);
                 }
             }
         }
-        return new Option<_utils.List<Definition>>.none();
+        return new Option<_utils.List<mut Definition>>.none();
     }
 
     // -----------------------------------------------------------------
@@ -1443,16 +1447,16 @@ class MetaEngine {
     // are rebuilt with rewritten children. Leaves (constant/identifier/
     // string_literal/bool_literal/void_literal) pass through unchanged.
     // -----------------------------------------------------------------
-    fun rewrite_meta_calls_in_expr(mut this, expr: Expression) -> Expression {
+    fun rewrite_meta_calls_in_expr(mut this, expr: mut Expression) -> mut Expression {
         if (expr is Expression.meta_call) { return this.rewrite_meta_call_dispatch(expr.meta_call); }
         if (expr is Expression.parenthesized) {
-            let e: ParenthesizedExpression = expr.parenthesized;
+            let e: mut ParenthesizedExpression = expr.parenthesized;
             let r: mut ParenthesizedExpression = new ParenthesizedExpression();
-            if (e.inner.is_some()) { r.inner = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(e.inner.some)); }
+            if (e.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(e.inner.some)); }
             return new Expression.parenthesized(r);
         }
         if (expr is Expression.binary) {
-            let b: BinaryExpression = expr.binary;
+            let b: mut BinaryExpression = expr.binary;
             let r: mut BinaryExpression = new BinaryExpression();
             let oi: mut i64 = 0;
             while (oi < cast<i64>(b.operators.size())) { r.operators.push(b.operators.at(cast<u64>(oi)).some); oi = oi + 1; }
@@ -1461,23 +1465,23 @@ class MetaEngine {
             return new Expression.binary(r);
         }
         if (expr is Expression.unary) {
-            let u: UnaryExpression = expr.unary;
+            let u: mut UnaryExpression = expr.unary;
             let r: mut UnaryExpression = new UnaryExpression();
             r.operator_value = u.operator_value;
-            if (u.operand.is_some()) { r.operand = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(u.operand.some)); }
+            if (u.operand.is_some()) { r.operand = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(u.operand.some)); }
             return new Expression.unary(r);
         }
         if (expr is Expression.member_access) {
-            let m: MemberAccessExpression = expr.member_access;
+            let m: mut MemberAccessExpression = expr.member_access;
             let r: mut MemberAccessExpression = new MemberAccessExpression();
-            if (m.base_expr.is_some()) { r.base_expr = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(m.base_expr.some)); }
+            if (m.base_expr.is_some()) { r.base_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(m.base_expr.some)); }
             r.member_name = m.member_name;
             let gi: mut i64 = 0;
             while (gi < cast<i64>(m.generic_args.size())) { r.generic_args.push(m.generic_args.at(cast<u64>(gi)).some); gi = gi + 1; }
             return new Expression.member_access(r);
         }
         if (expr is Expression.function_call) {
-            let f: FunctionCallExpression = expr.function_call;
+            let f: mut FunctionCallExpression = expr.function_call;
             // compiler() — the bare form (no `#`) used in #fun bodies → the real
             // proxy object. `compiler().member(args)` parses as
             // function_call(callee=member_access(base=function_call(compiler)));
@@ -1486,7 +1490,7 @@ class MetaEngine {
             // the unit-B CompilerContext class. (#compiler() with `#` is handled
             // in rewrite_meta_call_dispatch.)
             if (f.callee.is_some()) {
-                let callee: Expression = f.callee.some;
+                let callee: mut Expression = f.callee.some;
                 if (callee is Expression.identifier) {
                     if (callee.identifier.name == "compiler") {
                         if (cast<i64>(f.arguments.size()) == 0) {
@@ -1509,45 +1513,45 @@ class MetaEngine {
                 }
             }
             let r: mut FunctionCallExpression = new FunctionCallExpression();
-            if (f.callee.is_some()) { r.callee = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(f.callee.some)); }
+            if (f.callee.is_some()) { r.callee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(f.callee.some)); }
             let ai: mut i64 = 0;
             while (ai < cast<i64>(f.arguments.size())) { r.arguments.push(this.rewrite_meta_calls_in_expr(f.arguments.at(cast<u64>(ai)).some)); ai = ai + 1; }
             return new Expression.function_call(r);
         }
         if (expr is Expression.if_expr) {
-            let ie: IfExpression = expr.if_expr;
+            let ie: mut IfExpression = expr.if_expr;
             let r: mut IfExpression = new IfExpression();
-            if (ie.condition.is_some()) { r.condition = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ie.condition.some)); }
-            if (ie.then_block.is_some()) { r.then_block = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ie.then_block.some)); }
-            if (ie.else_block.is_some()) { r.else_block = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ie.else_block.some)); }
+            if (ie.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.condition.some)); }
+            if (ie.then_block.is_some()) { r.then_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.then_block.some)); }
+            if (ie.else_block.is_some()) { r.else_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.else_block.some)); }
             return new Expression.if_expr(r);
         }
         if (expr is Expression.while_expr) {
-            let we: WhileExpression = expr.while_expr;
+            let we: mut WhileExpression = expr.while_expr;
             let r: mut WhileExpression = new WhileExpression();
-            if (we.condition.is_some()) { r.condition = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(we.condition.some)); }
-            if (we.body.is_some()) { r.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(we.body.some)); }
+            if (we.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.condition.some)); }
+            if (we.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.body.some)); }
             return new Expression.while_expr(r);
         }
         if (expr is Expression.code_block) {
-            let cb: CodeBlockExpression = expr.code_block;
+            let cb: mut CodeBlockExpression = expr.code_block;
             let r: mut CodeBlockExpression = new CodeBlockExpression();
             let si: mut i64 = 0;
             while (si < cast<i64>(cb.statements.size())) { r.statements.push(this.rewrite_meta_calls_in_stmt(cb.statements.at(cast<u64>(si)).some)); si = si + 1; }
-            if (cb.trailing_expr.is_some()) { r.trailing_expr = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(cb.trailing_expr.some)); }
+            if (cb.trailing_expr.is_some()) { r.trailing_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cb.trailing_expr.some)); }
             return new Expression.code_block(r);
         }
         if (expr is Expression.cast_expr) {
-            let ce: CastExpression = expr.cast_expr;
+            let ce: mut CastExpression = expr.cast_expr;
             let r: mut CastExpression = new CastExpression();
             r.type_name = ce.type_name;
-            if (ce.target_type.is_some()) { r.target_type = new Option<TypeSpecifier>.some(ce.target_type.some); }
-            r.location = ce.location;
-            if (ce.inner.is_some()) { r.inner = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ce.inner.some)); }
+            if (ce.target_type.is_some()) { r.target_type = new Option<mut TypeSpecifier>.some(ce.target_type.some); }
+            r.location = ce.location.mutable_copy();
+            if (ce.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ce.inner.some)); }
             return new Expression.cast_expr(r);
         }
         if (expr is Expression.new_expr) {
-            let ne: NewExpression = expr.new_expr;
+            let ne: mut NewExpression = expr.new_expr;
             let r: mut NewExpression = new NewExpression();
             r.type_name = ne.type_name;
             let gi: mut i64 = 0;
@@ -1557,35 +1561,34 @@ class MetaEngine {
             return new Expression.new_expr(r);
         }
         if (expr is Expression.lambda_expr) {
-            let le: LambdaFunctionExpression = expr.lambda_expr;
+            let le: mut LambdaFunctionExpression = expr.lambda_expr;
             let r: mut LambdaFunctionExpression = new LambdaFunctionExpression();
             let pi: mut i64 = 0;
             while (pi < cast<i64>(le.parameters.size())) { r.parameters.push(le.parameters.at(cast<u64>(pi)).some); pi = pi + 1; }
-            if (le.return_type.is_some()) { r.return_type = new Option<TypeSpecifier>.some(le.return_type.some); }
+            if (le.return_type.is_some()) { r.return_type = new Option<mut TypeSpecifier>.some(le.return_type.some); }
             r.is_async = le.is_async;
-            if (le.body.is_some()) { r.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(le.body.some)); }
+            if (le.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(le.body.some)); }
             return new Expression.lambda_expr(r);
         }
         if (expr is Expression.spawn_async) {
-            let sa: SpawnAsyncExpression = expr.spawn_async;
+            let sa: mut SpawnAsyncExpression = expr.spawn_async;
             let r: mut SpawnAsyncExpression = new SpawnAsyncExpression();
-            if (sa.expression.is_some()) { r.expression = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(sa.expression.some)); }
+            if (sa.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(sa.expression.some)); }
             return new Expression.spawn_async(r);
         }
         if (expr is Expression.wait_expr) {
-            let we: WaitExpression = expr.wait_expr;
+            let we: mut WaitExpression = expr.wait_expr;
             let r: mut WaitExpression = new WaitExpression();
-            if (we.expression.is_some()) { r.expression = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(we.expression.some)); }
-            r.is_tick_unit = we.is_tick_unit;
+            if (we.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.expression.some)); }
             return new Expression.wait_expr(r);
         }
         if (expr is Expression.try_bind) {
-            let tb: TryBindExpression = expr.try_bind;
+            let tb: mut TryBindExpression = expr.try_bind;
             let r: mut TryBindExpression = new TryBindExpression();
             r.variable_name = tb.variable_name;
-            if (tb.type_spec.is_some()) { r.type_spec = new Option<TypeSpecifier>.some(tb.type_spec.some); }
-            if (tb.rhs.is_some()) { r.rhs = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(tb.rhs.some)); }
-            r.location = tb.location;
+            if (tb.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(tb.type_spec.some); }
+            if (tb.rhs.is_some()) { r.rhs = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(tb.rhs.some)); }
+            r.location = tb.location.mutable_copy();
             return new Expression.try_bind(r);
         }
         if (expr is Expression.match_expr) {
@@ -1600,16 +1603,16 @@ class MetaEngine {
             // MetaMatchArmCompilerSymbol sentinel.
             let me: MatchExpression = expr.match_expr;
             let r: mut MatchExpression = new MatchExpression();
-            r.location = me.location;
-            if (me.scrutinee.is_some()) { r.scrutinee = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(me.scrutinee.some)); }
+            r.location = me.location.mutable_copy();
+            if (me.scrutinee.is_some()) { r.scrutinee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(me.scrutinee.some)); }
             let ai: mut i64 = 0;
             while (ai < cast<i64>(me.arms.size())) {
                 let arm: MatchArm = me.arms.at(cast<u64>(ai)).some;
                 let ra: mut MatchArm = new MatchArm();
                 ra.pattern = arm.pattern;
-                if (arm.guard.is_some()) { ra.guard = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(arm.guard.some)); }
-                if (arm.body.is_some()) { ra.body = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(arm.body.some)); }
-                ra.location = arm.location;
+                if (arm.guard.is_some()) { ra.guard = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.guard.some)); }
+                if (arm.body.is_some()) { ra.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.body.some)); }
+                ra.location = arm.location.mutable_copy();
                 r.arms.push(ra);
                 ai = ai + 1;
             }
@@ -1628,7 +1631,7 @@ class MetaEngine {
     //   #define(K,V)        -> set_option(K,V); VoidLiteral (side effect)
     //   #typeof / #compiler / unknown -> passthrough (unchanged)
     // -----------------------------------------------------------------
-    fun rewrite_meta_call_dispatch(mut this, mc: MetaCallExpression) -> Expression {
+    fun rewrite_meta_call_dispatch(mut this, mc: mut MetaCallExpression) -> mut Expression {
         // req3+4: a meta call to another user #fun, inside a #fun body — rewrite it
         // to a plain function call so it resolves to the synthesized regular
         // function in unit B (every user #fun is synthesized into unit B). This
@@ -1638,7 +1641,7 @@ class MetaEngine {
             if (this.all_meta_function_defs.at(cast<u64>(umi)).some.name == mc.func_name) {
                 let id: mut IdentifierExpression = new IdentifierExpression(mc.func_name);
                 let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                fc.callee = new Option<Expression>.some(new Expression.identifier(id));
+                fc.callee = new Option<mut Expression>.some(new Expression.identifier(id));
                 let ai: mut i64 = 0;
                 while (ai < cast<i64>(mc.arguments.size())) {
                     fc.arguments.push(this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(ai)).some));
@@ -1650,7 +1653,7 @@ class MetaEngine {
         }
         if (mc.func_name == "defined") {
             if (cast<i64>(mc.arguments.size()) >= 1) {
-                let arg: Expression = mc.arguments.at(cast<u64>(0)).some;
+                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
                 if (arg is Expression.string_literal) {
                     let key: string = this.strip_string_quotes(arg.string_literal.value);
                     let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
@@ -1666,8 +1669,8 @@ class MetaEngine {
         // unchanged and the unit-A bind reports the unknown # call.
         if (mc.func_name == "define") {
             if (cast<i64>(mc.arguments.size()) >= 2) {
-                let arg_k: Expression = mc.arguments.at(cast<u64>(0)).some;
-                let arg_v: Expression = mc.arguments.at(cast<u64>(1)).some;
+                let arg_k: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                let arg_v: mut Expression = mc.arguments.at(cast<u64>(1)).some;
                 if (arg_k is Expression.string_literal) {
                     if (arg_v is Expression.string_literal) {
                         let key: string = this.strip_string_quotes(arg_k.string_literal.value);
@@ -1686,13 +1689,13 @@ class MetaEngine {
         if (mc.func_name == "error" || mc.func_name == "warn" || mc.func_name == "info") {
             if (cast<i64>(mc.arguments.size()) >= 1) {
                 let host_name: string = "penguin_meta_" + mc.func_name;
-                let rewritten_arg: Expression = this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(0)).some);
+                let rewritten_arg: mut Expression = this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(0)).some);
                 let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
                 let ma: mut MemberAccessExpression = new MemberAccessExpression();
-                ma.base_expr = new Option<Expression>.some(new Expression.identifier(base_id));
+                ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
                 ma.member_name = host_name;
                 let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                fc.callee = new Option<Expression>.some(new Expression.member_access(ma));
+                fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
                 fc.arguments.push(rewritten_arg);
                 return new Expression.function_call(fc);
             }
@@ -1706,20 +1709,20 @@ class MetaEngine {
         // direct method calls on the real emperor.BoundType — no per-op host callback.)
         if (mc.func_name == "typeof") {
             if (cast<i64>(mc.arguments.size()) >= 1) {
-                let arg: Expression = mc.arguments.at(cast<u64>(0)).some;
+                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
                 if (arg is Expression.identifier) {
                     let type_name: string = arg.identifier.name;
-                    let bt_opt: Option<BoundType> = this.resolve_type_by_name(type_name);
+                    let bt_opt: Option<mut BoundType> = this.resolve_type_by_name(type_name);
                     if (bt_opt.is_some()) {
                         let token: u64 = this.get_or_assign_type_token(type_name);
                         // emperor.penguin_meta_get_type(<token>)  -> BoundType
                         let token_ce: mut ConstantExpression = new ConstantExpression(cast<string>(cast<i64>(token)));
                         let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
                         let ma: mut MemberAccessExpression = new MemberAccessExpression();
-                        ma.base_expr = new Option<Expression>.some(new Expression.identifier(base_id));
+                        ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
                         ma.member_name = "penguin_meta_get_type";
                         let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                        fc.callee = new Option<Expression>.some(new Expression.member_access(ma));
+                        fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
                         fc.arguments.push(new Expression.constant(token_ce));
                         return new Expression.function_call(fc);
                     }
@@ -1754,113 +1757,113 @@ class MetaEngine {
     // Meta control statements (#if/#while/#for/#break/#continue) and
     // plain continue pass through unchanged.
     // -----------------------------------------------------------------
-    fun rewrite_meta_calls_in_stmt(mut this, stmt: Statement) -> Statement {
+    fun rewrite_meta_calls_in_stmt(mut this, stmt: mut Statement) -> mut Statement {
         if (stmt is Statement.expression) {
-            let es: ExpressionStatement = stmt.expression;
+            let es: mut ExpressionStatement = stmt.expression;
             let r: mut ExpressionStatement = new ExpressionStatement();
-            if (es.expression.is_some()) { r.expression = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(es.expression.some)); }
-            r.location = es.location;
+            if (es.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(es.expression.some)); }
+            r.location = es.location.mutable_copy();
             return new Statement.expression(r);
         }
         if (stmt is Statement.block_expr) {
-            let bs: BlockExpressionStatement = stmt.block_expr;
+            let bs: mut BlockExpressionStatement = stmt.block_expr;
             let r: mut BlockExpressionStatement = new BlockExpressionStatement();
-            if (bs.expression.is_some()) { r.expression = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(bs.expression.some)); }
-            r.location = bs.location;
+            if (bs.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.expression.some)); }
+            r.location = bs.location.mutable_copy();
             return new Statement.block_expr(r);
         }
         if (stmt is Statement.assignment) {
-            let as: AssignmentStatement = stmt.assignment;
+            let as: mut AssignmentStatement = stmt.assignment;
             let r: mut AssignmentStatement = new AssignmentStatement();
-            if (as.target.is_some()) { r.target = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(as.target.some)); }
+            if (as.target.is_some()) { r.target = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.target.some)); }
             r.operator_value = as.operator_value;
-            if (as.value.is_some()) { r.value = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(as.value.some)); }
-            r.location = as.location;
+            if (as.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.value.some)); }
+            r.location = as.location.mutable_copy();
             return new Statement.assignment(r);
         }
         if (stmt is Statement.if_stmt) {
-            let ifs: IfStatement = stmt.if_stmt;
+            let ifs: mut IfStatement = stmt.if_stmt;
             let r: mut IfStatement = new IfStatement();
-            r.location = ifs.location;
-            if (ifs.condition.is_some()) { r.condition = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ifs.condition.some)); }
-            if (ifs.then_statement.is_some()) { r.then_statement = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.then_statement.some)); }
-            if (ifs.else_statement.is_some()) { r.else_statement = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.else_statement.some)); }
+            r.location = ifs.location.mutable_copy();
+            if (ifs.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ifs.condition.some)); }
+            if (ifs.then_statement.is_some()) { r.then_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.then_statement.some)); }
+            if (ifs.else_statement.is_some()) { r.else_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.else_statement.some)); }
             return new Statement.if_stmt(r);
         }
         if (stmt is Statement.while_stmt) {
-            let ws: WhileStatement = stmt.while_stmt;
+            let ws: mut WhileStatement = stmt.while_stmt;
             let r: mut WhileStatement = new WhileStatement();
-            r.location = ws.location;
-            if (ws.condition.is_some()) { r.condition = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ws.condition.some)); }
-            if (ws.body.is_some()) { r.body = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(ws.body.some)); }
+            r.location = ws.location.mutable_copy();
+            if (ws.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ws.condition.some)); }
+            if (ws.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ws.body.some)); }
             return new Statement.while_stmt(r);
         }
         if (stmt is Statement.for_stmt) {
-            let fs: ForStatement = stmt.for_stmt;
+            let fs: mut ForStatement = stmt.for_stmt;
             let r: mut ForStatement = new ForStatement();
             r.variable_name = fs.variable_name;
             r.variable_type = fs.variable_type;
             r.is_mutable = fs.is_mutable;
-            r.location = fs.location;
-            if (fs.iterable.is_some()) { r.iterable = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(fs.iterable.some)); }
-            if (fs.body.is_some()) { r.body = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(fs.body.some)); }
+            r.location = fs.location.mutable_copy();
+            if (fs.iterable.is_some()) { r.iterable = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(fs.iterable.some)); }
+            if (fs.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(fs.body.some)); }
             return new Statement.for_stmt(r);
         }
         if (stmt is Statement.return_stmt) {
-            let rs: ReturnStatement = stmt.return_stmt;
+            let rs: mut ReturnStatement = stmt.return_stmt;
             let r: mut ReturnStatement = new ReturnStatement();
-            r.location = rs.location;
-            if (rs.value.is_some()) { r.value = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(rs.value.some)); }
+            r.location = rs.location.mutable_copy();
+            if (rs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(rs.value.some)); }
             return new Statement.return_stmt(r);
         }
         if (stmt is Statement.break_stmt) {
-            let bs: BreakStatement = stmt.break_stmt;
+            let bs: mut BreakStatement = stmt.break_stmt;
             let r: mut BreakStatement = new BreakStatement();
-            r.location = bs.location;
-            if (bs.value.is_some()) { r.value = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(bs.value.some)); }
+            r.location = bs.location.mutable_copy();
+            if (bs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.value.some)); }
             return new Statement.break_stmt(r);
         }
         if (stmt is Statement.let_decl) {
-            let ld: LetDeclarationStatement = stmt.let_decl;
+            let ld: mut LetDeclarationStatement = stmt.let_decl;
             let r: mut LetDeclarationStatement = new LetDeclarationStatement();
             r.is_mutable = ld.is_mutable;
             r.variable_name = ld.variable_name;
             r.variable_type = ld.variable_type;
-            if (ld.type_spec.is_some()) { r.type_spec = new Option<TypeSpecifier>.some(ld.type_spec.some); }
-            r.location = ld.location;
-            if (ld.initializer.is_some()) { r.initializer = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ld.initializer.some)); }
+            if (ld.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(ld.type_spec.some); }
+            r.location = ld.location.mutable_copy();
+            if (ld.initializer.is_some()) { r.initializer = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ld.initializer.some)); }
             return new Statement.let_decl(r);
         }
         if (stmt is Statement.connect_stmt) {
-            let cs: ConnectStatement = stmt.connect_stmt;
+            let cs: mut ConnectStatement = stmt.connect_stmt;
             let r: mut ConnectStatement = new ConnectStatement();
-            r.location = cs.location;
-            if (cs.source.is_some()) { r.source = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(cs.source.some)); }
-            if (cs.sink.is_some()) { r.sink = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(cs.sink.some)); }
+            r.location = cs.location.mutable_copy();
+            if (cs.source.is_some()) { r.source = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.source.some)); }
+            if (cs.sink.is_some()) { r.sink = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.sink.some)); }
             return new Statement.connect_stmt(r);
         }
         if (stmt is Statement.try_stmt) {
-            let ts: TryStatement = stmt.try_stmt;
+            let ts: mut TryStatement = stmt.try_stmt;
             let r: mut TryStatement = new TryStatement();
-            r.location = ts.location;
+            r.location = ts.location.mutable_copy();
             r.catch_var_name = ts.catch_var_name;
-            if (ts.catch_type_spec.is_some()) { r.catch_type_spec = new Option<TypeSpecifier>.some(ts.catch_type_spec.some); }
-            if (ts.try_block.is_some()) { r.try_block = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(ts.try_block.some)); }
-            if (ts.catch_block.is_some()) { r.catch_block = new Option<Statement>.some(this.rewrite_meta_calls_in_stmt(ts.catch_block.some)); }
+            if (ts.catch_type_spec.is_some()) { r.catch_type_spec = new Option<mut TypeSpecifier>.some(ts.catch_type_spec.some); }
+            if (ts.try_block.is_some()) { r.try_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.try_block.some)); }
+            if (ts.catch_block.is_some()) { r.catch_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.catch_block.some)); }
             return new Statement.try_stmt(r);
         }
         if (stmt is Statement.yield_stmt) {
-            let ys: YieldStatement = stmt.yield_stmt;
+            let ys: mut YieldStatement = stmt.yield_stmt;
             let r: mut YieldStatement = new YieldStatement();
-            r.location = ys.location;
-            if (ys.value.is_some()) { r.value = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ys.value.some)); }
+            r.location = ys.location.mutable_copy();
+            if (ys.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ys.value.some)); }
             return new Statement.yield_stmt(r);
         }
         if (stmt is Statement.signal_stmt) {
-            let ss: SignalStatement = stmt.signal_stmt;
+            let ss: mut SignalStatement = stmt.signal_stmt;
             let r: mut SignalStatement = new SignalStatement();
-            r.location = ss.location;
-            if (ss.expression.is_some()) { r.expression = new Option<Expression>.some(this.rewrite_meta_calls_in_expr(ss.expression.some)); }
+            r.location = ss.location.mutable_copy();
+            if (ss.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ss.expression.some)); }
             return new Statement.signal_stmt(r);
         }
         // Meta control statements and continue_stmt: passthrough
@@ -1876,9 +1879,9 @@ class MetaEngine {
 // kind check fails) rather than silently wrong.
 class AstToken {
     kind: mut string = "";
-    expr: mut Option<Expression> = new Option<Expression>.none();
-    def: mut Option<Definition> = new Option<Definition>.none();
-    defs: mut _utils.List<Definition> = new _utils.List<Definition>();
+    expr: mut Option<mut Expression> = new Option<mut Expression>.none();
+    def: mut Option<mut Definition> = new Option<mut Definition>.none();
+    defs: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
 }
 
 // Batch 5 (whole-seed memo, redesign §7): the FIXED base source set of unit B

@@ -45,7 +45,11 @@ namespace BabyPenguin.Type
                 return false;
 
             if (this.IsMutable == other.IsMutable || this.IsMutable == Mutability.Mutable && other.IsMutable == Mutability.Immutable || this.IsSimpleValueType)
-                return true;
+                // The top-level mutability passed; now the type arguments: a `List<RFoo>`
+                // is not a `List<mut RFoo>` (an argument widened from immutable to mutable
+                // must be a value type). Dropping mutability, and value-type arguments,
+                // still pass.
+                return TypeStructure.TypeArgsMutabilityCompatible(this, other);
             else
                 return false;
         }

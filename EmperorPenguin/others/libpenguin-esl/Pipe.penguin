@@ -41,7 +41,7 @@ namespace esl {
         fresh: mut bool = false;
 
         fun new(mut this, clk: mut Clock) {
-            clk.attach(cast<IReg>(this));
+            clk.attach(cast<mut IReg>(this));
         }
 
         // The registered view: the slot published at the last clock edge,

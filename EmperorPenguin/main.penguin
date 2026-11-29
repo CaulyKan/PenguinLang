@@ -367,7 +367,7 @@ initial {
     if (config.incremental && !use_session) {
         __builtin.eprintln("[EmperorPenguin] Note: --incremental is not supported with --meta-src; running the plain full compile.");
     }
-    let result: BoundCompilationUnit = if (use_session) {
+    let result: mut BoundCompilationUnit = if (use_session) {
         let session: mut IncrementalSession = new IncrementalSession();
         session.verbose = config.verbose;
         session.enable_coroutine = config.coroutine_enabled;
@@ -448,7 +448,7 @@ initial {
                 mdi = mdi + 1;
             }
         }
-        let r2: BoundCompilationUnit = compiler.compile_sources(inputs);
+        let r2: mut BoundCompilationUnit = compiler.compile_sources(inputs);
 
         // Batch 3.1: the GlobalIndex reconciliation dump (stderr only — stdout
         // and the emitted .ll are untouched). Printed BEFORE the error gate so

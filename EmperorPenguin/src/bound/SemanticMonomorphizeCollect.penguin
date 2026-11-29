@@ -41,23 +41,24 @@ class MonoCollect {
     // `model: mut Option<SemanticModel>` pattern, mirroring the batch 0.1/0.2
     // splits): all shared monomorphize state stays on MonomorphizePass
     // (whose own model field is reached via owner).
-    owner: mut Option<MonomorphizePass> = new Option<MonomorphizePass>.none();
+    // interior: mutable owner back-link (canonical back-link pattern).
+    owner: !mut Option<mut MonomorphizePass> = new Option<mut MonomorphizePass>.none();
 
     fun new(mut this, owner: mut MonomorphizePass) {
-        this.owner = new Option<MonomorphizePass>.some(owner);
+        this.owner = new Option<mut MonomorphizePass>.some(owner);
     }
 
-    fun collect_generic_instantiations(this, defs: _utils.List<BoundDefinition>, instantiations: mut _utils.List<BoundType>) {
+    fun collect_generic_instantiations(this, defs: _utils.List<mut BoundDefinition>, instantiations: mut _utils.List<mut BoundType>) {
         _utils.trace_enter("Enter collect_generic_instantiations");
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             this.collect_instantiations_from_def(def, instantiations);
             i = i + 1;
         }
     }
 
-    fun collect_instantiations_from_def(this, def: BoundDefinition, instantiations: mut _utils.List<BoundType>) {
+    fun collect_instantiations_from_def(this, def: mut BoundDefinition, instantiations: mut _utils.List<mut BoundType>) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter collect_instantiations_from_def");
         // O1: the attribution context for this def's request occurrences
@@ -67,12 +68,12 @@ class MonoCollect {
         // same rule, so the safety-net comparison stays consistent).
         owner.attrib_file = bound_def_source_file(def);
         if (def is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = def.class_def;
+            let cls: mut BoundClassDefinition = def.class_def;
             // Skip template classes - their type params produce error types
             if (cls.is_generic_template) { return; }
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cls.fields.size())) {
-                let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                 if (fd is BoundDefinition.class_field) {
                     this.try_add_instantiation(fd.class_field.bound_type, instantiations);
                 }
@@ -80,7 +81,7 @@ class MonoCollect {
             }
             let mi: mut i64 = 0;
             while (mi < cast<i64>(cls.methods.size())) {
-                let md: BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     this.try_add_instantiation(md.function_def.return_type, instantiations);
                     let pi: mut i64 = 0;
@@ -95,7 +96,7 @@ class MonoCollect {
             // so the interface (and its default methods) get specialized.
             let ii: mut i64 = 0;
             while (ii < cast<i64>(cls.interface_impls.size())) {
-                let id: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                let id: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                 if (id is BoundDefinition.impl_def) {
                     this.try_add_instantiation(id.impl_def.interface_type, instantiations);
                 }
@@ -110,11 +111,11 @@ class MonoCollect {
             // set only for specialized classes, so non-generic classes aren't rescanned.
             if (cls.ast_source.is_some() && cls.scope.is_some()) {
                 if (cls.ast_source.some is Definition.class_def) {
-                    let ast_cls: ClassDefinition = cls.ast_source.some.class_def;
-                    let body_scope: BoundScope = cls.scope.some;
+                    let ast_cls: mut ClassDefinition = cls.ast_source.some.class_def;
+                    let body_scope: mut BoundScope = cls.scope.some;
                     let bmi: mut i64 = 0;
                     while (bmi < cast<i64>(ast_cls.members.size())) {
-                        let bm: Definition = ast_cls.members.at(cast<u64>(bmi)).some;
+                        let bm: mut Definition = ast_cls.members.at(cast<u64>(bmi)).some;
                         if (bm is Definition.function_def) {
                             if (bm.function_def.body.is_some()) {
                                 this.collect_from_ast_expr_safe(bm.function_def.body.some, body_scope, instantiations);
@@ -123,7 +124,7 @@ class MonoCollect {
                         if (bm is Definition.impl_def) {
                             let ifn: mut i64 = 0;
                             while (ifn < cast<i64>(bm.impl_def.functions.size())) {
-                                let im: Definition = bm.impl_def.functions.at(cast<u64>(ifn)).some;
+                                let im: mut Definition = bm.impl_def.functions.at(cast<u64>(ifn)).some;
                                 if (im is Definition.function_def) {
                                     if (im.function_def.body.is_some()) {
                                         this.collect_from_ast_expr_safe(im.function_def.body.some, body_scope, instantiations);
@@ -138,7 +139,7 @@ class MonoCollect {
             }
         }
         if (def is BoundDefinition.function_def) {
-            let func: BoundFunctionDefinition = def.function_def;
+            let func: mut BoundFunctionDefinition = def.function_def;
             this.try_add_instantiation(func.return_type, instantiations);
             let pi: mut i64 = 0;
             while (pi < cast<i64>(func.parameters.size())) {
@@ -147,7 +148,7 @@ class MonoCollect {
             }
         }
         if (def is BoundDefinition.initial_routine) {
-            let init: BoundInitialRoutineDefinition = def.initial_routine;
+            let init: mut BoundInitialRoutineDefinition = def.initial_routine;
             if (init.scope.is_some()) {
                 this.collect_instantiations_from_scope(init.scope.some, instantiations);
             }
@@ -159,12 +160,15 @@ class MonoCollect {
             // defs): collect it or the specialization never gets a layout.
             // The initializer resolves in the global's OWN scope (a global can
             // live inside a namespace, e.g. emperor.MetaHost's
-            // List<BoundTypeArg> — resolving its args from the global scope
+            // List<mut BoundTypeArg> — resolving its args from the global scope
             // would mis-report E_RESOLVE_TYPE every fixpoint round).
             this.try_add_instantiation(def.global_var_def.bound_type, instantiations);
             if (def.global_var_def.ast_source.is_some() && def.global_var_def.ast_source.some is Definition.global_var) {
-                let ginit: Option<Expression> = def.global_var_def.ast_source.some.global_var.initializer;
+                let ginit: Option<mut Expression> = def.global_var_def.ast_source.some.global_var.initializer;
                 if (ginit.is_some()) {
+                    // Both branches hand out the model's shared scope; each
+                    // asserts the mutable view so the if-expression itself has
+                    // type `mut BoundScope`.
                     let gscope: mut BoundScope = if (def.global_var_def.scope.is_some()) {
                         def.global_var_def.scope.some
                     } else {
@@ -175,7 +179,7 @@ class MonoCollect {
             }
         }
         if (def is BoundDefinition.namespace_def) {
-            let ns: BoundNamespaceDefinition = def.namespace_def;
+            let ns: mut BoundNamespaceDefinition = def.namespace_def;
             let ci: mut i64 = 0;
             while (ci < cast<i64>(ns.children.size())) {
                 this.collect_instantiations_from_def(ns.children.at(cast<u64>(ci)).some, instantiations);
@@ -184,11 +188,11 @@ class MonoCollect {
         }
     }
 
-    fun collect_instantiations_from_scope(this, scope: BoundScope, instantiations: mut _utils.List<BoundType>) {
+    fun collect_instantiations_from_scope(this, scope: mut BoundScope, instantiations: mut _utils.List<mut BoundType>) {
         _utils.trace_enter("Enter collect_instantiations_from_scope");
         let si: mut i64 = 0;
         while (si < cast<i64>(scope.symbols.size())) {
-            let sym: BoundSymbol = scope.symbols.at(cast<u64>(si)).some;
+            let sym: mut BoundSymbol = scope.symbols.at(cast<u64>(si)).some;
             if (sym is BoundSymbol.variable) {
                 this.try_add_instantiation(sym.variable.bound_type, instantiations);
             }
@@ -201,7 +205,7 @@ class MonoCollect {
         }
     }
 
-    fun try_add_instantiation(this, bt: BoundType, instantiations: mut _utils.List<BoundType>) {
+    fun try_add_instantiation(this, bt: mut BoundType, instantiations: mut _utils.List<mut BoundType>) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter try_add_instantiation");
         if (cast<i64>(bt.generic_args.size()) > 0 && bt.type_definition.is_some()) {
@@ -227,7 +231,7 @@ class MonoCollect {
         }
         let i: mut i64 = 0;
         while (i < cast<i64>(bt.generic_args.size())) {
-            let arg: BoundTypeArg = bt.generic_args.at(cast<u64>(i)).some;
+            let arg: mut BoundTypeArg = bt.generic_args.at(cast<u64>(i)).some;
             // Value args aren't types whose instantiation needs collecting.
             if (!arg_is_value(arg)) {
                 this.try_add_instantiation(arg_as_bound_type(arg), instantiations);
@@ -236,7 +240,7 @@ class MonoCollect {
         }
     }
 
-    fun collect_generic_instantiations_from_ast(this, defs: _utils.List<Definition>, scope: BoundScope, instantiations: mut _utils.List<BoundType>) {
+    fun collect_generic_instantiations_from_ast(this, defs: _utils.List<mut Definition>, scope: mut BoundScope, instantiations: mut _utils.List<mut BoundType>) {
         this.collect_generic_instantiations_from_ast_impl(defs, scope, true, false, instantiations);
     }
 
@@ -246,12 +250,12 @@ class MonoCollect {
     // gate applies at every recursion level (namespace children carry their
     // own source files; a gated namespace's children all pass anyway — the
     // parser never mixes files inside one AST def).
-    fun collect_generic_instantiations_from_ast_impl(this, defs: _utils.List<Definition>, scope: BoundScope, top_level: bool, gate_dirty: bool, instantiations: mut _utils.List<BoundType>) {
+    fun collect_generic_instantiations_from_ast_impl(this, defs: _utils.List<mut Definition>, scope: mut BoundScope, top_level: bool, gate_dirty: bool, instantiations: mut _utils.List<mut BoundType>) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter collect_generic_instantiations_from_ast");
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: Definition = defs.at(cast<u64>(i)).some;
+            let def: mut Definition = defs.at(cast<u64>(i)).some;
             if (gate_dirty && !owner.inc_file_contains(ast_def_filename(def))) {
                 i = i + 1;
                 continue;
@@ -261,7 +265,7 @@ class MonoCollect {
             // Where this def's expressions resolve names: top-level defs live in
             // their file namespace; nested (namespace-child) defs in the
             // enclosing namespace scope passed in as `scope`.
-            let def_scope: BoundScope = if (top_level && !(def is Definition.namespace_def) && !owner.model.some.top_level_in_global) {
+            let def_scope: mut BoundScope = if (top_level && !(def is Definition.namespace_def) && !owner.model.some.top_level_in_global) {
                 top_level_def_scope(def, scope)
             } else {
                 scope
@@ -287,10 +291,10 @@ class MonoCollect {
             if (def is Definition.class_def) {
                 // Skip template class bodies - their type params aren't resolvable here
                 if (def.class_def.template_decl.is_none()) {
-                    let members: _utils.List<Definition> = def.class_def.members;
+                    let members: _utils.List<mut Definition> = def.class_def.members;
                     let mi: mut i64 = 0;
                     while (mi < cast<i64>(members.size())) {
-                        let member: Definition = members.at(cast<u64>(mi)).some;
+                        let member: mut Definition = members.at(cast<u64>(mi)).some;
                         if (member is Definition.function_def) {
                             if (member.function_def.body.is_some()) {
                                 this.collect_from_ast_expr_safe(member.function_def.body.some, def_scope, instantiations);
@@ -308,8 +312,8 @@ class MonoCollect {
                 // AST counterpart, shifting every later bound index and
                 // mis-scoping all files compiled after the lib slot (their
                 // bare namespace-qualified names stopped resolving).
-                let ns_lookup: Option<BoundScope> = scope.lookup_namespace(def.namespace_def.name);
-                let ns_scope: BoundScope = if (ns_lookup.is_some()) { ns_lookup.some } else { scope };
+                let ns_lookup: Option<mut BoundScope> = scope.lookup_namespace(def.namespace_def.name);
+                let ns_scope: mut BoundScope = if (ns_lookup.is_some()) { ns_lookup.some } else { scope };
                 this.collect_generic_instantiations_from_ast_impl(def.namespace_def.children, ns_scope, false, gate_dirty, instantiations);
             }
             i = i + 1;
@@ -329,14 +333,14 @@ class MonoCollect {
     // belongs to one file (bind_namespace_def creates one per file's AST
     // namespace block and fills it only with that file's children), so an
     // ungated namespace's subtree is entirely clean.
-    fun collect_incremental_types(this, unit: CompilationUnit, result: BoundCompilationUnit, instantiations: mut _utils.List<BoundType>, include_dirty: bool) {
+    fun collect_incremental_types(this, unit: CompilationUnit, result: BoundCompilationUnit, instantiations: mut _utils.List<mut BoundType>, include_dirty: bool) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter collect_incremental_types");
         let append_from: i64 = cast<i64>(unit.definitions.size()) + owner.model.some.libmeta_total_injected();
-        let defs: _utils.List<BoundDefinition> = result.definitions;
+        let defs: _utils.List<mut BoundDefinition> = result.definitions;
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             let uncovered_append: bool = i >= append_from && !owner.scan_is_covered(bound_def_full_name(def));
             if (uncovered_append || (include_dirty && owner.inc_range_contains(i))) {
                 owner.stat_inc_scanned = owner.stat_inc_scanned + 1;
@@ -359,7 +363,7 @@ class MonoCollect {
     // generic instantiations inside while/if/for bodies are collected. Without this,
     // `new Foo<X>()` inside a loop body was missed by monomorphization collection
     // → never specialized → emit_new found no layout → use of undefined value.
-    fun collect_from_ast_statement_safe(this, stmt: Statement, scope: BoundScope, instantiations: mut _utils.List<BoundType>) {
+    fun collect_from_ast_statement_safe(this, stmt: mut Statement, scope: mut BoundScope, instantiations: mut _utils.List<mut BoundType>) {
         if (stmt is Statement.expression) {
             if (stmt.expression.expression.is_some()) {
                 this.collect_from_ast_expr_safe(stmt.expression.expression.some, scope, instantiations);
@@ -417,12 +421,12 @@ class MonoCollect {
         }
     }
 
-    fun collect_from_ast_expr_safe(this, expr: Expression, scope: BoundScope, instantiations: mut _utils.List<BoundType>) {
+    fun collect_from_ast_expr_safe(this, expr: mut Expression, scope: mut BoundScope, instantiations: mut _utils.List<mut BoundType>) {
         _utils.trace_enter("Enter collect_from_ast_expr_safe");
         if (expr is Expression.new_expr) {
-            let ne: NewExpression = expr.new_expr;
+            let ne: mut NewExpression = expr.new_expr;
             if (cast<i64>(ne.generic_args.size()) > 0) {
-                let resolved: Option<BoundType> = this.resolve_new_generic_args_from_ast(ne.type_name, ne.generic_args, scope);
+                let resolved: Option<mut BoundType> = this.resolve_new_generic_args_from_ast(ne.type_name, ne.generic_args, scope);
                 if (resolved.is_some()) {
                     this.try_add_instantiation(resolved.some, instantiations);
                 }
@@ -430,7 +434,7 @@ class MonoCollect {
         }
         // Recurse into sub-expressions safely
         if (expr is Expression.function_call) {
-            let fc: FunctionCallExpression = expr.function_call;
+            let fc: mut FunctionCallExpression = expr.function_call;
             if (fc.callee.is_some()) {
                 this.collect_from_ast_expr_safe(fc.callee.some, scope, instantiations);
             }
@@ -441,7 +445,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.code_block) {
-            let blk: CodeBlockExpression = expr.code_block;
+            let blk: mut CodeBlockExpression = expr.code_block;
             let si: mut i64 = 0;
             while (si < cast<i64>(blk.statements.size())) {
                 this.collect_from_ast_statement_safe(blk.statements.at(cast<u64>(si)).some, scope, instantiations);
@@ -452,7 +456,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.cast_expr) {
-            let ce: CastExpression = expr.cast_expr;
+            let ce: mut CastExpression = expr.cast_expr;
             // A cast to a generic interface (e.g. cast<IFoo<u8>>(x)) must register
             // the instantiation so its default methods get monomorphized with the
             // concrete type args (otherwise their T-typed returns stay unresolved).
@@ -470,7 +474,7 @@ class MonoCollect {
                         sb2.append(ts.name);
                         base_name = sb2.to_string();
                     }
-                    let resolved: Option<BoundType> = this.resolve_new_generic_args_from_ast(base_name, ts.generic_args, scope);
+                    let resolved: Option<mut BoundType> = this.resolve_new_generic_args_from_ast(base_name, ts.generic_args, scope);
                     if (resolved.is_some()) {
                         this.try_add_instantiation(resolved.some, instantiations);
                     }
@@ -481,7 +485,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.member_access) {
-            let ma: MemberAccessExpression = expr.member_access;
+            let ma: mut MemberAccessExpression = expr.member_access;
             if (ma.base_expr.is_some()) {
                 this.collect_from_ast_expr_safe(ma.base_expr.some, scope, instantiations);
             }
@@ -494,7 +498,7 @@ class MonoCollect {
         // stayed undefined. Recurse into both branches just like the
         // statement-level variants above.
         if (expr is Expression.if_expr) {
-            let ie: IfExpression = expr.if_expr;
+            let ie: mut IfExpression = expr.if_expr;
             if (ie.condition.is_some()) {
                 this.collect_from_ast_expr_safe(ie.condition.some, scope, instantiations);
             }
@@ -506,7 +510,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.while_expr) {
-            let we: WhileExpression = expr.while_expr;
+            let we: mut WhileExpression = expr.while_expr;
             if (we.condition.is_some()) {
                 this.collect_from_ast_expr_safe(we.condition.some, scope, instantiations);
             }
@@ -515,7 +519,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.binary) {
-            let bin: BinaryExpression = expr.binary;
+            let bin: mut BinaryExpression = expr.binary;
             let oi: mut i64 = 0;
             while (oi < cast<i64>(bin.operands.size())) {
                 this.collect_from_ast_expr_safe(bin.operands.at(cast<u64>(oi)).some, scope, instantiations);
@@ -534,14 +538,14 @@ class MonoCollect {
         }
     }
 
-    fun resolve_new_generic_args_from_ast(this, type_name: string, generic_args: _utils.List<TypeSpecifier>, scope: BoundScope) -> Option<BoundType> {
+    fun resolve_new_generic_args_from_ast(this, type_name: string, generic_args: _utils.List<mut TypeSpecifier>, scope: mut BoundScope) -> mut Option<mut BoundType> {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter resolve_new_generic_args_from_ast");
         // Resolve the base type, then apply the generic args. See
         // resolve_new_base_type_from_ast for why the trailing variant segment of an
         // enum new-expression ("Enum.variant") must be stripped.
-        let base_type: Option<BoundType> = this.resolve_new_base_type_from_ast(type_name, scope);
-        if (base_type.is_none()) { return new Option<BoundType>.none(); }
+        let base_type: Option<mut BoundType> = this.resolve_new_base_type_from_ast(type_name, scope);
+        if (base_type.is_none()) { return new Option<mut BoundType>.none(); }
 
         // The collector runs with the def's CLASS/file scope, where a method's
         // own template params (e.g. the `U` of RangeIterator.map's
@@ -551,19 +555,19 @@ class MonoCollect {
         // garbage specs (run() also suppresses the resolve-failure reports
         // for this speculative window — pass 8 re-binds bodies with proper
         // scopes and reports REAL errors there).
-        let args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         let k: mut i64 = 0;
         let arg_ok: mut bool = true;
         while (k < cast<i64>(generic_args.size())) {
-            let one_arg: BoundTypeArg = owner.model.some.resolve_types_pass.resolve_single_generic_arg(generic_args.at(cast<u64>(k)).some, scope);
+            let one_arg: mut BoundTypeArg = owner.model.some.resolve_types_pass.resolve_single_generic_arg(generic_args.at(cast<u64>(k)).some, scope);
             if (!arg_is_value(one_arg)) {
                 if (bound_type_is_template_param(arg_as_bound_type(one_arg))) { arg_ok = false; }
             }
             args.push(one_arg);
             k = k + 1;
         }
-        if (!arg_ok) { return new Option<BoundType>.none(); }
-        return new Option<BoundType>.some(base_type.some.with_generic_args(args));
+        if (!arg_ok) { return new Option<mut BoundType>.none(); }
+        return new Option<mut BoundType>.some(base_type.some.with_generic_args(args));
     }
 
     // Resolve the base type named by a new-expression's type_name for the AST-driven
@@ -574,44 +578,44 @@ class MonoCollect {
     // segment, a generic enum used only as a local in an initial block (which the
     // bound-tree collector never sees) is never monomorphized — no LLVM type is emitted
     // and payload access falls back to i64. Try the full name, then strip one segment.
-    fun resolve_new_base_type_from_ast(this, type_name: string, scope: BoundScope) -> Option<BoundType> {
+    fun resolve_new_base_type_from_ast(this, type_name: string, scope: mut BoundScope) -> mut Option<mut BoundType> {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter resolve_new_base_type_from_ast");
-        let found: Option<BoundSymbol> = owner.model.some.bind_expressions_pass.resolve_type_by_name(type_name, scope);
+        let found: Option<mut BoundSymbol> = owner.model.some.bind_expressions_pass.resolve_type_by_name(type_name, scope);
         if (found.is_some()) {
             if (found.some is BoundSymbol.type_sym) {
                 if (found.some.type_sym.bound_type.type_definition.is_some()) {
-                    return new Option<BoundType>.some(found.some.type_sym.bound_type);
+                    return new Option<mut BoundType>.some(found.some.type_sym.bound_type);
                 }
             }
         }
         let dot: i64 = owner.model.some.bind_expressions_pass.find_last_dot(type_name);
         if (dot > 0) {
             let base_name: string = string_substring(type_name, 0, dot);
-            let found2: Option<BoundSymbol> = owner.model.some.bind_expressions_pass.resolve_type_by_name(base_name, scope);
+            let found2: Option<mut BoundSymbol> = owner.model.some.bind_expressions_pass.resolve_type_by_name(base_name, scope);
             if (found2.is_some()) {
                 if (found2.some is BoundSymbol.type_sym) {
                     if (found2.some.type_sym.bound_type.type_definition.is_some()) {
-                        return new Option<BoundType>.some(found2.some.type_sym.bound_type);
+                        return new Option<mut BoundType>.some(found2.some.type_sym.bound_type);
                     }
                 }
             }
         }
-        return new Option<BoundType>.none();
+        return new Option<mut BoundType>.none();
     }
 
-    fun collect_function_instantiations_from_ast(this, defs: _utils.List<Definition>, scope: BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
+    fun collect_function_instantiations_from_ast(this, defs: _utils.List<mut Definition>, scope: mut BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
         _utils.trace_enter("Enter collect_function_instantiations_from_ast");
         this.collect_function_instantiations_from_ast_impl(defs, scope, true, false, func_instantiations);
     }
 
     // gate_dirty (O1): see collect_generic_instantiations_from_ast_impl.
-    fun collect_function_instantiations_from_ast_impl(this, defs: _utils.List<Definition>, scope: BoundScope, top_level: bool, gate_dirty: bool, func_instantiations: mut _utils.List<FunctionInstantiation>) {
+    fun collect_function_instantiations_from_ast_impl(this, defs: _utils.List<mut Definition>, scope: mut BoundScope, top_level: bool, gate_dirty: bool, func_instantiations: mut _utils.List<FunctionInstantiation>) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter collect_function_instantiations_from_ast");
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: Definition = defs.at(cast<u64>(i)).some;
+            let def: mut Definition = defs.at(cast<u64>(i)).some;
             if (gate_dirty && !owner.inc_file_contains(ast_def_filename(def))) {
                 i = i + 1;
                 continue;
@@ -621,7 +625,7 @@ class MonoCollect {
             // Where this def's expressions resolve names: top-level defs live in
             // their file namespace; nested (namespace-child) defs in the
             // enclosing namespace scope passed in as `scope`.
-            let def_scope: BoundScope = if (top_level && !(def is Definition.namespace_def) && !owner.model.some.top_level_in_global) {
+            let def_scope: mut BoundScope = if (top_level && !(def is Definition.namespace_def) && !owner.model.some.top_level_in_global) {
                 top_level_def_scope(def, scope)
             } else {
                 scope
@@ -639,16 +643,16 @@ class MonoCollect {
             if (def is Definition.namespace_def) {
                 // Namespace children resolve in the namespace scope (merged by
                 // name across files, so sibling types are its local symbols).
-                let ns_lookup: Option<BoundScope> = scope.lookup_namespace(def.namespace_def.name);
-                let ns_scope: BoundScope = if (ns_lookup.is_some()) { ns_lookup.some } else { scope };
+                let ns_lookup: Option<mut BoundScope> = scope.lookup_namespace(def.namespace_def.name);
+                let ns_scope: mut BoundScope = if (ns_lookup.is_some()) { ns_lookup.some } else { scope };
                 this.collect_function_instantiations_from_ast_impl(def.namespace_def.children, ns_scope, false, gate_dirty, func_instantiations);
             }
             if (def is Definition.class_def) {
                 if (def.class_def.template_decl.is_none()) {
-                    let members: _utils.List<Definition> = def.class_def.members;
+                    let members: _utils.List<mut Definition> = def.class_def.members;
                     let mi: mut i64 = 0;
                     while (mi < cast<i64>(members.size())) {
-                        let member: Definition = members.at(cast<u64>(mi)).some;
+                        let member: mut Definition = members.at(cast<u64>(mi)).some;
                         if (member is Definition.function_def) {
                             if (member.function_def.body.is_some()) {
                                 this.collect_func_inst_from_expr(member.function_def.body.some, def_scope, func_instantiations);
@@ -662,16 +666,16 @@ class MonoCollect {
         }
     }
 
-    fun collect_func_inst_from_expr(this, expr: Expression, scope: BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
+    fun collect_func_inst_from_expr(this, expr: mut Expression, scope: mut BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
         let owner: mut MonomorphizePass = this.owner.some;
         _utils.trace_enter("Enter collect_func_inst_from_expr");
         if (expr is Expression.function_call) {
-            let fc: FunctionCallExpression = expr.function_call;
+            let fc: mut FunctionCallExpression = expr.function_call;
             if (let ast_callee := fc.callee.some) {
                 if (ast_callee is Expression.identifier) {
                     if (cast<i64>(ast_callee.identifier.generic_args.size()) > 0) {
                         let func_name: string = ast_callee.identifier.name;
-                        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                         let gi: mut i64 = 0;
                         while (gi < cast<i64>(ast_callee.identifier.generic_args.size())) {
                             resolved_args.push(make_type_arg(owner.model.some.resolve_type_specifier(ast_callee.identifier.generic_args.at(cast<u64>(gi)).some, scope)));
@@ -688,10 +692,10 @@ class MonoCollect {
                     // handled by bind_function_call directly.
                     if (cast<i64>(ast_callee.identifier.value_generic_args.size()) > 0) {
                         let func_name: string = ast_callee.identifier.name;
-                        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                         let vi: mut i64 = 0;
                         while (vi < cast<i64>(ast_callee.identifier.value_generic_args.size())) {
-                            let varg: Expression = ast_callee.identifier.value_generic_args.at(cast<u64>(vi)).some;
+                            let varg: mut Expression = ast_callee.identifier.value_generic_args.at(cast<u64>(vi)).some;
                             resolved_args.push(owner.model.some.meta_rewriter.value_expr_to_bound_type(varg));
                             vi = vi + 1;
                         }
@@ -703,7 +707,7 @@ class MonoCollect {
                 if (ast_callee is Expression.member_access) {
                     if (cast<i64>(ast_callee.member_access.generic_args.size()) > 0) {
                         let func_name: string = ast_callee.member_access.member_name;
-                        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                         let gi: mut i64 = 0;
                         while (gi < cast<i64>(ast_callee.member_access.generic_args.size())) {
                             resolved_args.push(make_type_arg(owner.model.some.resolve_type_specifier(ast_callee.member_access.generic_args.at(cast<u64>(gi)).some, scope)));
@@ -724,10 +728,10 @@ class MonoCollect {
                     // scope (MetaTemplateValueQualifiedCall).
                     if (cast<i64>(ast_callee.member_access.value_generic_args.size()) > 0) {
                         let func_name: string = ast_callee.member_access.member_name;
-                        let resolved_args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                        let resolved_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                         let vi2: mut i64 = 0;
                         while (vi2 < cast<i64>(ast_callee.member_access.value_generic_args.size())) {
-                            let varg: Expression = ast_callee.member_access.value_generic_args.at(cast<u64>(vi2)).some;
+                            let varg: mut Expression = ast_callee.member_access.value_generic_args.at(cast<u64>(vi2)).some;
                             resolved_args.push(owner.model.some.meta_rewriter.value_expr_to_bound_type(varg));
                             vi2 = vi2 + 1;
                         }
@@ -744,10 +748,10 @@ class MonoCollect {
             }
         }
         if (expr is Expression.code_block) {
-            let blk: CodeBlockExpression = expr.code_block;
+            let blk: mut CodeBlockExpression = expr.code_block;
             let si: mut i64 = 0;
             while (si < cast<i64>(blk.statements.size())) {
-                let stmt: Statement = blk.statements.at(cast<u64>(si)).some;
+                let stmt: mut Statement = blk.statements.at(cast<u64>(si)).some;
                 if (stmt is Statement.let_decl) {
                     if (stmt.let_decl.initializer.is_some()) {
                         this.collect_func_inst_from_expr(stmt.let_decl.initializer.some, scope, func_instantiations);
@@ -810,7 +814,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.binary) {
-            let bin: BinaryExpression = expr.binary;
+            let bin: mut BinaryExpression = expr.binary;
             let oi: mut i64 = 0;
             while (oi < cast<i64>(bin.operands.size())) {
                 this.collect_func_inst_from_expr(bin.operands.at(cast<u64>(oi)).some, scope, func_instantiations);
@@ -823,7 +827,7 @@ class MonoCollect {
             }
         }
         if (expr is Expression.new_expr) {
-            let ne: NewExpression = expr.new_expr;
+            let ne: mut NewExpression = expr.new_expr;
             let ai: mut i64 = 0;
             while (ai < cast<i64>(ne.arguments.size())) {
                 this.collect_func_inst_from_expr(ne.arguments.at(cast<u64>(ai)).some, scope, func_instantiations);
@@ -835,7 +839,7 @@ class MonoCollect {
     // Statement-level counterpart of collect_func_inst_from_expr: recurse into a
     // statement's sub-statements/expressions so generic calls inside if/while
     // bodies are collected (block-expr statements hold if/while *expressions*).
-    fun collect_func_inst_from_expr_stmt(this, stmt: Statement, scope: BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
+    fun collect_func_inst_from_expr_stmt(this, stmt: mut Statement, scope: mut BoundScope, func_instantiations: mut _utils.List<FunctionInstantiation>) {
         if (stmt is Statement.expression) {
             if (stmt.expression.expression.is_some()) {
                 this.collect_func_inst_from_expr(stmt.expression.expression.some, scope, func_instantiations);
@@ -893,33 +897,33 @@ class MonoCollect {
         }
     }
 
-    fun find_bound_function_def(this, defs: _utils.List<BoundDefinition>, name: string) -> Option<BoundDefinition> {
+    fun find_bound_function_def(this, defs: _utils.List<mut BoundDefinition>, name: string) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter find_bound_function_def");
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.function_def) {
                 if (def.function_def.name == name) {
-                    return new Option<BoundDefinition>.some(def);
+                    return new Option<mut BoundDefinition>.some(def);
                 }
             }
             if (def is BoundDefinition.namespace_def) {
-                let found: Option<BoundDefinition> = this.find_bound_function_def(def.namespace_def.children, name);
+                let found: mut Option<mut BoundDefinition> = this.find_bound_function_def(def.namespace_def.children, name);
                 if (found.is_some()) { return found; }
             }
             if (def is BoundDefinition.class_def) {
-                let found: Option<BoundDefinition> = this.find_bound_function_def(def.class_def.methods, name);
+                let found: mut Option<mut BoundDefinition> = this.find_bound_function_def(def.class_def.methods, name);
                 if (found.is_some()) { return found; }
             }
             i = i + 1;
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
 
     // True when more than one CLASS defines a same-named method — the
     // bare-name template lookup in the pass-3 fixpoint cannot tell them
     // apart (see the AMBIGUOUS METHOD NAMES comment in run()).
-    fun is_ambiguous_method_template(this, defs: _utils.List<BoundDefinition>, name: string) -> bool {
+    fun is_ambiguous_method_template(this, defs: _utils.List<mut BoundDefinition>, name: string) -> bool {
         let count: mut i64 = this.count_class_methods_named(defs, name, 0);
         return count > 1;
     }
@@ -934,43 +938,43 @@ class MonoCollect {
     // `a.identity<string>(..)` collected under the bare name manufactured a
     // spurious FREE specialization and poisoned the later explicit call's
     // argument types).
-    fun find_bound_function_def_in_class(this, defs: _utils.List<BoundDefinition>, name: string) -> Option<BoundDefinition> {
+    fun find_bound_function_def_in_class(this, defs: _utils.List<mut BoundDefinition>, name: string) -> mut Option<mut BoundDefinition> {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.class_def) {
                 let mi: mut i64 = 0;
                 while (mi < cast<i64>(def.class_def.methods.size())) {
-                    let md: BoundDefinition = def.class_def.methods.at(cast<u64>(mi)).some;
+                    let md: mut BoundDefinition = def.class_def.methods.at(cast<u64>(mi)).some;
                     if (md is BoundDefinition.function_def) {
                         if (md.function_def.name == name) {
-                            return new Option<BoundDefinition>.some(md);
+                            return new Option<mut BoundDefinition>.some(md);
                         }
                     }
                     mi = mi + 1;
                 }
-                let nested: Option<BoundDefinition> = this.find_bound_function_def_in_class(def.class_def.methods, name);
+                let nested: mut Option<mut BoundDefinition> = this.find_bound_function_def_in_class(def.class_def.methods, name);
                 if (nested.is_some()) { return nested; }
             }
             if (def is BoundDefinition.namespace_def) {
-                let found: Option<BoundDefinition> = this.find_bound_function_def_in_class(def.namespace_def.children, name);
+                let found: mut Option<mut BoundDefinition> = this.find_bound_function_def_in_class(def.namespace_def.children, name);
                 if (found.is_some()) { return found; }
             }
             i = i + 1;
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
 
-    fun count_class_methods_named(this, defs: _utils.List<BoundDefinition>, name: string, acc: i64) -> i64 {
+    fun count_class_methods_named(this, defs: _utils.List<mut BoundDefinition>, name: string, acc: i64) -> i64 {
         let n: mut i64 = acc;
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let def: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let def: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (def is BoundDefinition.class_def) {
                 let mi: mut i64 = 0;
-                let methods: _utils.List<BoundDefinition> = def.class_def.methods;
+                let methods: _utils.List<mut BoundDefinition> = def.class_def.methods;
                 while (mi < cast<i64>(methods.size())) {
-                    let md: BoundDefinition = methods.at(cast<u64>(mi)).some;
+                    let md: mut BoundDefinition = methods.at(cast<u64>(mi)).some;
                     if (md is BoundDefinition.function_def) {
                         if (md.function_def.name == name) { n = n + 1; }
                     }

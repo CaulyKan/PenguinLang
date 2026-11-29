@@ -9,96 +9,107 @@ enum LiteralKind {
 }
 
 class BoundLiteralExpression {
-    bound_type: !mut BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     value: !mut string = "";
     literal_kind: !mut LiteralKind = new LiteralKind.IntegerLiteral();
+    // A character literal ('a'). It binds like every numeric literal — as an
+    // IntegerLiteral holding the code point, typed i64 — so this flag is the
+    // only trace of its origin: the assignment-compatibility check accepts it
+    // for a `char` target only (SemanticModel.type_mismatch_reason). Set by
+    // bind_constant on the mutable local right after construction; copied by
+    // every re-typing site.
+    is_char_literal: bool = false;
 
-    fun new(mut this, value: string, bound_type: BoundType, kind: LiteralKind) {
+    fun new(mut this, value: string, bound_type: mut BoundType, kind: LiteralKind) {
         this.value = value;
         this.bound_type = bound_type;
         this.literal_kind = kind;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundIdentifierExpression {
-    bound_type: !mut BoundType = new BoundType();
-    symbol: !mut Option<BoundSymbol> = new Option<BoundSymbol>.none();
+    bound_type: mut BoundType = new BoundType();
+    symbol: !mut Option<mut BoundSymbol> = new Option<mut BoundSymbol>.none();
 
-    fun new(mut this, bound_type: BoundType, symbol: Option<BoundSymbol>) {
+    fun new(mut this, bound_type: mut BoundType, symbol: Option<mut BoundSymbol>) {
         this.bound_type = bound_type;
         this.symbol = symbol;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundBinaryExpression {
-    bound_type: !mut BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     operators: !mut _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
-    operands: !mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+    operands: !mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
 
-    fun new(mut this, bound_type: BoundType, operators: _utils.List<BinaryOperator>, operands: _utils.List<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, operators: _utils.List<BinaryOperator>, operands: _utils.List<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.operators = operators;
         this.operands = operands;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundUnaryExpression {
-    bound_type: !mut BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     operator_value: !mut UnaryOperator = new UnaryOperator.Negate();
-    operand: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    operand: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
-    fun new(mut this, bound_type: BoundType, operator_value: UnaryOperator, operand: Option<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, operator_value: UnaryOperator, operand: Option<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.operator_value = operator_value;
         this.operand = operand;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundMemberAccessExpression {
-    bound_type: !mut BoundType = new BoundType();
-    base_expr: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    base_expr: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
     member_name: !mut string = "";
-    member_symbol: !mut Option<BoundSymbol> = new Option<BoundSymbol>.none();
+    member_symbol: !mut Option<mut BoundSymbol> = new Option<mut BoundSymbol>.none();
 
-    fun new(mut this, bound_type: BoundType, base_expr: Option<BoundExpression>, member_name: string, member_symbol: Option<BoundSymbol>) {
+    fun new(mut this, bound_type: mut BoundType, base_expr: Option<mut BoundExpression>, member_name: string, member_symbol: Option<mut BoundSymbol>) {
         this.bound_type = bound_type;
         this.base_expr = base_expr;
         this.member_name = member_name;
         this.member_symbol = member_symbol;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundFunctionCallExpression {
-    bound_type: !mut BoundType = new BoundType();
-    callee: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    callee_symbol: !mut Option<BoundSymbol> = new Option<BoundSymbol>.none();
-    arguments: !mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+    bound_type: mut BoundType = new BoundType();
+    callee: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    callee_symbol: !mut Option<mut BoundSymbol> = new Option<mut BoundSymbol>.none();
+    arguments: !mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
     is_virtual: !mut bool = false;
-    generic_args: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+    // generic_args/direct_dispatch follow the receiver (Auto): written only
+    // in the constructor / on a mut local right after construction
+    // (SemanticBindExprCall sets result.direct_dispatch); readers (IR layer)
+    // only read.
+    generic_args: _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
     is_generic_function_call: bool = false;
-    direct_dispatch: mut bool = false;
+    direct_dispatch: bool = false;
 
-    fun new(mut this, bound_type: BoundType, callee: Option<BoundExpression>, callee_symbol: Option<BoundSymbol>, arguments: _utils.List<BoundExpression>, is_virtual: bool, generic_args: mut _utils.List<BoundType>, is_generic_function_call: bool) {
+    fun new(mut this, bound_type: mut BoundType, callee: Option<mut BoundExpression>, callee_symbol: Option<mut BoundSymbol>, arguments: _utils.List<mut BoundExpression>, is_virtual: bool, generic_args: mut _utils.List<mut BoundType>, is_generic_function_call: bool) {
         this.bound_type = bound_type;
         this.callee = callee;
         this.callee_symbol = callee_symbol;
@@ -108,111 +119,114 @@ class BoundFunctionCallExpression {
         this.is_generic_function_call = is_generic_function_call;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundIfExpression {
-    bound_type: !mut BoundType = new BoundType();
-    condition: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    then_block: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    else_block: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    condition: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    then_block: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    else_block: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
-    fun new(mut this, bound_type: BoundType, condition: Option<BoundExpression>, then_block: Option<BoundExpression>, else_block: Option<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, condition: Option<mut BoundExpression>, then_block: Option<mut BoundExpression>, else_block: Option<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.condition = condition;
         this.then_block = then_block;
         this.else_block = else_block;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundWhileExpression {
-    bound_type: !mut BoundType = new BoundType();
-    condition: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    body: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    condition: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    body: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
-    fun new(mut this, bound_type: BoundType, condition: Option<BoundExpression>, body: Option<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, condition: Option<mut BoundExpression>, body: Option<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.condition = condition;
         this.body = body;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundCodeBlockExpression {
-    bound_type: !mut BoundType = new BoundType();
-    statements: !mut _utils.List<BoundStatement> = new _utils.List<BoundStatement>();
-    trailing_expr: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    scope: !mut Option<BoundScope> = new Option<BoundScope>.none();
+    bound_type: mut BoundType = new BoundType();
+    statements: !mut _utils.List<mut BoundStatement> = new _utils.List<mut BoundStatement>();
+    trailing_expr: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    scope: !mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
 
-    fun new(mut this, bound_type: BoundType, statements: _utils.List<BoundStatement>, trailing_expr: Option<BoundExpression>, scope: Option<BoundScope>) {
+    fun new(mut this, bound_type: mut BoundType, statements: _utils.List<mut BoundStatement>, trailing_expr: Option<mut BoundExpression>, scope: Option<mut BoundScope>) {
         this.bound_type = bound_type;
         this.statements = statements;
         this.trailing_expr = trailing_expr;
         this.scope = scope;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundCastExpression {
-    bound_type: !mut BoundType = new BoundType();
-    target_type: !mut BoundType = new BoundType();
-    inner: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    target_type: mut BoundType = new BoundType();
+    inner: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
     is_implicit: !mut bool = false;
-    needs_boxing: mut bool = false;
-    needs_unboxing: mut bool = false;
-    source_type_name: mut string = "";
+    // Follow the receiver (Auto): set on a mut local right after the
+    // constructor by the bind pass (build_cast_bound et al), read by the IR
+    // layer.
+    needs_boxing: bool = false;
+    needs_unboxing: bool = false;
+    source_type_name: string = "";
 
-    fun new(mut this, bound_type: BoundType, target_type: BoundType, inner: Option<BoundExpression>, is_implicit: bool) {
+    fun new(mut this, bound_type: mut BoundType, target_type: mut BoundType, inner: Option<mut BoundExpression>, is_implicit: bool) {
         this.bound_type = bound_type;
         this.target_type = target_type;
         this.inner = inner;
         this.is_implicit = is_implicit;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundNewExpression {
-    bound_type: !mut BoundType = new BoundType();
-    type_symbol: !mut Option<BoundTypeSymbol> = new Option<BoundTypeSymbol>.none();
-    constructor_symbol: !mut Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
-    arguments: !mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
+    bound_type: mut BoundType = new BoundType();
+    type_symbol: !mut Option<mut BoundTypeSymbol> = new Option<mut BoundTypeSymbol>.none();
+    constructor_symbol: !mut Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
+    arguments: !mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
 
-    fun new(mut this, bound_type: BoundType, type_symbol: Option<BoundTypeSymbol>, constructor_symbol: Option<BoundFunctionSymbol>, arguments: _utils.List<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, type_symbol: Option<mut BoundTypeSymbol>, constructor_symbol: Option<mut BoundFunctionSymbol>, arguments: _utils.List<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.type_symbol = type_symbol;
         this.constructor_symbol = constructor_symbol;
         this.arguments = arguments;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundEnumVariantExpression {
-    bound_type: !mut BoundType = new BoundType();
-    enum_type: !mut BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
+    enum_type: mut BoundType = new BoundType();
     variant_name: !mut string = "";
     variant_idx: !mut i64 = 0;
-    variant_symbol: !mut Option<BoundEnumMemberSymbol> = new Option<BoundEnumMemberSymbol>.none();
-    payload: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    variant_symbol: !mut Option<mut BoundEnumMemberSymbol> = new Option<mut BoundEnumMemberSymbol>.none();
+    payload: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
-    fun new(mut this, bound_type: BoundType, enum_type: BoundType, variant_name: string, variant_idx: i64, variant_symbol: Option<BoundEnumMemberSymbol>, payload: Option<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, enum_type: mut BoundType, variant_name: string, variant_idx: i64, variant_symbol: Option<mut BoundEnumMemberSymbol>, payload: Option<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.enum_type = enum_type;
         this.variant_name = variant_name;
@@ -221,7 +235,7 @@ class BoundEnumVariantExpression {
         this.payload = payload;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
@@ -230,10 +244,12 @@ class BoundEnumVariantExpression {
 // variable to inject into the true-branch scope, the boolean check expression
 // (ISENUM / ISINSTANCE / const-folded literal), and the payload-extract
 // expression (RDENUM / CAST) that is only evaluated when the check succeeds.
+// Constructed-then-filled by analyze_try_bind (held in a mut local;
+// every write is a plain assignment on it). Fields follow the receiver.
 class TryBindAnalysis {
-    variable_symbol: mut Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    check: mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    extract: mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    variable_symbol: Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    check: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    extract: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
     bound_type: mut BoundType = new BoundType();
 }
 
@@ -242,31 +258,31 @@ class TryBindAnalysis {
 // extracted payload into the bound variable's register. The variable is scoped
 // to the enclosing paren/&&-chain region.
 class BoundTryBindExpression {
-    bound_type: !mut BoundType = new BoundType();
-    variable_symbol: !mut Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    check: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    extract: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    variable_symbol: !mut Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    check: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    extract: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
 
-    fun new(mut this, bound_type: BoundType, variable_symbol: Option<BoundVariableSymbol>, check: Option<BoundExpression>, extract: Option<BoundExpression>) {
+    fun new(mut this, bound_type: mut BoundType, variable_symbol: Option<mut BoundVariableSymbol>, check: Option<mut BoundExpression>, extract: Option<mut BoundExpression>) {
         this.bound_type = bound_type;
         this.variable_symbol = variable_symbol;
         this.check = check;
         this.extract = extract;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundLambdaExpression {
-    bound_type: !mut BoundType = new BoundType();
-    parameters: !mut _utils.List<BoundFunctionParameter> = new _utils.List<BoundFunctionParameter>();
-    return_type: !mut BoundType = new BoundType();
-    body: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    scope: !mut Option<BoundScope> = new Option<BoundScope>.none();
+    bound_type: mut BoundType = new BoundType();
+    parameters: !mut _utils.List<mut BoundFunctionParameter> = new _utils.List<mut BoundFunctionParameter>();
+    return_type: mut BoundType = new BoundType();
+    body: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    scope: !mut Option<mut BoundScope> = new Option<mut BoundScope>.none();
 
-    fun new(mut this, bound_type: BoundType, parameters: _utils.List<BoundFunctionParameter>, return_type: BoundType, body: Option<BoundExpression>, scope: Option<BoundScope>) {
+    fun new(mut this, bound_type: mut BoundType, parameters: _utils.List<mut BoundFunctionParameter>, return_type: mut BoundType, body: Option<mut BoundExpression>, scope: Option<mut BoundScope>) {
         this.bound_type = bound_type;
         this.parameters = parameters;
         this.return_type = return_type;
@@ -274,20 +290,20 @@ class BoundLambdaExpression {
         this.scope = scope;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 class BoundMetaCallExpression {
-    bound_type: !mut BoundType = new BoundType();
+    bound_type: mut BoundType = new BoundType();
     func_name: !mut string = "";
-    arguments: !mut _utils.List<BoundExpression> = new _utils.List<BoundExpression>();
-    trailing_block_ast: !mut Option<Expression> = new Option<Expression>.none();
-    trailing_definition_ast: !mut Option<Definition> = new Option<Definition>.none();
+    arguments: !mut _utils.List<mut BoundExpression> = new _utils.List<mut BoundExpression>();
+    trailing_block_ast: !mut Option<mut Expression> = new Option<mut Expression>.none();
+    trailing_definition_ast: !mut Option<mut Definition> = new Option<mut Definition>.none();
     location: !mut SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, func_name: string, arguments: _utils.List<BoundExpression>, trailing_block_ast: Option<Expression>, trailing_definition_ast: Option<Definition>, location: SourceLocation) {
+    fun new(mut this, func_name: string, arguments: _utils.List<mut BoundExpression>, trailing_block_ast: Option<mut Expression>, trailing_definition_ast: Option<mut Definition>, location: SourceLocation) {
         this.func_name = func_name;
         this.arguments = arguments;
         this.trailing_block_ast = trailing_block_ast;
@@ -295,13 +311,13 @@ class BoundMetaCallExpression {
         this.location = location;
     }
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         return this.bound_type;
     }
 }
 
 export enum BoundExpression {
-    literal: BoundLiteralExpression;
+    literal: mut BoundLiteralExpression;
     identifier: BoundIdentifierExpression;
     binary: BoundBinaryExpression;
     unary: BoundUnaryExpression;
@@ -317,7 +333,7 @@ export enum BoundExpression {
     meta_call: BoundMetaCallExpression;
     try_bind: BoundTryBindExpression;
 
-    fun get_bound_type(this) -> BoundType {
+    fun get_bound_type(this) -> mut BoundType {
         if (this is BoundExpression.literal) { return this.literal.get_bound_type(); }
         if (this is BoundExpression.identifier) { return this.identifier.get_bound_type(); }
         if (this is BoundExpression.binary) { return this.binary.get_bound_type(); }

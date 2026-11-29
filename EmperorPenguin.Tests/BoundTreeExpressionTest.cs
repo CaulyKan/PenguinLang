@@ -169,7 +169,9 @@ initial {
         }
     }
 }
-", "bin_type=i64\noperand_count=2\noperator_count=1")]
+", @"bin_type=i32
+operand_count=2
+operator_count=1")]
     public void BinaryExpressionTypeTest() => _batch.Value.Assert();
 
     [Fact]
@@ -712,7 +714,8 @@ initial {
         }
     }
 }
-", "init_body_val=42\ninit_body_type=i64")]
+", @"init_body_val=42
+init_body_type=i32")]
     public void InitialRoutineBodyTest() => _batch.Value.Assert();
 
     [Fact]

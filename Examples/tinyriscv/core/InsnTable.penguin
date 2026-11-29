@@ -26,8 +26,8 @@ namespace tinyriscv {
         }
     }
 
-    #fun insn_table() -> mut _utils.List<InsnEntry> {
-        let t: mut _utils.List<InsnEntry> = new _utils.List<InsnEntry>();
+    #fun insn_table() -> mut _utils.List<mut InsnEntry> {
+        let t: mut _utils.List<mut InsnEntry> = new _utils.List<mut InsnEntry>();
         t.push(new InsnEntry("LUI",  0x37, -1, "U", "OP_LUI()"));
         t.push(new InsnEntry("ADDI", 0x13,  0, "I", "OP_ADDI()"));
         t.push(new InsnEntry("ANDI", 0x13,  7, "I", "OP_ANDI()"));
@@ -56,7 +56,7 @@ namespace tinyriscv {
     // opcode-level if/else chain; opcodes with multiple funct3 slots get a
     // nested funct3 chain. Anything unmatched stays OP_NOP (bubbles).
     #fun gen_decode() -> ast {
-        let t: mut _utils.List<InsnEntry> = insn_table();
+        let t: mut _utils.List<mut InsnEntry> = insn_table();
         let sb: mut StringBuilder = new StringBuilder();
         sb.append("fun decode(w: u32, d: mut Dec) {");
         sb.append("d.op = OP_NOP(); d.rd = cast<u32>(0); d.rs1 = cast<u32>(0); d.rs2 = cast<u32>(0); d.imm = cast<u32>(0);");

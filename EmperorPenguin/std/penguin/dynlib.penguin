@@ -85,6 +85,10 @@ export class LibFile {
     text: string = "";
 }
 
+// M4 mutability note (libmeta documents + load state): the deps/instances/
+// files/sources/so_paths/lib_names registries fill via this.<field>.push(...)
+// member-call chains during serialize/load; keep mut (BP read-view gap,
+// plan M3 leftover 1).
 export class LibMeta {
     name: string = "";
     version: i64 = 0;
@@ -182,7 +186,7 @@ export fun read_lib_footer(path: string) -> LibFooter {
 // The source file a bound def came from (for lib-own filtering). Classes/
 // enums/interfaces carry their AST def; functions/globals carry it on the
 // symbol location. "" when unknown.
-fun _lib_def_source_file(d: BoundDefinition) -> string {
+fun _lib_def_source_file(d: mut BoundDefinition) -> string {
     if (d is BoundDefinition.class_def) {
         if (let a := d.class_def.ast_source.some) { return ast_def_filename(a); }
     }
@@ -249,7 +253,7 @@ fun _lib_text_needs_source(text: string) -> bool {
 }
 
 // Full name of a def ("<global>.ns.Name") or "" for shapes without one.
-fun _lib_def_full_name(d: BoundDefinition) -> string {
+fun _lib_def_full_name(d: mut BoundDefinition) -> string {
     if (d is BoundDefinition.function_def) { return d.function_def.full_name; }
     if (d is BoundDefinition.class_def) { return d.class_def.full_name; }
     if (d is BoundDefinition.enum_def) { return d.enum_def.full_name; }
@@ -279,19 +283,19 @@ fun _lib_ns_of_full(full: string) -> string {
 }
 
 class LibMetaSerializer {
-    // inputs
-    files: _utils.List<LibFile>;
+    // inputs — the serializer only reads the file list.
+    files: !mut _utils.List<LibFile>;
     verbose: mut i64 = 0;
     // files shipping verbatim (template/meta files)
     shipped_files: mut _utils.List<string> = new _utils.List<string>();
     // defs from shipped files: their BODIES re-bind in the consumer, so the
     // closure must walk them fully (every referenced symbol retained as a
     // declaration, or its file shipped when it is itself a template)
-    shipped_defs: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    shipped_defs: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     shipped_walked: mut _utils.List<bool> = new _utils.List<bool>();
     // flat index of the lib's own non-shipped top-level defs
     top_names: mut _utils.List<string> = new _utils.List<string>();
-    top_defs: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    top_defs: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     top_retained: mut _utils.List<bool> = new _utils.List<bool>();
     top_emit: mut _utils.List<bool> = new _utils.List<bool>();
     top_walked: mut _utils.List<bool> = new _utils.List<bool>();
@@ -324,7 +328,7 @@ class LibMetaSerializer {
         this.member_top.push(top_idx);
     }
 
-    fun index_top(mut this, d: BoundDefinition) {
+    fun index_top(mut this, d: mut BoundDefinition) {
         let full: string = _lib_def_full_name(d);
         if (string_length(full) == 0) { return; }
         if (_string_list_contains(this.top_names, full)) { return; }
@@ -336,10 +340,10 @@ class LibMetaSerializer {
         this.top_walked.push(false);
         this.add_member(full, idx);
         if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             let mi: mut i64 = 0;
             while (mi < cast<i64>(cls.methods.size())) {
-                let md: BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     if (let s := md.function_def.symbol.some) { this.add_member(s.full_name, idx); }
                 }
@@ -347,7 +351,7 @@ class LibMetaSerializer {
             }
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cls.fields.size())) {
-                let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                 if (fd is BoundDefinition.class_field) {
                     if (let s := fd.class_field.field_symbol.some) { this.add_member(s.full_name, idx); }
                 }
@@ -355,12 +359,12 @@ class LibMetaSerializer {
             }
             let ii: mut i64 = 0;
             while (ii < cast<i64>(cls.interface_impls.size())) {
-                let id: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                let id: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                 if (id is BoundDefinition.impl_def) {
-                    let imp: BoundInterfaceImplementation = id.impl_def;
+                    let imp: mut BoundInterfaceImplementation = id.impl_def;
                     let ji: mut i64 = 0;
                     while (ji < cast<i64>(imp.methods.size())) {
-                        let imd: BoundDefinition = imp.methods.at(cast<u64>(ji)).some;
+                        let imd: mut BoundDefinition = imp.methods.at(cast<u64>(ji)).some;
                         if (imd is BoundDefinition.function_def) {
                             if (let s := imd.function_def.symbol.some) { this.add_member(s.full_name, idx); }
                         }
@@ -370,36 +374,36 @@ class LibMetaSerializer {
                 ii = ii + 1;
             }
         } else if (d is BoundDefinition.enum_def) {
-            let enm: BoundEnumDefinition = d.enum_def;
+            let enm: mut BoundEnumDefinition = d.enum_def;
             let ei: mut i64 = 0;
             while (ei < cast<i64>(enm.members.size())) {
-                let mem: BoundEnumMemberDefinition = enm.members.at(cast<u64>(ei)).some;
+                let mem: mut BoundEnumMemberDefinition = enm.members.at(cast<u64>(ei)).some;
                 if (let s := mem.member_symbol.some) { this.add_member(s.full_name, idx); }
                 ei = ei + 1;
             }
             let mi2: mut i64 = 0;
             while (mi2 < cast<i64>(enm.methods.size())) {
-                let md2: BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
+                let md2: mut BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
                 if (md2 is BoundDefinition.function_def) {
                     if (let s := md2.function_def.symbol.some) { this.add_member(s.full_name, idx); }
                 }
                 mi2 = mi2 + 1;
             }
         } else if (d is BoundDefinition.interface_def) {
-            let iface: BoundInterfaceDefinition = d.interface_def;
+            let iface: mut BoundInterfaceDefinition = d.interface_def;
             let yi: mut i64 = 0;
             while (yi < cast<i64>(iface.methods.size())) {
-                let yd: BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
+                let yd: mut BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
                 if (yd is BoundDefinition.function_def) {
                     if (let s := yd.function_def.symbol.some) { this.add_member(s.full_name, idx); }
                 }
                 yi = yi + 1;
             }
         } else if (d is BoundDefinition.impl_for_def) {
-            let impl_for: BoundInterfaceForImplementation = d.impl_for_def;
+            let impl_for: mut BoundInterfaceForImplementation = d.impl_for_def;
             let zi: mut i64 = 0;
             while (zi < cast<i64>(impl_for.methods.size())) {
-                let zd: BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
+                let zd: mut BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
                 if (zd is BoundDefinition.function_def) {
                     if (let s := zd.function_def.symbol.some) { this.add_member(s.full_name, idx); }
                 }
@@ -414,10 +418,10 @@ class LibMetaSerializer {
     // upgrade_template_files); a specialized def IS indexed but only ever
     // retained walk-only. Defs from shipped files go to shipped_defs (their
     // bodies re-bind in the consumer — see walk_full).
-    fun collect_defs(mut this, defs: _utils.List<BoundDefinition>) {
+    fun collect_defs(mut this, defs: _utils.List<mut BoundDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let d: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let d: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             if (d is BoundDefinition.namespace_def) {
                 this.collect_defs(d.namespace_def.children);
             } else if (_lib_def_is_template(d)) {
@@ -506,7 +510,7 @@ class LibMetaSerializer {
                 let imc: i64 = cast<i64>(d.impl_for_def.methods.size());
                 let imi: mut i64 = 0;
                 while (imi < imc) {
-                    let imd: BoundDefinition = d.impl_for_def.methods.at(cast<u64>(imi)).some;
+                    let imd: mut BoundDefinition = d.impl_for_def.methods.at(cast<u64>(imi)).some;
                     if (imd is BoundDefinition.function_def) {
                         if (let s := imd.function_def.symbol.some) {
                             let mf: string = s.location.filename;
@@ -529,10 +533,10 @@ class LibMetaSerializer {
     // Def-based backstop for the source-shipping decision: walk every def;
     // any generic template / value template / #fun meta def whose own file is
     // not already shipping verbatim forces its file into shipped_files.
-    fun upgrade_template_files(mut this, defs: _utils.List<BoundDefinition>) {
+    fun upgrade_template_files(mut this, defs: _utils.List<mut BoundDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
-            let d: BoundDefinition = defs.at(cast<u64>(i)).some;
+            let d: mut BoundDefinition = defs.at(cast<u64>(i)).some;
             let is_template: bool = _lib_def_is_template(d) || d is BoundDefinition.meta_function_def;
             if (is_template) {
                 let fname: string = _lib_def_source_file(d);
@@ -578,7 +582,7 @@ class LibMetaSerializer {
         if (idx < 0 || idx >= cast<i64>(this.top_names.size())) { return; }
         if (this.top_retained.at(cast<u64>(idx)).some) { return; }
         this.top_retained.set(cast<u64>(idx), true);
-        let d: BoundDefinition = this.top_defs.at(cast<u64>(idx)).some;
+        let d: mut BoundDefinition = this.top_defs.at(cast<u64>(idx)).some;
         // Specialized instances never emit symbol entries in Phase A: the
         // consumer re-derives them from the shipped template source and the
         // instances[] list (declare-not-define). They ARE walked so their
@@ -623,9 +627,9 @@ class LibMetaSerializer {
     }
 
     // Signature-level walk of a retained (declaration-shipping) def.
-    fun walk_top(mut this, d: BoundDefinition) {
+    fun walk_top(mut this, d: mut BoundDefinition) {
         if (d is BoundDefinition.function_def) {
-            let f: BoundFunctionDefinition = d.function_def;
+            let f: mut BoundFunctionDefinition = d.function_def;
             let pi: mut i64 = 0;
             while (pi < cast<i64>(f.parameters.size())) {
                 this.walk_type(f.parameters.at(cast<u64>(pi)).some.bound_type);
@@ -633,11 +637,11 @@ class LibMetaSerializer {
             }
             this.walk_type(f.return_type);
         } else if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             this.walk_type(cls.bound_type);
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cls.fields.size())) {
-                let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                 if (fd is BoundDefinition.class_field) {
                     this.walk_type(fd.class_field.bound_type);
                 }
@@ -645,20 +649,20 @@ class LibMetaSerializer {
             }
             let mi: mut i64 = 0;
             while (mi < cast<i64>(cls.methods.size())) {
-                let md: BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) { this.walk_top(md); }
                 mi = mi + 1;
             }
             if (let ctor := cls.constructor.some) { this.walk_top(new BoundDefinition.function_def(ctor)); }
             let ii: mut i64 = 0;
             while (ii < cast<i64>(cls.interface_impls.size())) {
-                let id: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                let id: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                 if (id is BoundDefinition.impl_def) {
-                    let imp: BoundInterfaceImplementation = id.impl_def;
+                    let imp: mut BoundInterfaceImplementation = id.impl_def;
                     this.walk_type(imp.interface_type);
                     let ji: mut i64 = 0;
                     while (ji < cast<i64>(imp.methods.size())) {
-                        let imd: BoundDefinition = imp.methods.at(cast<u64>(ji)).some;
+                        let imd: mut BoundDefinition = imp.methods.at(cast<u64>(ji)).some;
                         if (imd is BoundDefinition.function_def) { this.walk_top(imd); }
                         ji = ji + 1;
                     }
@@ -666,7 +670,7 @@ class LibMetaSerializer {
                 ii = ii + 1;
             }
         } else if (d is BoundDefinition.enum_def) {
-            let enm: BoundEnumDefinition = d.enum_def;
+            let enm: mut BoundEnumDefinition = d.enum_def;
             this.walk_type(enm.bound_type);
             let ei: mut i64 = 0;
             while (ei < cast<i64>(enm.members.size())) {
@@ -675,19 +679,19 @@ class LibMetaSerializer {
             }
             let mi2: mut i64 = 0;
             while (mi2 < cast<i64>(enm.methods.size())) {
-                let md2: BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
+                let md2: mut BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
                 if (md2 is BoundDefinition.function_def) { this.walk_top(md2); }
                 mi2 = mi2 + 1;
             }
             let ii2: mut i64 = 0;
             while (ii2 < cast<i64>(enm.interface_impls.size())) {
-                let id2: BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
+                let id2: mut BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
                 if (id2 is BoundDefinition.impl_def) {
-                    let imp2: BoundInterfaceImplementation = id2.impl_def;
+                    let imp2: mut BoundInterfaceImplementation = id2.impl_def;
                     this.walk_type(imp2.interface_type);
                     let ji2: mut i64 = 0;
                     while (ji2 < cast<i64>(imp2.methods.size())) {
-                        let imd2: BoundDefinition = imp2.methods.at(cast<u64>(ji2)).some;
+                        let imd2: mut BoundDefinition = imp2.methods.at(cast<u64>(ji2)).some;
                         if (imd2 is BoundDefinition.function_def) { this.walk_top(imd2); }
                         ji2 = ji2 + 1;
                     }
@@ -695,23 +699,23 @@ class LibMetaSerializer {
                 ii2 = ii2 + 1;
             }
         } else if (d is BoundDefinition.interface_def) {
-            let iface: BoundInterfaceDefinition = d.interface_def;
+            let iface: mut BoundInterfaceDefinition = d.interface_def;
             this.walk_type(iface.bound_type);
             let yi: mut i64 = 0;
             while (yi < cast<i64>(iface.methods.size())) {
-                let yd: BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
+                let yd: mut BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
                 if (yd is BoundDefinition.function_def) { this.walk_top(yd); }
                 yi = yi + 1;
             }
             let xi: mut i64 = 0;
             while (xi < cast<i64>(iface.interface_impls.size())) {
-                let xd: BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
+                let xd: mut BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
                 if (xd is BoundDefinition.impl_def) {
-                    let ximp: BoundInterfaceImplementation = xd.impl_def;
+                    let ximp: mut BoundInterfaceImplementation = xd.impl_def;
                     this.walk_type(ximp.interface_type);
                     let xji: mut i64 = 0;
                     while (xji < cast<i64>(ximp.methods.size())) {
-                        let xmd: BoundDefinition = ximp.methods.at(cast<u64>(xji)).some;
+                        let xmd: mut BoundDefinition = ximp.methods.at(cast<u64>(xji)).some;
                         if (xmd is BoundDefinition.function_def) { this.walk_top(xmd); }
                         xji = xji + 1;
                     }
@@ -721,23 +725,23 @@ class LibMetaSerializer {
         } else if (d is BoundDefinition.type_ref_def) {
             this.walk_type(d.type_ref_def.alias_type);
         } else if (d is BoundDefinition.global_var_def) {
-            let gv: BoundGlobalVariableDefinition = d.global_var_def;
+            let gv: mut BoundGlobalVariableDefinition = d.global_var_def;
             this.walk_type(gv.bound_type);
             if (let init := gv.initializer.some) { this.walk_expr(init); }
         } else if (d is BoundDefinition.impl_for_def) {
-            let impl_for: BoundInterfaceForImplementation = d.impl_for_def;
+            let impl_for: mut BoundInterfaceForImplementation = d.impl_for_def;
             this.walk_type(impl_for.interface_type);
             this.walk_type(impl_for.for_type);
             let zi: mut i64 = 0;
             while (zi < cast<i64>(impl_for.methods.size())) {
-                let zd: BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
+                let zd: mut BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
                 if (zd is BoundDefinition.function_def) { this.walk_top(zd); }
                 zi = zi + 1;
             }
         }
     }
 
-    fun walk_type(mut this, bt: BoundType) {
+    fun walk_type(mut this, bt: mut BoundType) {
         if (bt.kind is TypeKind.PrimitiveKind) { return; }
         if (bt.kind is TypeKind.ErrorKind) { return; }
         if (bt.kind is TypeKind.FunctionKind) {
@@ -780,7 +784,7 @@ class LibMetaSerializer {
         }
     }
 
-    fun walk_symbol(mut this, sym: BoundSymbol) {
+    fun walk_symbol(mut this, sym: mut BoundSymbol) {
         if (sym is BoundSymbol.function_sym) {
             this.handle_name(sym.function_sym.full_name);
             this.walk_type(sym.function_sym.return_type);
@@ -802,7 +806,7 @@ class LibMetaSerializer {
         }
     }
 
-    fun walk_expr(mut this, e: BoundExpression) {
+    fun walk_expr(mut this, e: mut BoundExpression) {
         if (e is BoundExpression.literal) { this.walk_type(e.literal.get_bound_type()); return; }
         if (e is BoundExpression.identifier) {
             this.walk_type(e.identifier.get_bound_type());
@@ -911,7 +915,7 @@ class LibMetaSerializer {
         }
     }
 
-    fun walk_stmt(mut this, s: BoundStatement) {
+    fun walk_stmt(mut this, s: mut BoundStatement) {
         if (s is BoundStatement.expression) {
             if (let e := s.expression.expression.some) { this.walk_expr(e); }
             return;
@@ -963,15 +967,15 @@ class LibMetaSerializer {
     // FULL walk of a shipped-file def: the signature walk (walk_top) plus
     // every BODY and field initializer — the consumer re-binds all of it, so
     // every referenced symbol must be retained.
-    fun walk_full(mut this, d: BoundDefinition) {
+    fun walk_full(mut this, d: mut BoundDefinition) {
         this.walk_top(d);
         if (d is BoundDefinition.function_def) {
             if (let b := d.function_def.body.some) { this.walk_expr(b); }
         } else if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cls.fields.size())) {
-                let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                 if (fd is BoundDefinition.class_field) {
                     if (let init := fd.class_field.initializer.some) { this.walk_expr(init); }
                 }
@@ -985,7 +989,7 @@ class LibMetaSerializer {
             if (let ctor := cls.constructor.some) { this.walk_full(new BoundDefinition.function_def(ctor)); }
             let ii: mut i64 = 0;
             while (ii < cast<i64>(cls.interface_impls.size())) {
-                let id: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                let id: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                 if (id is BoundDefinition.impl_def) {
                     let ji: mut i64 = 0;
                     while (ji < cast<i64>(id.impl_def.methods.size())) {
@@ -996,7 +1000,7 @@ class LibMetaSerializer {
                 ii = ii + 1;
             }
         } else if (d is BoundDefinition.enum_def) {
-            let enm: BoundEnumDefinition = d.enum_def;
+            let enm: mut BoundEnumDefinition = d.enum_def;
             let mi2: mut i64 = 0;
             while (mi2 < cast<i64>(enm.methods.size())) {
                 this.walk_full(enm.methods.at(cast<u64>(mi2)).some);
@@ -1004,7 +1008,7 @@ class LibMetaSerializer {
             }
             let ii2: mut i64 = 0;
             while (ii2 < cast<i64>(enm.interface_impls.size())) {
-                let id2: BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
+                let id2: mut BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
                 if (id2 is BoundDefinition.impl_def) {
                     let ji2: mut i64 = 0;
                     while (ji2 < cast<i64>(id2.impl_def.methods.size())) {
@@ -1015,7 +1019,7 @@ class LibMetaSerializer {
                 ii2 = ii2 + 1;
             }
         } else if (d is BoundDefinition.interface_def) {
-            let iface: BoundInterfaceDefinition = d.interface_def;
+            let iface: mut BoundInterfaceDefinition = d.interface_def;
             let yi: mut i64 = 0;
             while (yi < cast<i64>(iface.methods.size())) {
                 this.walk_full(iface.methods.at(cast<u64>(yi)).some);
@@ -1023,7 +1027,7 @@ class LibMetaSerializer {
             }
             let xi: mut i64 = 0;
             while (xi < cast<i64>(iface.interface_impls.size())) {
-                let xd: BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
+                let xd: mut BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
                 if (xd is BoundDefinition.impl_def) {
                     let xji: mut i64 = 0;
                     while (xji < cast<i64>(xd.impl_def.methods.size())) {
@@ -1044,7 +1048,7 @@ class LibMetaSerializer {
 
     // ---- JSON emission ----
 
-    fun write_type(mut this, w: mut std.JsonWriter, bt: BoundType) {
+    fun write_type(mut this, w: mut std.JsonWriter, bt: mut BoundType) {
         w.begin_object();
         if (bt.kind is TypeKind.FunctionKind) {
             w.key("k"); w.value_string("fun");
@@ -1067,7 +1071,7 @@ class LibMetaSerializer {
         w.end_object();
     }
 
-    fun write_type_arg(mut this, w: mut std.JsonWriter, arg: BoundTypeArg) {
+    fun write_type_arg(mut this, w: mut std.JsonWriter, arg: mut BoundTypeArg) {
         if (arg is BoundTypeArg.type_arg) {
             w.begin_object();
             w.key("t");
@@ -1099,7 +1103,7 @@ class LibMetaSerializer {
         w.end_object();
     }
 
-    fun write_fun(mut this, w: mut std.JsonWriter, f: BoundFunctionDefinition, with_kind: bool) {
+    fun write_fun(mut this, w: mut std.JsonWriter, f: mut BoundFunctionDefinition, with_kind: bool) {
         w.begin_object();
         if (with_kind) {
             w.key("kind"); w.value_string("fun");
@@ -1115,7 +1119,7 @@ class LibMetaSerializer {
         w.key("params"); w.begin_array();
         let i: mut i64 = 0;
         while (i < cast<i64>(f.parameters.size())) {
-            let p: BoundFunctionParameter = f.parameters.at(cast<u64>(i)).some;
+            let p: mut BoundFunctionParameter = f.parameters.at(cast<u64>(i)).some;
             w.begin_object();
             w.key("n"); w.value_string(p.name);
             w.key("t");
@@ -1140,7 +1144,7 @@ class LibMetaSerializer {
     // vtable (pass-6 product, slot-ordered implementation-method full names).
     // Phase A materialization rebuilds the vtable from the declared methods;
     // Phase B adopts "vt" directly (skipping pass 6 for lib defs).
-    fun write_impl(mut this, w: mut std.JsonWriter, imp: BoundInterfaceImplementation, vtables: _utils.List<BoundVTable>) {
+    fun write_impl(mut this, w: mut std.JsonWriter, imp: mut BoundInterfaceImplementation, vtables: _utils.List<BoundVTable>) {
         w.begin_object();
         w.key("iface");
         this.write_type(w, imp.interface_type);
@@ -1148,7 +1152,7 @@ class LibMetaSerializer {
             w.key("methods"); w.begin_array();
             let mi: mut i64 = 0;
             while (mi < cast<i64>(imp.methods.size())) {
-                let md: BoundDefinition = imp.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = imp.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     this.write_fun(w, md.function_def, false);
                 }
@@ -1180,11 +1184,11 @@ class LibMetaSerializer {
         w.end_object();
     }
 
-    fun write_top(mut this, w: mut std.JsonWriter, d: BoundDefinition) {
+    fun write_top(mut this, w: mut std.JsonWriter, d: mut BoundDefinition) {
         if (d is BoundDefinition.function_def) {
             this.write_fun(w, d.function_def, true);
         } else if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             w.begin_object();
             w.key("kind"); w.value_string("class");
             w.key("ns"); w.value_string(_lib_ns_of_full(cls.full_name));
@@ -1192,9 +1196,9 @@ class LibMetaSerializer {
             w.key("fields"); w.begin_array();
             let fi: mut i64 = 0;
             while (fi < cast<i64>(cls.fields.size())) {
-                let fd: BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
+                let fd: mut BoundDefinition = cls.fields.at(cast<u64>(fi)).some;
                 if (fd is BoundDefinition.class_field) {
-                    let fld: BoundClassFieldDefinition = fd.class_field;
+                    let fld: mut BoundClassFieldDefinition = fd.class_field;
                     w.begin_object();
                     w.key("n"); w.value_string(fld.name);
                     w.key("t");
@@ -1212,7 +1216,7 @@ class LibMetaSerializer {
             w.key("methods"); w.begin_array();
             let mi: mut i64 = 0;
             while (mi < cast<i64>(cls.methods.size())) {
-                let md: BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
+                let md: mut BoundDefinition = cls.methods.at(cast<u64>(mi)).some;
                 if (md is BoundDefinition.function_def) {
                     this.write_fun(w, md.function_def, false);
                 }
@@ -1223,7 +1227,7 @@ class LibMetaSerializer {
                 w.key("impls"); w.begin_array();
                 let ii: mut i64 = 0;
                 while (ii < cast<i64>(cls.interface_impls.size())) {
-                    let id: BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
+                    let id: mut BoundDefinition = cls.interface_impls.at(cast<u64>(ii)).some;
                     if (id is BoundDefinition.impl_def) {
                         this.write_impl(w, id.impl_def, cls.vtables);
                     }
@@ -1233,7 +1237,7 @@ class LibMetaSerializer {
             }
             w.end_object();
         } else if (d is BoundDefinition.enum_def) {
-            let enm: BoundEnumDefinition = d.enum_def;
+            let enm: mut BoundEnumDefinition = d.enum_def;
             w.begin_object();
             w.key("kind"); w.value_string("enum");
             w.key("ns"); w.value_string(_lib_ns_of_full(enm.full_name));
@@ -1241,7 +1245,7 @@ class LibMetaSerializer {
             w.key("members"); w.begin_array();
             let ei: mut i64 = 0;
             while (ei < cast<i64>(enm.members.size())) {
-                let mem: BoundEnumMemberDefinition = enm.members.at(cast<u64>(ei)).some;
+                let mem: mut BoundEnumMemberDefinition = enm.members.at(cast<u64>(ei)).some;
                 w.begin_object();
                 w.key("n"); w.value_string(mem.name);
                 let has_payload: bool = !(mem.member_type.kind is TypeKind.PrimitiveKind && mem.member_type.primitive is PrimitiveType.VoidType);
@@ -1258,7 +1262,7 @@ class LibMetaSerializer {
                 w.key("methods"); w.begin_array();
                 let mi2: mut i64 = 0;
                 while (mi2 < cast<i64>(enm.methods.size())) {
-                    let md2: BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
+                    let md2: mut BoundDefinition = enm.methods.at(cast<u64>(mi2)).some;
                     if (md2 is BoundDefinition.function_def) {
                         this.write_fun(w, md2.function_def, false);
                     }
@@ -1270,7 +1274,7 @@ class LibMetaSerializer {
                 w.key("impls"); w.begin_array();
                 let ii2: mut i64 = 0;
                 while (ii2 < cast<i64>(enm.interface_impls.size())) {
-                    let id2: BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
+                    let id2: mut BoundDefinition = enm.interface_impls.at(cast<u64>(ii2)).some;
                     if (id2 is BoundDefinition.impl_def) {
                         this.write_impl(w, id2.impl_def, enm.vtables);
                     }
@@ -1280,7 +1284,7 @@ class LibMetaSerializer {
             }
             w.end_object();
         } else if (d is BoundDefinition.interface_def) {
-            let iface: BoundInterfaceDefinition = d.interface_def;
+            let iface: mut BoundInterfaceDefinition = d.interface_def;
             w.begin_object();
             w.key("kind"); w.value_string("iface");
             w.key("ns"); w.value_string(_lib_ns_of_full(iface.full_name));
@@ -1288,7 +1292,7 @@ class LibMetaSerializer {
             w.key("methods"); w.begin_array();
             let yi: mut i64 = 0;
             while (yi < cast<i64>(iface.methods.size())) {
-                let yd: BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
+                let yd: mut BoundDefinition = iface.methods.at(cast<u64>(yi)).some;
                 if (yd is BoundDefinition.function_def) {
                     this.write_fun(w, yd.function_def, false);
                 }
@@ -1299,7 +1303,7 @@ class LibMetaSerializer {
                 w.key("impls"); w.begin_array();
                 let xi: mut i64 = 0;
                 while (xi < cast<i64>(iface.interface_impls.size())) {
-                    let xd: BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
+                    let xd: mut BoundDefinition = iface.interface_impls.at(cast<u64>(xi)).some;
                     if (xd is BoundDefinition.impl_def) {
                         this.write_impl(w, xd.impl_def, iface.vtables);
                     }
@@ -1323,7 +1327,7 @@ class LibMetaSerializer {
             this.write_type(w, d.type_ref_def.alias_type);
             w.end_object();
         } else if (d is BoundDefinition.global_var_def) {
-            let gv: BoundGlobalVariableDefinition = d.global_var_def;
+            let gv: mut BoundGlobalVariableDefinition = d.global_var_def;
             w.begin_object();
             w.key("kind"); w.value_string("global");
             w.key("ns"); w.value_string(_lib_ns_of_full(gv.full_name));
@@ -1345,14 +1349,14 @@ class LibMetaSerializer {
             }
             w.end_object();
         } else if (d is BoundDefinition.impl_for_def) {
-            let impl_for: BoundInterfaceForImplementation = d.impl_for_def;
+            let impl_for: mut BoundInterfaceForImplementation = d.impl_for_def;
             w.begin_object();
             w.key("kind"); w.value_string("implfor");
             // Materialization scope: the FOR type's namespace (the orphan rule
             // is satisfied there); fall back to the first method's true scope.
             let ns: mut string = _lib_ns_of_full(_lib_type_base(impl_for.for_type));
             if (cast<i64>(impl_for.methods.size()) > 0) {
-                let md: BoundDefinition = impl_for.methods.at(cast<u64>(0)).some;
+                let md: mut BoundDefinition = impl_for.methods.at(cast<u64>(0)).some;
                 if (md is BoundDefinition.function_def) {
                     if (let s := md.function_def.symbol.some) {
                         ns = _lib_ns_of_full(s.full_name);
@@ -1367,7 +1371,7 @@ class LibMetaSerializer {
             w.key("methods"); w.begin_array();
             let zi: mut i64 = 0;
             while (zi < cast<i64>(impl_for.methods.size())) {
-                let zd: BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
+                let zd: mut BoundDefinition = impl_for.methods.at(cast<u64>(zi)).some;
                 if (zd is BoundDefinition.function_def) {
                     this.write_fun(w, zd.function_def, false);
                 }
@@ -1401,7 +1405,7 @@ class LibMetaSerializer {
         // 3. seeds: export-marked defs, all globals, all impl-for edges
         let j: mut i64 = 0;
         while (j < cast<i64>(this.top_defs.size())) {
-            let d: BoundDefinition = this.top_defs.at(cast<u64>(j)).some;
+            let d: mut BoundDefinition = this.top_defs.at(cast<u64>(j)).some;
             let seed: bool = _lib_def_is_exported(d)
                 || d is BoundDefinition.global_var_def
                 || d is BoundDefinition.impl_for_def;
@@ -1473,7 +1477,7 @@ class LibMetaSerializer {
     }
 }
 
-fun _lib_def_is_exported(d: BoundDefinition) -> bool {
+fun _lib_def_is_exported(d: mut BoundDefinition) -> bool {
     if (d is BoundDefinition.function_def) { return d.function_def.is_exported; }
     if (d is BoundDefinition.class_def) { return d.class_def.is_exported; }
     if (d is BoundDefinition.enum_def) { return d.enum_def.is_exported; }
@@ -1482,7 +1486,7 @@ fun _lib_def_is_exported(d: BoundDefinition) -> bool {
     return false;
 }
 
-fun _lib_def_is_specialized(d: BoundDefinition) -> bool {
+fun _lib_def_is_specialized(d: mut BoundDefinition) -> bool {
     if (d is BoundDefinition.class_def) { return d.class_def.is_specialized; }
     if (d is BoundDefinition.enum_def) { return d.enum_def.is_specialized; }
     if (d is BoundDefinition.interface_def) { return d.interface_def.is_specialized; }
@@ -1492,7 +1496,7 @@ fun _lib_def_is_specialized(d: BoundDefinition) -> bool {
 
 // True for defs that must ship as SOURCE, never as symbol entries: generic
 // templates (type params) and value templates (non-type params).
-fun _lib_def_is_template(d: BoundDefinition) -> bool {
+fun _lib_def_is_template(d: mut BoundDefinition) -> bool {
     if (d is BoundDefinition.function_def) {
         return d.function_def.is_generic_template || cast<i64>(d.function_def.value_param_names.size()) > 0;
     }
@@ -1510,7 +1514,7 @@ fun _lib_def_is_template(d: BoundDefinition) -> bool {
 
 // Base spelling of a BoundType for the "b" field: primitive registry name, or
 // the def's full name without "<global>.".
-fun _lib_type_base(bt: BoundType) -> string {
+fun _lib_type_base(bt: mut BoundType) -> string {
     if (bt.kind is TypeKind.PrimitiveKind) { return primitive_type_to_string(bt.primitive); }
     if (bt.kind is TypeKind.ErrorKind) { return "?"; }
     if (let td := bt.type_definition.some) {
@@ -2084,7 +2088,7 @@ export fun collect_instances(result: BoundCompilationUnit) -> _utils.List<string
     let out: mut _utils.List<string> = new _utils.List<string>();
     let i: mut i64 = 0;
     while (i < cast<i64>(result.definitions.size())) {
-        let d: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+        let d: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
         if (d is BoundDefinition.class_def) {
             if (d.class_def.is_specialized && !d.class_def.is_lib_export) { out.push(d.class_def.full_name); }
         } else if (d is BoundDefinition.enum_def) {
@@ -2111,7 +2115,7 @@ export fun collect_instances(result: BoundCompilationUnit) -> _utils.List<string
 export fun validate_lib_defs(result: BoundCompilationUnit) -> bool {
     let i: mut i64 = 0;
     while (i < cast<i64>(result.definitions.size())) {
-        let d: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+        let d: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
         if (d is BoundDefinition.initial_routine) {
             __builtin.eprintln("[EmperorPenguin Dynlib] Error: a .penguin-lib may not contain an initial{} routine");
             return false;
@@ -2152,8 +2156,13 @@ fun make_force_export_sources(roots: _utils.List<string>) -> string {
 
 // The (JSON symbol, built def) pair for one lib's injection batch.
 class LibMetaInjectEntry {
-    json: std.JsonValue;
-    def: BoundDefinition;
+    json: !mut std.JsonValue;
+    def: mut BoundDefinition;
+
+    fun new(mut this, json: std.JsonValue, def: mut BoundDefinition) {
+        this.json = json;
+        this.def = def;
+    }
 }
 
 class LibMetaInjector {
@@ -2161,28 +2170,28 @@ class LibMetaInjector {
     result: mut BoundCompilationUnit;
     // function symbols by full name (implementation-method lookup for vtables)
     fn_names: mut _utils.List<string> = new _utils.List<string>();
-    fn_syms: mut _utils.List<BoundFunctionSymbol> = new _utils.List<BoundFunctionSymbol>();
+    fn_syms: mut _utils.List<mut BoundFunctionSymbol> = new _utils.List<mut BoundFunctionSymbol>();
 
     fun new(mut this, model: mut SemanticModel, result: mut BoundCompilationUnit) {
         this.model = model;
         this.result = result;
     }
 
-    fun note_fn(this, sym: BoundFunctionSymbol) {
+    fun note_fn(this, sym: mut BoundFunctionSymbol) {
         if (_string_list_contains(this.fn_names, sym.full_name)) { return; }
         this.fn_names.push(sym.full_name);
         this.fn_syms.push(sym);
     }
 
-    fun find_fn(this, full: string) -> Option<BoundFunctionSymbol> {
+    fun find_fn(this, full: string) -> mut Option<mut BoundFunctionSymbol> {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.fn_names.size())) {
             if (this.fn_names.at(cast<u64>(i)).some == full) {
-                return new Option<BoundFunctionSymbol>.some(this.fn_syms.at(cast<u64>(i)).some);
+                return new Option<mut BoundFunctionSymbol>.some(this.fn_syms.at(cast<u64>(i)).some);
             }
             i = i + 1;
         }
-        return new Option<BoundFunctionSymbol>.none();
+        return new Option<mut BoundFunctionSymbol>.none();
     }
 
     // The scope for a dotted ns path (creating/merging namespaces as needed).
@@ -2198,7 +2207,7 @@ class LibMetaInjector {
         // A namespace SCOPE alone is not reachable by name: register the
         // namespace symbol in the parent (mirrors bind_namespace_def).
         if (!base.lookup_symbol_local(seg).is_some()) {
-            let ns_sym: BoundNamespaceSymbol = new BoundNamespaceSymbol(seg, child.full_name, new Option<BoundScope>.some(child));
+            let ns_sym: BoundNamespaceSymbol = new BoundNamespaceSymbol(seg, child.full_name, new Option<mut BoundScope>.some(child));
             base.add_symbol(new BoundSymbol.namespace_sym(ns_sym));
         }
         if (dot < 0) { return child; }
@@ -2213,7 +2222,7 @@ class LibMetaInjector {
 
     // ---- stage 1: skeletons ----
 
-    fun make_fun_skeleton(mut this, name: string, full_name: string, j: std.JsonValue) -> BoundFunctionDefinition {
+    fun make_fun_skeleton(mut this, name: string, full_name: string, j: std.JsonValue) -> mut BoundFunctionDefinition {
         let is_extern: mut bool = false;
         let is_pure: mut bool = false;
         let is_new: mut bool = false;
@@ -2230,15 +2239,15 @@ class LibMetaInjector {
         sym.is_pure = is_pure;
         sym.is_new = is_new;
         sym.is_static = is_static;
-        f.symbol = new Option<BoundFunctionSymbol>.some(sym);
+        f.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
         this.note_fn(sym);
         return f;
     }
 
-    fun build_skeleton(mut this, j: std.JsonValue) -> Option<BoundDefinition> {
+    fun build_skeleton(mut this, j: std.JsonValue) -> mut Option<mut BoundDefinition> {
         let kind: mut string = "";
         if (let kv := j.get("kind").some) { kind = kv.as_string(); }
-        if (kind == "ns" || kind == "source") { return new Option<BoundDefinition>.none(); }
+        if (kind == "ns" || kind == "source") { return new Option<mut BoundDefinition>.none(); }
         let ns: mut string = "";
         if (let nv := j.get("ns").some) { ns = nv.as_string(); }
         let name: mut string = "";
@@ -2247,7 +2256,7 @@ class LibMetaInjector {
         if (kind == "fun") {
             let f: mut BoundFunctionDefinition = this.make_fun_skeleton(name, this.full_of(ns, name), j);
             scope.add_symbol(new BoundSymbol.function_sym(f.symbol.some));
-            return new Option<BoundDefinition>.some(new BoundDefinition.function_def(f));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.function_def(f));
         }
         if (kind == "class" || kind == "iface") {
             let full: string = this.full_of(ns, name);
@@ -2255,57 +2264,57 @@ class LibMetaInjector {
                 let cls: mut BoundClassDefinition = new BoundClassDefinition(name, full);
                 cls.is_lib_export = true;
                 cls.is_lib_source = true;
-                let cs: mut BoundScope = new BoundScope(new ScopeKind.ClassScope(), name, full, new Option<BoundScope>.some(scope));
-                cls.scope = new Option<BoundScope>.some(cs);
+                let cs: mut BoundScope = new BoundScope(new ScopeKind.ClassScope(), name, full, new Option<mut BoundScope>.some(scope));
+                cls.scope = new Option<mut BoundScope>.some(cs);
                 let ts: mut BoundTypeSymbol = new BoundTypeSymbol(name, full);
                 let bt: mut BoundType = new BoundType();
                 bt.kind = new TypeKind.ClassKind();
-                bt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.class_def(cls));
+                bt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(cls));
                 ts.bound_type = bt;
-                cls.type_symbol = new Option<BoundTypeSymbol>.some(ts);
+                cls.type_symbol = new Option<mut BoundTypeSymbol>.some(ts);
                 cls.bound_type = bt;
                 scope.add_symbol(new BoundSymbol.type_sym(ts));
-                return new Option<BoundDefinition>.some(new BoundDefinition.class_def(cls));
+                return new Option<mut BoundDefinition>.some(new BoundDefinition.class_def(cls));
             }
             let iface: mut BoundInterfaceDefinition = new BoundInterfaceDefinition(name, full);
             iface.is_lib_export = true;
             iface.is_lib_source = true;
-            let isc: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), name, full, new Option<BoundScope>.some(scope));
-            iface.scope = new Option<BoundScope>.some(isc);
+            let isc: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), name, full, new Option<mut BoundScope>.some(scope));
+            iface.scope = new Option<mut BoundScope>.some(isc);
             let its: mut BoundTypeSymbol = new BoundTypeSymbol(name, full);
             let ibt: mut BoundType = new BoundType();
             ibt.kind = new TypeKind.InterfaceKind();
-            ibt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.interface_def(iface));
+            ibt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.interface_def(iface));
             its.bound_type = ibt;
-            iface.type_symbol = new Option<BoundTypeSymbol>.some(its);
+            iface.type_symbol = new Option<mut BoundTypeSymbol>.some(its);
             iface.bound_type = ibt;
             scope.add_symbol(new BoundSymbol.type_sym(its));
-            return new Option<BoundDefinition>.some(new BoundDefinition.interface_def(iface));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.interface_def(iface));
         }
         if (kind == "enum") {
             let full2: string = this.full_of(ns, name);
             let enm: mut BoundEnumDefinition = new BoundEnumDefinition(name, full2);
             enm.is_lib_export = true;
             enm.is_lib_source = true;
-            let esc: mut BoundScope = new BoundScope(new ScopeKind.EnumScope(), name, full2, new Option<BoundScope>.some(scope));
-            enm.scope = new Option<BoundScope>.some(esc);
+            let esc: mut BoundScope = new BoundScope(new ScopeKind.EnumScope(), name, full2, new Option<mut BoundScope>.some(scope));
+            enm.scope = new Option<mut BoundScope>.some(esc);
             let ets: mut BoundTypeSymbol = new BoundTypeSymbol(name, full2);
             let ebt: mut BoundType = new BoundType();
             ebt.kind = new TypeKind.EnumKind();
-            ebt.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.enum_def(enm));
+            ebt.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.enum_def(enm));
             ets.bound_type = ebt;
-            enm.type_symbol = new Option<BoundTypeSymbol>.some(ets);
+            enm.type_symbol = new Option<mut BoundTypeSymbol>.some(ets);
             enm.bound_type = ebt;
             scope.add_symbol(new BoundSymbol.type_sym(ets));
-            return new Option<BoundDefinition>.some(new BoundDefinition.enum_def(enm));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.enum_def(enm));
         }
         if (kind == "alias") {
             let full3: string = this.full_of(ns, name);
             let tr: mut BoundTypeReferenceDefinition = new BoundTypeReferenceDefinition(name);
             let tts: mut BoundTypeSymbol = new BoundTypeSymbol(name, full3);
-            tr.type_symbol = new Option<BoundTypeSymbol>.some(tts);
+            tr.type_symbol = new Option<mut BoundTypeSymbol>.some(tts);
             scope.add_symbol(new BoundSymbol.type_sym(tts));
-            return new Option<BoundDefinition>.some(new BoundDefinition.type_ref_def(tr));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.type_ref_def(tr));
         }
         if (kind == "global") {
             let full4: string = this.full_of(ns, name);
@@ -2316,17 +2325,17 @@ class LibMetaInjector {
             gs.name = name;
             gs.full_name = full4;
             gs.variable_kind = new VariableSymbolKind.Global();
-            gs.enclosing_scope = new Option<BoundScope>.some(scope);
-            gv.variable_symbol = new Option<BoundVariableSymbol>.some(gs);
-            gv.scope = new Option<BoundScope>.some(scope);
+            gs.enclosing_scope = new Option<mut BoundScope>.some(scope);
+            gv.variable_symbol = new Option<mut BoundVariableSymbol>.some(gs);
+            gv.scope = new Option<mut BoundScope>.some(scope);
             scope.add_symbol(new BoundSymbol.variable(gs));
-            return new Option<BoundDefinition>.some(new BoundDefinition.global_var_def(gv));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.global_var_def(gv));
         }
         if (kind == "implfor") {
             let imp: mut BoundInterfaceForImplementation = new BoundInterfaceForImplementation();
-            return new Option<BoundDefinition>.some(new BoundDefinition.impl_for_def(imp));
+            return new Option<mut BoundDefinition>.some(new BoundDefinition.impl_for_def(imp));
         }
-        return new Option<BoundDefinition>.none();
+        return new Option<mut BoundDefinition>.none();
     }
 
     // ---- stage 2: signature backfill ----
@@ -2337,7 +2346,7 @@ class LibMetaInjector {
         if (let kv := tj.get("k").some) {
             if (kv.as_string() == "fun") { is_fun = true; }
         }
-        let args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+        let args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
         if (let av := tj.get("a").some) {
             if (av.is_array()) {
                 let arr: std.Vector<std.JsonValue> = av.as_array();
@@ -2355,7 +2364,7 @@ class LibMetaInjector {
         }
         if (is_fun) {
             // generic_args = [ret, params...] (make_function_type convention)
-            let types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             let j2: mut i64 = 0;
             while (j2 < cast<i64>(args.size())) {
                 types.push(arg_as_bound_type(args.at(cast<u64>(j2)).some));
@@ -2363,7 +2372,7 @@ class LibMetaInjector {
             }
             let ret: mut BoundType = this.model.type_registry.void_type;
             if (cast<i64>(types.size()) > 0) { ret = types.at(cast<u64>(0)).some; }
-            let params: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let params: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             let k: mut i64 = 1;
             while (k < cast<i64>(types.size())) {
                 params.push(types.at(cast<u64>(k)).some);
@@ -2387,7 +2396,7 @@ class LibMetaInjector {
         return base;
     }
 
-    fun make_value_arg(mut this, vv: std.JsonValue) -> BoundTypeArg {
+    fun make_value_arg(mut this, vv: std.JsonValue) -> mut BoundTypeArg {
         let k: mut string = "";
         if (let kv := vv.get("k").some) { k = kv.as_string(); }
         if (k == "bool") {
@@ -2415,7 +2424,7 @@ class LibMetaInjector {
     }
 
     // Backfill one function def's params/return from its JSON entry.
-    fun backfill_fun(mut this, f: mut BoundFunctionDefinition, j: std.JsonValue, this_type: Option<BoundType>) {
+    fun backfill_fun(mut this, f: mut BoundFunctionDefinition, j: std.JsonValue, this_type: Option<mut BoundType>) {
         let idx: mut i64 = 0;
         if (let pv := j.get("params").some) {
             if (pv.is_array()) {
@@ -2456,8 +2465,8 @@ class LibMetaInjector {
         if (let sym := f.symbol.some) {
             let s2: mut BoundFunctionSymbol = sym;
             s2.return_type = f.return_type;
-            s2.resolved_return_type = new Option<BoundType>.some(f.return_type);
-            let pts: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            s2.resolved_return_type = new Option<mut BoundType>.some(f.return_type);
+            let pts: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             let pi: mut i64 = 0;
             while (pi < cast<i64>(f.parameters.size())) {
                 pts.push(f.parameters.at(cast<u64>(pi)).some.bound_type);
@@ -2471,20 +2480,20 @@ class LibMetaInjector {
     }
 
     // Adopt the publisher's prebuilt vtable for one impl entry.
-    fun adopt_vtable(mut this, imp_json: std.JsonValue, interface_type: BoundType, out_vtables: mut _utils.List<BoundVTable>) {
+    fun adopt_vtable(mut this, imp_json: std.JsonValue, interface_type: mut BoundType, out_vtables: mut _utils.List<BoundVTable>) {
         let vt: mut BoundVTable = new BoundVTable();
         vt.interface_type = interface_type;
         if (let vtv := imp_json.get("vt").some) {
             if (vtv.is_array()) {
                 let slots: std.Vector<std.JsonValue> = vtv.as_array();
                 // Interface methods in declaration order, matched by name.
-                let iface_methods: mut _utils.List<BoundFunctionSymbol> = new _utils.List<BoundFunctionSymbol>();
+                let iface_methods: mut _utils.List<mut BoundFunctionSymbol> = new _utils.List<mut BoundFunctionSymbol>();
                 if (let td := interface_type.type_definition.some) {
                     if (td is BoundDefinition.interface_def) {
-                        let ifd: BoundInterfaceDefinition = td.interface_def;
+                        let ifd: mut BoundInterfaceDefinition = td.interface_def;
                         let mi: mut i64 = 0;
                         while (mi < cast<i64>(ifd.methods.size())) {
-                            let md: BoundDefinition = ifd.methods.at(cast<u64>(mi)).some;
+                            let md: mut BoundDefinition = ifd.methods.at(cast<u64>(mi)).some;
                             if (md is BoundDefinition.function_def) {
                                 if (let s := md.function_def.symbol.some) {
                                     iface_methods.push(s);
@@ -2501,11 +2510,11 @@ class LibMetaInjector {
                     if (sv.is_string()) {
                         let impl_name: string = sv.as_string();
                         if (let fs := this.find_fn("<global>." + impl_name).some) {
-                            slot.implementation_method = new Option<BoundFunctionSymbol>.some(fs);
+                            slot.implementation_method = new Option<mut BoundFunctionSymbol>.some(fs);
                             let smi: mut i64 = 0;
                             while (smi < cast<i64>(iface_methods.size())) {
                                 if (iface_methods.at(cast<u64>(smi)).some.name == fs.name) {
-                                    slot.interface_method = new Option<BoundFunctionSymbol>.some(iface_methods.at(cast<u64>(smi)).some);
+                                    slot.interface_method = new Option<mut BoundFunctionSymbol>.some(iface_methods.at(cast<u64>(smi)).some);
                                 }
                                 smi = smi + 1;
                             }
@@ -2521,7 +2530,7 @@ class LibMetaInjector {
         out_vtables.push(vt);
     }
 
-    fun backfill(mut this, j: std.JsonValue, d: BoundDefinition) {
+    fun backfill(mut this, j: std.JsonValue, d: mut BoundDefinition) {
         let kind: mut string = "";
         if (let kv := j.get("kind").some) { kind = kv.as_string(); }
         let ns: mut string = "";
@@ -2529,7 +2538,7 @@ class LibMetaInjector {
         let scope: mut BoundScope = this.ns_scope(ns);
         if (kind == "fun") {
             if (d is BoundDefinition.function_def) {
-                this.backfill_fun(d.function_def, j, new Option<BoundType>.none());
+                this.backfill_fun(d.function_def, j, new Option<mut BoundType>.none());
             }
             return;
         }
@@ -2558,9 +2567,9 @@ class LibMetaInjector {
                             fsym.variable_kind = new VariableSymbolKind.Field();
                             fsym.is_mutable = mu == 2;
                             fsym.bound_type = ft;
-                            fsym.enclosing_scope = new Option<BoundScope>.some(cs);
+                            fsym.enclosing_scope = new Option<mut BoundScope>.some(cs);
                             fld.bound_type = ft;
-                            fld.field_symbol = new Option<BoundVariableSymbol>.some(fsym);
+                            fld.field_symbol = new Option<mut BoundVariableSymbol>.some(fsym);
                             cs.add_symbol(new BoundSymbol.variable(fsym));
                             cls.fields.push(new BoundDefinition.class_field(fld));
                             i = i + 1;
@@ -2588,7 +2597,7 @@ class LibMetaInjector {
                                         if (let nv3 := mj.get("n").some) { mn = nv3.as_string(); }
                                         let mf: mut BoundFunctionDefinition = this.make_fun_skeleton(mn, cls.full_name + "." + mn, mj);
                                         cs.add_symbol(new BoundSymbol.function_sym(mf.symbol.some));
-                                        this.backfill_fun(mf, mj, new Option<BoundType>.some(cls.bound_type));
+                                        this.backfill_fun(mf, mj, new Option<mut BoundType>.some(cls.bound_type));
                                         imp.methods.push(new BoundDefinition.function_def(mf));
                                         m2 = m2 + 1;
                                     }
@@ -2621,7 +2630,7 @@ class LibMetaInjector {
                             if (let pj3 := mj2.get("p").some) { mt = this.resolve_type_json(pj3); }
                             let mem: mut BoundEnumMemberDefinition = new BoundEnumMemberDefinition(mn2, mv4, mt);
                             let msym: mut BoundEnumMemberSymbol = new BoundEnumMemberSymbol(mn2, enm.full_name + "." + mn2, enm.bound_type, mv4, mt);
-                            mem.member_symbol = new Option<BoundEnumMemberSymbol>.some(msym);
+                            mem.member_symbol = new Option<mut BoundEnumMemberSymbol>.some(msym);
                             esc.add_symbol(new BoundSymbol.enum_member(msym));
                             enm.members.push(mem);
                             i2 = i2 + 1;
@@ -2649,7 +2658,7 @@ class LibMetaInjector {
                                         if (let nv5 := mj3.get("n").some) { mn3 = nv5.as_string(); }
                                         let mf2: mut BoundFunctionDefinition = this.make_fun_skeleton(mn3, enm.full_name + "." + mn3, mj3);
                                         esc.add_symbol(new BoundSymbol.function_sym(mf2.symbol.some));
-                                        this.backfill_fun(mf2, mj3, new Option<BoundType>.some(enm.bound_type));
+                                        this.backfill_fun(mf2, mj3, new Option<mut BoundType>.some(enm.bound_type));
                                         imp2.methods.push(new BoundDefinition.function_def(mf2));
                                         m3 = m3 + 1;
                                     }
@@ -2677,7 +2686,7 @@ class LibMetaInjector {
                             if (let tv4 := ij3.get("iface").some) { it3 = this.resolve_type_json(tv4); }
                             let imp3: mut BoundInterfaceImplementation = new BoundInterfaceImplementation();
                             imp3.interface_type = it3;
-                            let ifd: BoundInterfaceDefinition = d.interface_def;
+                            let ifd: mut BoundInterfaceDefinition = d.interface_def;
                             let ifsc: mut BoundScope = ifd.scope.some;
                             if (let mv6 := ij3.get("methods").some) {
                                 if (mv6.is_array()) {
@@ -2689,7 +2698,7 @@ class LibMetaInjector {
                                         if (let nv6 := mj4.get("n").some) { mn4 = nv6.as_string(); }
                                         let mf3: mut BoundFunctionDefinition = this.make_fun_skeleton(mn4, ifd.full_name + "." + mn4, mj4);
                                         ifsc.add_symbol(new BoundSymbol.function_sym(mf3.symbol.some));
-                                        this.backfill_fun(mf3, mj4, new Option<BoundType>.some(ifd.bound_type));
+                                        this.backfill_fun(mf3, mj4, new Option<mut BoundType>.some(ifd.bound_type));
                                         imp3.methods.push(new BoundDefinition.function_def(mf3));
                                         m4 = m4 + 1;
                                     }
@@ -2709,8 +2718,8 @@ class LibMetaInjector {
                 let tr: mut BoundTypeReferenceDefinition = d.type_ref_def;
                 if (let tv5 := j.get("t").some) {
                     tr.alias_type = this.resolve_type_json(tv5);
-                    if (let ts := tr.type_symbol.some) {
-                        let ts2: mut BoundTypeSymbol = ts;
+                    if (tr.type_symbol.is_some()) {
+                        let ts2: mut BoundTypeSymbol = tr.type_symbol.some;
                         ts2.bound_type = tr.alias_type;
                     }
                 }
@@ -2723,8 +2732,8 @@ class LibMetaInjector {
                 if (let tv6 := j.get("t").some) {
                     let gt: mut BoundType = this.resolve_type_json(tv6);
                     gv.bound_type = gt;
-                    if (let gs := gv.variable_symbol.some) {
-                        let gs2: mut BoundVariableSymbol = gs;
+                    if (gv.variable_symbol.is_some()) {
+                        let gs2: mut BoundVariableSymbol = gv.variable_symbol.some;
                         gs2.bound_type = gt;
                         if (gt.mutability is Mutability.Mutable) { gs2.is_mutable = true; }
                     }
@@ -2751,7 +2760,7 @@ class LibMetaInjector {
                             if (let nv7 := mj5.get("n").some) { mn5 = nv7.as_string(); }
                             let mf4: mut BoundFunctionDefinition = this.make_fun_skeleton(mn5, this.full_of(ns, mn5), mj5);
                             scope.add_symbol(new BoundSymbol.function_sym(mf4.symbol.some));
-                            this.backfill_fun(mf4, mj5, new Option<BoundType>.some(ft));
+                            this.backfill_fun(mf4, mj5, new Option<mut BoundType>.some(ft));
                             imp4.methods.push(new BoundDefinition.function_def(mf4));
                             m5 = m5 + 1;
                         }
@@ -2762,22 +2771,22 @@ class LibMetaInjector {
                 vt2.interface_type = it4;
                 if (let td2 := it4.type_definition.some) {
                     if (td2 is BoundDefinition.interface_def) {
-                        let ifd2: BoundInterfaceDefinition = td2.interface_def;
+                        let ifd2: mut BoundInterfaceDefinition = td2.interface_def;
                         let qi: mut i64 = 0;
                         while (qi < cast<i64>(ifd2.methods.size())) {
-                            let md2: BoundDefinition = ifd2.methods.at(cast<u64>(qi)).some;
+                            let md2: mut BoundDefinition = ifd2.methods.at(cast<u64>(qi)).some;
                             if (md2 is BoundDefinition.function_def) {
                                 let slot2: mut BoundVTableSlot = new BoundVTableSlot();
                                 if (let is2 := md2.function_def.symbol.some) {
-                                    slot2.interface_method = new Option<BoundFunctionSymbol>.some(is2);
+                                    slot2.interface_method = new Option<mut BoundFunctionSymbol>.some(is2);
                                 }
                                 let ri: mut i64 = 0;
                                 while (ri < cast<i64>(imp4.methods.size())) {
-                                    let rm: BoundDefinition = imp4.methods.at(cast<u64>(ri)).some;
+                                    let rm: mut BoundDefinition = imp4.methods.at(cast<u64>(ri)).some;
                                     if (rm is BoundDefinition.function_def) {
                                         if (rm.function_def.name == md2.function_def.name) {
                                             if (let rs := rm.function_def.symbol.some) {
-                                                slot2.implementation_method = new Option<BoundFunctionSymbol>.some(rs);
+                                                slot2.implementation_method = new Option<mut BoundFunctionSymbol>.some(rs);
                                             }
                                         }
                                     }
@@ -2807,11 +2816,11 @@ class LibMetaInjector {
                     if (let nv := mj.get("n").some) { mn = nv.as_string(); }
                     let mf: mut BoundFunctionDefinition = this.make_fun_skeleton(mn, cls.full_name + "." + mn, mj);
                     cs.add_symbol(new BoundSymbol.function_sym(mf.symbol.some));
-                    this.backfill_fun(mf, mj, new Option<BoundType>.some(cls.bound_type));
+                    this.backfill_fun(mf, mj, new Option<mut BoundType>.some(cls.bound_type));
                     cls.methods.push(new BoundDefinition.function_def(mf));
                     if (mf.is_new) {
                         cls.constructors.push(new BoundDefinition.function_def(mf));
-                        cls.constructor = new Option<BoundFunctionDefinition>.some(mf);
+                        cls.constructor = new Option<mut BoundFunctionDefinition>.some(mf);
                     }
                     i = i + 1;
                 }
@@ -2831,7 +2840,7 @@ class LibMetaInjector {
                     if (let nv := mj.get("n").some) { mn = nv.as_string(); }
                     let mf: mut BoundFunctionDefinition = this.make_fun_skeleton(mn, enm.full_name + "." + mn, mj);
                     esc.add_symbol(new BoundSymbol.function_sym(mf.symbol.some));
-                    this.backfill_fun(mf, mj, new Option<BoundType>.some(enm.bound_type));
+                    this.backfill_fun(mf, mj, new Option<mut BoundType>.some(enm.bound_type));
                     enm.methods.push(new BoundDefinition.function_def(mf));
                     i = i + 1;
                 }
@@ -2851,7 +2860,7 @@ class LibMetaInjector {
                     if (let nv := mj.get("n").some) { mn = nv.as_string(); }
                     let mf: mut BoundFunctionDefinition = this.make_fun_skeleton(mn, iface.full_name + "." + mn, mj);
                     isc.add_symbol(new BoundSymbol.function_sym(mf.symbol.some));
-                    this.backfill_fun(mf, mj, new Option<BoundType>.some(iface.bound_type));
+                    this.backfill_fun(mf, mj, new Option<mut BoundType>.some(iface.bound_type));
                     iface.methods.push(new BoundDefinition.function_def(mf));
                     i = i + 1;
                 }
@@ -2860,8 +2869,8 @@ class LibMetaInjector {
     }
 
     // Build + backfill one document; returns the defs in symbol order.
-    fun build_doc(mut this, doc_json: string) -> _utils.List<BoundDefinition> {
-        let out: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    fun build_doc(mut this, doc_json: string) -> _utils.List<mut BoundDefinition> {
+        let out: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
         let mut reader = new std.JsonReader(doc_json);
         let doc: std.JsonValue = reader.parse();
         if (doc.is_error()) {
@@ -2876,11 +2885,9 @@ class LibMetaInjector {
                 let entries: mut _utils.List<LibMetaInjectEntry> = new _utils.List<LibMetaInjectEntry>();
                 let i: mut u64 = 0;
                 while (i < symbols.size()) {
-                    let built: Option<BoundDefinition> = this.build_skeleton(symbols.at(i).some);
-                    if (let b := built.some) {
-                        let e: mut LibMetaInjectEntry = new LibMetaInjectEntry();
-                        e.json = symbols.at(i).some;
-                        e.def = b;
+                    let built: Option<mut BoundDefinition> = this.build_skeleton(symbols.at(i).some);
+                    if (built.is_some()) {
+                        let e: mut LibMetaInjectEntry = new LibMetaInjectEntry(symbols.at(i).some, built.some);
                         entries.push(e);
                     }
                     i = i + 1;
@@ -2913,7 +2920,7 @@ class LibMetaInjector {
 
     // Stage 3 of a document: bind a global's initializer expression (GOT
     // interposition requires the consumer to re-run it at startup).
-    fun bind_global_init(mut this, j: std.JsonValue, d: BoundDefinition) {
+    fun bind_global_init(mut this, j: std.JsonValue, d: mut BoundDefinition) {
         let kind: mut string = "";
         if (let kv := j.get("kind").some) { kind = kv.as_string(); }
         if (kind != "global") { return; }
@@ -2925,19 +2932,19 @@ class LibMetaInjector {
             if (gv.scope.is_none()) { return; }
             let gscope: mut BoundScope = gv.scope.some;
             let mut lexer = new Lexer(init_text, "<libmeta-init>");
-            let tokens = lexer.tokenize();
+            let mut tokens = lexer.tokenize();
             let mut parser = new Parser(tokens);
-            let expr: Expression = parser.parse_expression();
+            let expr: mut Expression = parser.parse_expression();
             if (!parser.has_errors()) {
                 // A lambda initializer synthesizes a closure class INTO the
                 // unit (bind_lambda needs current_unit); direct injection runs
                 // between passes 1 and 2, where current_unit is unset.
-                let saved_unit: Option<BoundCompilationUnit> = this.model.current_unit;
-                this.model.current_unit = new Option<BoundCompilationUnit>.some(this.result);
-                let bound: Option<BoundExpression> = this.model.bind_expressions_pass.bind_expression(expr, gscope);
+                let saved_unit: mut Option<mut BoundCompilationUnit> = this.model.current_unit;
+                this.model.current_unit = new Option<mut BoundCompilationUnit>.some(this.result);
+                let bound: Option<mut BoundExpression> = this.model.bind_expressions_pass.bind_expression(expr, gscope);
                 this.model.current_unit = saved_unit;
                 if (bound.is_some()) {
-                    gv.initializer = new Option<BoundExpression>.some(bound.some);
+                    gv.initializer = new Option<mut BoundExpression>.some(bound.some);
                 }
             } else {
                 __builtin.eprintln("[EmperorPenguin Dynlib] warning: failed to parse global initializer for " + gv.full_name);
@@ -2961,7 +2968,7 @@ fun libmeta_direct_inject(model: mut SemanticModel, result: mut BoundCompilation
     // Build every doc's defs first (all symbols registered across libs so
     // cross-lib references resolve), then splice each doc's defs into its
     // recorded decl slot — reverse slot order keeps earlier indices stable.
-    let batches: mut _utils.List<_utils.List<BoundDefinition>> = new _utils.List<_utils.List<BoundDefinition>>();
+    let batches: mut _utils.List<_utils.List<mut BoundDefinition>> = new _utils.List<_utils.List<mut BoundDefinition>>();
     let di: mut i64 = 0;
     while (di < cast<i64>(model.lib_meta_docs.size())) {
         batches.push(inj.build_doc(model.lib_meta_docs.at(cast<u64>(di)).some));
@@ -2970,8 +2977,8 @@ fun libmeta_direct_inject(model: mut SemanticModel, result: mut BoundCompilation
     let bi: mut i64 = cast<i64>(batches.size()) - 1;
     while (bi >= 0) {
         let slot: i64 = model.lib_meta_slots.at(cast<u64>(bi)).some;
-        let defs: _utils.List<BoundDefinition> = batches.at(cast<u64>(bi)).some;
-        let fresh: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+        let defs: _utils.List<mut BoundDefinition> = batches.at(cast<u64>(bi)).some;
+        let fresh: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
         let ci: mut i64 = 0;
         while (ci < slot && ci < cast<i64>(result.definitions.size())) {
             fresh.push(result.definitions.at(cast<u64>(ci)).some);

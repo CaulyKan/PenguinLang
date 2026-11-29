@@ -6,7 +6,9 @@ namespace emperor {
 // `emperor` / `emperor_penguin.bat` driver scripts — so one .ll serves every link
 // target (linux native, linux->win cross, native windows).
 export class LLVMCompiler {
-    verbose: mut i64 = 0;
+    // Follows the receiver (Auto): stamped once by a plain assignment on a
+    // mut local in main (lc.verbose = config.verbose); readers only read.
+    verbose: i64 = 0;
     // -g/--debug: emit DWARF debug metadata (compile unit, DISubprogram per
     // function, line info, local variables) into the .ll.
     debug_info: bool = false;
@@ -14,7 +16,7 @@ export class LLVMCompiler {
     fun new(mut this) {}
 
     // IR-generate + LLVM-lower + write the .ll file.
-    fun build_ll(mut this, result: BoundCompilationUnit, ll_path: string) -> bool {
+    fun build_ll(mut this, result: mut BoundCompilationUnit, ll_path: string) -> bool {
         let mut generator = new IRGenerator();
         generator.verbose = this.verbose;
         let module = generator.generate(result);

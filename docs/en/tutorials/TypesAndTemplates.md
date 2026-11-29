@@ -83,7 +83,7 @@ let r2: mut Node = r1;    // same object
 r2.data = 5;              // visible through r1
 ```
 
-You can force a classification with the marker interfaces `impl IValueType;` or `impl IReferenceType;` — both are empty (no methods). `Box<T>` wraps a value type into a reference type when deliberate indirection is needed. Reference-to-value assignments follow mutability: mutable-to-immutable is implicit, immutable-to-mutable is rejected.
+You can force a classification with the marker interfaces `impl IValueType;` or `impl IReferenceType;` — both are empty (no methods). `Box<T>` wraps a value type into a reference type when deliberate indirection is needed. Assignment between references also follows mutability: mutable-to-immutable is implicit, while the reverse direction (storing an immutable view into a `mut` slot) is **rejected**, with deep value types exempt because they are copies (see [Data Types](../specifications/03_DataTypes.md)).
 
 ## Classes
 

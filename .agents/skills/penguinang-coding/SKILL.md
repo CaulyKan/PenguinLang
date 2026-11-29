@@ -488,12 +488,14 @@ initial {
 }
 
 // wait forms:
-wait 5 tick;                    // duration (simulation ticks)
+wait 5;                         // duration (simulation ticks)
 let v: T = wait ev;             // event with payload
 let v: T = wait this.x;         // port/channel
-let v: T = wait change(x);      // edge — parks until watched value differs, yields new value
 wait;                           // bare: one delta round
-wait a == 5;                    // condition (re-evaluated each scheduler round)
+// REMOVED by the scheduler redesign (M0) — both compilers reject them:
+//   `wait 5 tick;` (a parse error; write `wait 5;`), `wait change(x)` and
+//   `wait <condition>;` (E_TYPE_MISMATCH: a condition has no wake source —
+//   wait on a channel, event or signal instead).
 
 // Channels (store-and-forward):
 let q: mut Fifo<i64> = new Fifo<i64>(8, new FifoPolicy.backpressure());
@@ -663,7 +665,9 @@ When adding a new source file to the compiler:
 PenguinLang has many reserved keywords. When naming enum variants, you MUST avoid these words — the parser rejects any identifier that matches a keyword.
 
 **Complete keyword list** (from the EmperorPenguin lexer; integer type names `i8`…`u64` are also reserved type names):
-`async`, `async_fun`, `auto`, `bool`, `break`, `cast`, `catch`, `char`, `class`, `connect`, `construct`, `continue`, `double`, `elif`, `else`, `enum`, `export`, `extern`, `false`, `float`, `for`, `fun`, `if`, `impl`, `in`, `initial`, `input`, `interface`, `is`, `let`, `mut`, `namespace`, `new`, `output`, `pure`, `return`, `string`, `template` (after `#`), `this`, `tick`, `true`, `try`, `type`, `using`, `void`, `wait`, `while`, `yield`, `Self`
+`async`, `async_fun`, `auto`, `bool`, `break`, `cast`, `catch`, `char`, `class`, `connect`, `construct`, `continue`, `double`, `elif`, `else`, `enum`, `export`, `extern`, `false`, `float`, `for`, `fun`, `if`, `impl`, `in`, `initial`, `input`, `interface`, `is`, `let`, `mut`, `namespace`, `new`, `output`, `pure`, `return`, `string`, `template` (after `#`), `this`, `true`, `try`, `type`, `using`, `void`, `wait`, `while`, `yield`, `Self`
+
+(`tick` is NOT a keyword — the `wait n tick;` long form was removed in M0 and the token was un-reserved.)
 
 **Strategy**: add a suffix to disambiguate:
 

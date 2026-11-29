@@ -15,10 +15,12 @@ namespace emperor {
 class IfaceLayoutPass {
     // 共享编译状态（M1 pass 类模式）：.none() 哑默认 + 构造函数 .some(model) 赋值，
     // 破除 SemanticModel <-> 本 pass 的类环。
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // 唯一入口：原 pass_interface_implementation
@@ -34,8 +36,8 @@ class IfaceLayoutPass {
             }
             if (i < ast_count + this.model.some.libmeta_total_injected()) {
                 let ai: i64 = this.model.some.libmeta_ast_index(i);
-                let ast_def: Definition = unit.definitions.at(cast<u64>(ai)).some;
-                let bound_def: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+                let ast_def: mut Definition = unit.definitions.at(cast<u64>(ai)).some;
+                let bound_def: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
                 let vt_scope: mut BoundScope = if (this.model.some.top_level_in_global) {
                     result.global_scope
                 } else {
@@ -43,7 +45,7 @@ class IfaceLayoutPass {
                 };
                 result.definitions.set(cast<u64>(i), this.build_vtables_for_def(ast_def, bound_def, vt_scope));
             } else {
-                let bound_def: BoundDefinition = result.definitions.at(cast<u64>(i)).some;
+                let bound_def: mut BoundDefinition = result.definitions.at(cast<u64>(i)).some;
                 result.definitions.set(cast<u64>(i), this.build_vtables_for_specialized_def(bound_def, def_lookup_scope(bound_def, result.global_scope)));
             }
             i = i + 1;
@@ -55,13 +57,13 @@ class IfaceLayoutPass {
         // Walks the bound tree recursively (classes may be nested in namespaces).
         let m: mut i64 = 0;
         while (m < cast<i64>(result.definitions.size())) {
-            let mdef: BoundDefinition = result.definitions.at(cast<u64>(m)).some;
+            let mdef: mut BoundDefinition = result.definitions.at(cast<u64>(m)).some;
             this.merge_inherited_vtables_for_def(mdef, def_lookup_scope(mdef, result.global_scope));
             m = m + 1;
         }
     }
 
-    fun merge_inherited_vtables_for_def(mut this, def: BoundDefinition, global_scope: BoundScope) {
+    fun merge_inherited_vtables_for_def(mut this, def: mut BoundDefinition, global_scope: mut BoundScope) {
         _utils.trace_enter("Enter merge_inherited_vtables_for_def");
         // Pass 6 phase 2 (batch 3.3a: per-processor constant 6, `>` so the
         // phase-1 marker does not skip this merge; phase 1 uses `>=` to stay
@@ -74,7 +76,7 @@ class IfaceLayoutPass {
             this.merge_container_vtables(def.enum_def.vtables, def.enum_def.interface_impls, global_scope);
         }
         if (def is BoundDefinition.namespace_def) {
-            let ns: BoundNamespaceDefinition = def.namespace_def;
+            let ns: mut BoundNamespaceDefinition = def.namespace_def;
             for (let child in ns.children) {
                 this.merge_inherited_vtables_for_def(child, global_scope);
             }
@@ -88,9 +90,9 @@ class IfaceLayoutPass {
     // vtables copied into the container; copied vtables' interface types are
     // added back to the worklist so multi-level chains (IBaz -> IBar -> IFoo) are
     // flattened to any depth.
-    fun merge_container_vtables(mut this, container_vtables: mut _utils.List<BoundVTable>, seed_impls: _utils.List<BoundDefinition>, global_scope: BoundScope) {
+    fun merge_container_vtables(mut this, container_vtables: mut _utils.List<BoundVTable>, seed_impls: _utils.List<mut BoundDefinition>, global_scope: mut BoundScope) {
         _utils.trace_enter("Enter merge_container_vtables");
-        let worklist: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+        let worklist: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
         for (let sd in seed_impls) {
             if (sd is BoundDefinition.impl_def) {
                 worklist.push(sd.impl_def.interface_type);
@@ -99,7 +101,7 @@ class IfaceLayoutPass {
         let processed: mut _utils.List<string> = new _utils.List<string>();
         let wi: mut i64 = 0;
         while (wi < cast<i64>(worklist.size())) {
-            let iface_type: BoundType = worklist.at(cast<u64>(wi)).some;
+            let iface_type: mut BoundType = worklist.at(cast<u64>(wi)).some;
             wi = wi + 1;
             let iface_name: string = iface_type.display_name();
             let already_processed: mut bool = false;
@@ -108,9 +110,9 @@ class IfaceLayoutPass {
             }
             if (already_processed) { continue; }
             processed.push(iface_name);
-            let src_opt: Option<BoundInterfaceDefinition> = this.specialized_interface_for_type(iface_type, global_scope);
+            let src_opt: Option<mut BoundInterfaceDefinition> = this.specialized_interface_for_type(iface_type, global_scope);
             if (src_opt.is_none()) { continue; }
-            let src: BoundInterfaceDefinition = src_opt.some;
+            let src: mut BoundInterfaceDefinition = src_opt.some;
             for (let svt in src.vtables) {
                 if (!this.has_vtable_for_interface(container_vtables, svt.interface_type)) {
                     let new_vt: mut BoundVTable = new BoundVTable();
@@ -131,34 +133,34 @@ class IfaceLayoutPass {
     // Resolve the (possibly specialized) interface def for a BoundType that
     // references an interface (e.g. IBar<u8>). Returns the template for
     // non-generic types, or none if not an interface.
-    fun specialized_interface_for_type(this, iface_type: BoundType, global_scope: BoundScope) -> Option<BoundInterfaceDefinition> {
+    fun specialized_interface_for_type(this, iface_type: mut BoundType, global_scope: mut BoundScope) -> mut Option<mut BoundInterfaceDefinition> {
         _utils.trace_enter("Enter specialized_interface_for_type");
-        if (iface_type.type_definition.is_none()) { return new Option<BoundInterfaceDefinition>.none(); }
-        let td: BoundDefinition = iface_type.type_definition.some;
-        if (!(td is BoundDefinition.interface_def)) { return new Option<BoundInterfaceDefinition>.none(); }
-        let tmpl: BoundInterfaceDefinition = td.interface_def;
+        if (iface_type.type_definition.is_none()) { return new Option<mut BoundInterfaceDefinition>.none(); }
+        let td: mut BoundDefinition = iface_type.type_definition.some;
+        if (!(td is BoundDefinition.interface_def)) { return new Option<mut BoundInterfaceDefinition>.none(); }
+        let tmpl: mut BoundInterfaceDefinition = td.interface_def;
         if (cast<i64>(iface_type.generic_args.size()) > 0) {
             let mangled: string = MonomorphizePass.mangle_generic_name(tmpl.full_name, iface_type.generic_args);
-            let spec_sym: Option<BoundSymbol> = global_scope.lookup_type_in_scope(mangled);
+            let spec_sym: Option<mut BoundSymbol> = global_scope.lookup_type_in_scope(mangled);
             if (spec_sym.is_some()) {
                 if (spec_sym.some is BoundSymbol.type_sym) {
                     if (let spec_td := spec_sym.some.type_sym.bound_type.type_definition.some) {
                         if (spec_td is BoundDefinition.interface_def) {
-                            return new Option<BoundInterfaceDefinition>.some(spec_td.interface_def);
+                            return new Option<mut BoundInterfaceDefinition>.some(spec_td.interface_def);
                         }
                     }
                 }
             }
         }
-        return new Option<BoundInterfaceDefinition>.some(tmpl);
+        return new Option<mut BoundInterfaceDefinition>.some(tmpl);
     }
 
-    fun build_vtables_for_specialized_def(mut this, bound_def: BoundDefinition, global_scope: mut BoundScope) -> BoundDefinition {
+    fun build_vtables_for_specialized_def(mut this, bound_def: mut BoundDefinition, global_scope: mut BoundScope) -> mut BoundDefinition {
         _utils.trace_enter("Enter build_vtables_for_specialized_def");
         if (BoundDefinition.get_pass_index(bound_def) >= 6) { return bound_def; }
         if (bound_def is BoundDefinition.class_def) {
             let cls: mut BoundClassDefinition = bound_def.class_def;
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(cls.name), cls.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(cls.name), cls.ast_source);
             if (ast_def.is_some() && ast_def.some is Definition.class_def) {
                 this.build_class_vtables(ast_def.some.class_def, cls, global_scope);
             }
@@ -168,7 +170,7 @@ class IfaceLayoutPass {
         }
         if (bound_def is BoundDefinition.enum_def) {
             let e: mut BoundEnumDefinition = bound_def.enum_def;
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(e.name), e.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(e.name), e.ast_source);
             if (ast_def.is_some() && ast_def.some is Definition.enum_def) {
                 this.build_enum_vtables(ast_def.some.enum_def, e, global_scope);
             }
@@ -178,7 +180,7 @@ class IfaceLayoutPass {
         }
         if (bound_def is BoundDefinition.interface_def) {
             let iface: mut BoundInterfaceDefinition = bound_def.interface_def;
-            let ast_def: Option<Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(iface.name), iface.ast_source);
+            let ast_def: Option<mut Definition> = replay_find_ast_def(this.model.some, this.extract_template_name(iface.name), iface.ast_source);
             if (ast_def.is_some()) {
                 if (ast_def.some is Definition.interface_def) {
                     this.build_interface_vtables(ast_def.some.interface_def, iface, global_scope);
@@ -202,10 +204,10 @@ class IfaceLayoutPass {
         if (cls.scope.is_none()) { return; }
         for (let impl_def in cls.interface_impls) {
             if (impl_def is BoundDefinition.impl_def) {
-                let bi: BoundInterfaceImplementation = impl_def.impl_def;
+                let bi: mut BoundInterfaceImplementation = impl_def.impl_def;
                 if (bi.source_impl_def.is_some()) {
                     if (bi.source_impl_def.some is Definition.impl_def) {
-                        let ast_impl: InterfaceImplementation = bi.source_impl_def.some.impl_def;
+                        let ast_impl: mut InterfaceImplementation = bi.source_impl_def.some.impl_def;
                         // Resolve the interface by SIMPLE name (like build_class_vtables)
                         // so the emitted interface_id global is `IJsonSerializable` —
                         // matching how the CALLER computes it. bi.interface_type (with
@@ -237,10 +239,10 @@ class IfaceLayoutPass {
         if (e.scope.is_none()) { return; }
         for (let impl_def in e.interface_impls) {
             if (impl_def is BoundDefinition.impl_def) {
-                let bi: BoundInterfaceImplementation = impl_def.impl_def;
+                let bi: mut BoundInterfaceImplementation = impl_def.impl_def;
                 if (bi.source_impl_def.is_some()) {
                     if (bi.source_impl_def.some is Definition.impl_def) {
-                        let ast_impl: InterfaceImplementation = bi.source_impl_def.some.impl_def;
+                        let ast_impl: mut InterfaceImplementation = bi.source_impl_def.some.impl_def;
                         let iface_type: mut BoundType = this.model.some.type_registry.make_error_type();
         if (ast_impl.type_spec.is_some()) {
             iface_type = m.resolve_impl_base_type(ast_impl.type_spec.some, global_scope, ast_impl.location);
@@ -276,7 +278,7 @@ class IfaceLayoutPass {
     }
 
 
-    fun build_vtables_for_def(mut this, ast_def: Definition, bound_def: BoundDefinition, global_scope: mut BoundScope) -> BoundDefinition {
+    fun build_vtables_for_def(mut this, ast_def: mut Definition, bound_def: mut BoundDefinition, global_scope: mut BoundScope) -> mut BoundDefinition {
         _utils.trace_enter("Enter build_vtables_for_def");
         if (BoundDefinition.get_pass_index(bound_def) >= 6) { return bound_def; }
         if (bound_def is BoundDefinition.class_def && ast_def is Definition.class_def) {
@@ -308,8 +310,8 @@ class IfaceLayoutPass {
             let ns_scope: mut BoundScope = ns.scope.some;
             let k: mut i64 = 0;
             while (k < cast<i64>(ns.children.size())) {
-                let bound_child: BoundDefinition = ns.children.at(cast<u64>(k)).some;
-                let ast_child: Option<Definition> = this.find_matching_ast_child(ast_def.namespace_def, bound_child);
+                let bound_child: mut BoundDefinition = ns.children.at(cast<u64>(k)).some;
+                let ast_child: Option<mut Definition> = this.find_matching_ast_child(ast_def.namespace_def, bound_child);
                 if (ast_child.is_some()) {
                     ns.children.set(cast<u64>(k), this.build_vtables_for_def(ast_child.some, bound_child, ns_scope));
                 }
@@ -322,45 +324,58 @@ class IfaceLayoutPass {
         return bound_def;
     }
 
-    fun find_matching_ast_child(this, ast_ns: NamespaceDefinition, bound_child: BoundDefinition) -> Option<Definition> {
+    fun find_matching_ast_child(this, ast_ns: mut NamespaceDefinition, bound_child: mut BoundDefinition) -> mut Option<mut Definition> {
         _utils.trace_enter("Enter find_matching_ast_child");
         for (let ast_child in ast_ns.children) {
             if (ast_child is Definition.function_def && bound_child is BoundDefinition.function_def) {
                 if (ast_child.function_def.name == bound_child.function_def.name) {
-                    return new Option<Definition>.some(ast_child);
+                    return new Option<mut Definition>.some(ast_child);
                 }
             }
             if (ast_child is Definition.class_def && bound_child is BoundDefinition.class_def) {
                 if (ast_child.class_def.name == bound_child.class_def.name) {
-                    return new Option<Definition>.some(ast_child);
+                    return new Option<mut Definition>.some(ast_child);
                 }
             }
             if (ast_child is Definition.interface_def && bound_child is BoundDefinition.interface_def) {
                 if (ast_child.interface_def.name == bound_child.interface_def.name) {
-                    return new Option<Definition>.some(ast_child);
+                    return new Option<mut Definition>.some(ast_child);
                 }
             }
             if (ast_child is Definition.enum_def && bound_child is BoundDefinition.enum_def) {
                 if (ast_child.enum_def.name == bound_child.enum_def.name) {
-                    return new Option<Definition>.some(ast_child);
+                    return new Option<mut Definition>.some(ast_child);
+                }
+            }
+            if (ast_child is Definition.namespace_def && bound_child is BoundDefinition.namespace_def) {
+                // Nested namespaces (`namespace std { namespace io { ... } }`)
+                // must keep recursing: without this branch the AST walk stopped
+                // at the first namespace level, so every class/enum/interface
+                // inside a NESTED namespace never had its vtables built — its
+                // metadata carried no interface_map entry (std.io.
+                // StringLineIterator's `impl __builtin.IIterator<string>` was
+                // missing, so an interface-typed next() read a bad slot).
+                // Mirrors the namespace branch in ResolveTypes and BindBodies.
+                if (ast_child.namespace_def.name == bound_child.namespace_def.name) {
+                    return new Option<mut Definition>.some(ast_child);
                 }
             }
             if (ast_child is Definition.impl_for_def && bound_child is BoundDefinition.impl_for_def) {
-                return new Option<Definition>.some(ast_child);
+                return new Option<mut Definition>.some(ast_child);
             }
             if (ast_child is Definition.initial_routine && bound_child is BoundDefinition.initial_routine) {
-                return new Option<Definition>.some(ast_child);
+                return new Option<mut Definition>.some(ast_child);
             }
             if (ast_child is Definition.global_var && bound_child is BoundDefinition.global_var_def) {
                 if (ast_child.global_var.name == bound_child.global_var_def.name) {
-                    return new Option<Definition>.some(ast_child);
+                    return new Option<mut Definition>.some(ast_child);
                 }
             }
         }
-        return new Option<Definition>.none();
+        return new Option<mut Definition>.none();
     }
 
-    fun build_class_vtables(mut this, ast_cls: ClassDefinition, bound_cls: mut BoundClassDefinition, global_scope: mut BoundScope) {
+    fun build_class_vtables(mut this, ast_cls: mut ClassDefinition, bound_cls: mut BoundClassDefinition, global_scope: mut BoundScope) {
         _utils.trace_enter("Enter build_class_vtables");
         // resolve_impl_base_type/resolve_type_name take `mut this`; rebind the
         // (immutably-typed) Option payload to a mutable binding first.
@@ -368,7 +383,7 @@ class IfaceLayoutPass {
         let class_scope: mut BoundScope = bound_cls.scope.some;
         for (let member in ast_cls.members) {
             if (member is Definition.impl_def) {
-                let impl_entry: InterfaceImplementation = member.impl_def;
+                let impl_entry: mut InterfaceImplementation = member.impl_def;
                 let iface_type: mut BoundType = this.model.some.type_registry.make_error_type();
         if (impl_entry.type_spec.is_some()) {
             iface_type = m.resolve_impl_base_type(impl_entry.type_spec.some, global_scope, impl_entry.location);
@@ -388,7 +403,7 @@ class IfaceLayoutPass {
         }
     }
 
-    fun has_vtable_for_interface(this, vtables: _utils.List<BoundVTable>, iface_type: BoundType) -> bool {
+    fun has_vtable_for_interface(this, vtables: _utils.List<BoundVTable>, iface_type: mut BoundType) -> bool {
         _utils.trace_enter("Enter has_vtable_for_interface");
         for (let vt in vtables) {
             if (vt.interface_type.display_name() == iface_type.display_name()) {
@@ -398,7 +413,7 @@ class IfaceLayoutPass {
         return false;
     }
 
-    fun build_enum_vtables(mut this, ast_enum: EnumDefinition, bound_enum: mut BoundEnumDefinition, global_scope: mut BoundScope) {
+    fun build_enum_vtables(mut this, ast_enum: mut EnumDefinition, bound_enum: mut BoundEnumDefinition, global_scope: mut BoundScope) {
         _utils.trace_enter("Enter build_enum_vtables");
         // resolve_impl_base_type/resolve_type_name take `mut this`; rebind the
         // (immutably-typed) Option payload to a mutable binding first.
@@ -406,7 +421,7 @@ class IfaceLayoutPass {
         let enum_scope: mut BoundScope = bound_enum.scope.some;
         for (let member in ast_enum.members) {
             if (member is Definition.impl_def) {
-                let impl_entry: InterfaceImplementation = member.impl_def;
+                let impl_entry: mut InterfaceImplementation = member.impl_def;
                 let iface_type: mut BoundType = this.model.some.type_registry.make_error_type();
         if (impl_entry.type_spec.is_some()) {
             iface_type = m.resolve_impl_base_type(impl_entry.type_spec.some, global_scope, impl_entry.location);
@@ -423,7 +438,7 @@ class IfaceLayoutPass {
         }
     }
 
-    fun build_interface_vtables(mut this, ast_iface: InterfaceDefinition, bound_iface: mut BoundInterfaceDefinition, global_scope: mut BoundScope) {
+    fun build_interface_vtables(mut this, ast_iface: mut InterfaceDefinition, bound_iface: mut BoundInterfaceDefinition, global_scope: mut BoundScope) {
         _utils.trace_enter("Enter build_interface_vtables");
         // resolve_impl_base_type/resolve_type_name take `mut this`; rebind the
         // (immutably-typed) Option payload to a mutable binding first.
@@ -438,7 +453,7 @@ class IfaceLayoutPass {
         let iface_scope: mut BoundScope = bound_iface.scope.some;
         for (let member in ast_iface.members) {
             if (member is Definition.impl_def) {
-                let impl_entry: InterfaceImplementation = member.impl_def;
+                let impl_entry: mut InterfaceImplementation = member.impl_def;
                 let iface_type: mut BoundType = this.model.some.type_registry.make_error_type();
         if (impl_entry.type_spec.is_some()) {
             iface_type = m.resolve_impl_base_type(impl_entry.type_spec.some, global_scope, impl_entry.location);
@@ -460,16 +475,16 @@ class IfaceLayoutPass {
     // Type args are resolved in `arg_scope` (the impl's enclosing scope) so a
     // nested interface impl like IBar<T> { impl IFoo<T> {...} } resolves T from
     // IBar's scope; the specialized def is looked up in global_scope.
-    fun resolve_specialized_interface(this, tmpl_iface: BoundInterfaceDefinition, impl_entry: InterfaceImplementation, arg_scope: BoundScope, global_scope: BoundScope) -> BoundInterfaceDefinition {
+    fun resolve_specialized_interface(this, tmpl_iface: mut BoundInterfaceDefinition, impl_entry: mut InterfaceImplementation, arg_scope: mut BoundScope, global_scope: mut BoundScope) -> mut BoundInterfaceDefinition {
         _utils.trace_enter("Enter resolve_specialized_interface");
         if (impl_entry.type_spec.is_some()) {
             if (cast<i64>(impl_entry.type_spec.some.generic_args.size()) > 0) {
-                let args: mut _utils.List<BoundTypeArg> = new _utils.List<BoundTypeArg>();
+                let args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
                 for (let ga in impl_entry.type_spec.some.generic_args) {
                     args.push(this.model.some.resolve_types_pass.resolve_single_generic_arg(ga, arg_scope));
                 }
                 let mangled: string = MonomorphizePass.mangle_generic_name(tmpl_iface.full_name, args);
-                let spec_sym: Option<BoundSymbol> = global_scope.lookup_type_in_scope(mangled);
+                let spec_sym: Option<mut BoundSymbol> = global_scope.lookup_type_in_scope(mangled);
                 if (spec_sym.is_some()) {
                     if (spec_sym.some is BoundSymbol.type_sym) {
                         if (let spec_td := spec_sym.some.type_sym.bound_type.type_definition.some) {
@@ -484,7 +499,7 @@ class IfaceLayoutPass {
         return tmpl_iface;
     }
 
-    fun build_vtable_slots(mut this, impl_entry: InterfaceImplementation, vtable: mut BoundVTable, global_scope: mut BoundScope, impl_scope: mut BoundScope) {
+    fun build_vtable_slots(mut this, impl_entry: mut InterfaceImplementation, vtable: mut BoundVTable, global_scope: mut BoundScope, impl_scope: mut BoundScope) {
         _utils.trace_enter("Enter build_vtable_slots");
         // Build one vtable slot per non-constructor interface method, in interface
         // declaration order (matches resolve_vtable_slot's index computation). Each
@@ -494,25 +509,25 @@ class IfaceLayoutPass {
         // Use the already-resolved vtable.interface_type rather than a name lookup
         // (the interface may be nested in a namespace the bare lookup can't reach).
         if (vtable.interface_type.type_definition.is_none()) { return; }
-        let tmpl_td: BoundDefinition = vtable.interface_type.type_definition.some;
+        let tmpl_td: mut BoundDefinition = vtable.interface_type.type_definition.some;
         if (!(tmpl_td is BoundDefinition.interface_def)) { return; }
-        let tmpl_iface: BoundInterfaceDefinition = tmpl_td.interface_def;
-        let spec_iface: BoundInterfaceDefinition = this.resolve_specialized_interface(tmpl_iface, impl_entry, impl_scope, global_scope);
+        let tmpl_iface: mut BoundInterfaceDefinition = tmpl_td.interface_def;
+        let spec_iface: mut BoundInterfaceDefinition = this.resolve_specialized_interface(tmpl_iface, impl_entry, impl_scope, global_scope);
         for (let md in tmpl_iface.methods) {
             if (md is BoundDefinition.function_def) {
                 if (md.function_def.name != "new") {
                     let slot: mut BoundVTableSlot = new BoundVTableSlot();
                     if (md.function_def.symbol.is_some()) {
-                        slot.interface_method = new Option<BoundFunctionSymbol>.some(md.function_def.symbol.some);
+                        slot.interface_method = new Option<mut BoundFunctionSymbol>.some(md.function_def.symbol.some);
                     }
                     let mname: string = md.function_def.name;
-                    let override_sym: Option<BoundSymbol> = impl_scope.lookup_symbol(mname);
+                    let override_sym: Option<mut BoundSymbol> = impl_scope.lookup_symbol(mname);
                     if (override_sym.is_some()) {
                         if (override_sym.some is BoundSymbol.function_sym) {
-                            slot.implementation_method = new Option<BoundFunctionSymbol>.some(override_sym.some.function_sym);
+                            slot.implementation_method = new Option<mut BoundFunctionSymbol>.some(override_sym.some.function_sym);
                         }
                     } else if (spec_iface.scope.is_some()) {
-                        let def_sym: Option<BoundSymbol> = spec_iface.scope.some.lookup_symbol(mname);
+                        let def_sym: Option<mut BoundSymbol> = spec_iface.scope.some.lookup_symbol(mname);
                         if (def_sym.is_some()) {
                             if (def_sym.some is BoundSymbol.function_sym) {
                                 // Skip extern interface methods with no user override
@@ -521,7 +536,7 @@ class IfaceLayoutPass {
                                 // function body is never generated, so the vtable entry
                                 // would reference an undefined symbol.
                                 if (!def_sym.some.function_sym.is_extern) {
-                                    slot.implementation_method = new Option<BoundFunctionSymbol>.some(def_sym.some.function_sym);
+                                    slot.implementation_method = new Option<mut BoundFunctionSymbol>.some(def_sym.some.function_sym);
                                 }
                             }
                         }
@@ -533,7 +548,7 @@ class IfaceLayoutPass {
         this.model.some.trace("build vtable slots: " + impl_scope.full_name + " implements " + vtable.interface_type.display_name() + " (" + cast<string>(vtable.slots.size()) + " slots)");
     }
 
-    fun process_impl_for(mut this, ast_impl: InterfaceForImplementation, bound_impl: mut BoundInterfaceForImplementation, global_scope: mut BoundScope, impl_scope: mut BoundScope) {
+    fun process_impl_for(mut this, ast_impl: mut InterfaceForImplementation, bound_impl: mut BoundInterfaceForImplementation, global_scope: mut BoundScope, impl_scope: mut BoundScope) {
         _utils.trace_enter("Enter process_impl_for");
         // resolve_impl_base_type/resolve_type_name take `mut this`; rebind the
         // (immutably-typed) Option payload to a mutable binding first.
@@ -569,17 +584,17 @@ class IfaceLayoutPass {
         for (let func in ast_impl.functions) {
             if (func is Definition.function_def) {
                 let slot: mut BoundVTableSlot = new BoundVTableSlot();
-                let iface_sym: Option<BoundSymbol> = impl_scope.lookup_type_in_scope(ast_impl.type_name);
+                let iface_sym: Option<mut BoundSymbol> = impl_scope.lookup_type_in_scope(ast_impl.type_name);
                 if (iface_sym.is_some()) {
                     if (iface_sym.some is BoundSymbol.type_sym) {
-                        let iface_def: BoundDefinition = iface_sym.some.type_sym.bound_type.type_definition.some;
+                        let iface_def: mut BoundDefinition = iface_sym.some.type_sym.bound_type.type_definition.some;
                         if (iface_def is BoundDefinition.interface_def) {
-                            let iface: BoundInterfaceDefinition = iface_def.interface_def;
+                            let iface: mut BoundInterfaceDefinition = iface_def.interface_def;
                             for (let md in iface.methods) {
                                 if (md is BoundDefinition.function_def) {
                                     if (md.function_def.name == func.function_def.name) {
                                         if (md.function_def.symbol.is_some()) {
-                                            slot.interface_method = new Option<BoundFunctionSymbol>.some(md.function_def.symbol.some);
+                                            slot.interface_method = new Option<mut BoundFunctionSymbol>.some(md.function_def.symbol.some);
                                         }
                                     }
                                 }
@@ -588,10 +603,10 @@ class IfaceLayoutPass {
                     }
                 }
                 if (func.function_def.name != "") {
-                    let impl_sym: Option<BoundSymbol> = impl_scope.lookup_symbol(func.function_def.name);
+                    let impl_sym: Option<mut BoundSymbol> = impl_scope.lookup_symbol(func.function_def.name);
                     if (impl_sym.is_some()) {
                         if (impl_sym.some is BoundSymbol.function_sym) {
-                            slot.implementation_method = new Option<BoundFunctionSymbol>.some(impl_sym.some.function_sym);
+                            slot.implementation_method = new Option<mut BoundFunctionSymbol>.some(impl_sym.some.function_sym);
                         }
                     }
                 }

@@ -35,18 +35,20 @@ The binding that receives a while-expression value needs an explicit type annota
 
 ## for
 
-`for` is for-in only — there is no C-style `for(;;)`. The loop variable may carry a type annotation; `mut` on the `let` selects the mutable iterator path:
+`for` is for-in only — there is no C-style `for(;;)`. The loop variable may carry a type annotation. A for loop ALWAYS desugars to `iter()` (the read-only path); it never calls `iter_mut()` implicitly. To iterate mutably, write the iterator yourself: `for (let x : mut T in c.iter_mut())`.
 
 ```penguin
 for (let i : i64 in range(0, 3)) {
     print(cast<string>(i));      // 012
 }
 
-for (let item in list) { ... }        // uses iter()
-for (let mut item in list) { ... }    // uses iter_mut()
+for (let item in list) { ... }                      // uses iter()
+for (let x : mut Foo in list.iter_mut()) { ... }    // explicit mutable iterator
 ```
 
-The iterable desugars to `iter()`/`iter_mut()` over `IIterator<T>.next() -> Option<T>`; an expression that is already an iterator is used as-is. `let mut` cannot be combined with an explicit type — `for (let mut i : i64 in ...)` is a compile error.
+The iterable desugars to `iter()` over `IIterator<T>.next() -> Option<T>`; an expression that is already an iterator is used as-is. `let mut` cannot be combined with an explicit type — `for (let mut i : i64 in ...)` is a compile error.
+
+A MUTABLE loop variable (`let x : mut T` / `let mut x`) is checked against the iteration's ELEMENT type: it is legal when the element is a mutable view (`List<mut Foo>`, `array<mut Foo>`, an iterator yielding `mut Foo`) or a VALUE type (primitive, enum, value class — the variable is then a mutable copy); over an immutable REFERENCE-type element it is a compile error telling you to use a container of `mut T` or call `iter_mut()` explicitly. `iter_mut()` itself is callable only when its iterator's element type is mutable, regardless of whether the container binding is mutable.
 
 `range(start, end)` produces the standard integer iterator (end-exclusive). Iterator combinators (`map`/`filter`/`reduce`/`all`/`any`/`into`) are available on the concrete iterator classes on the native compilers — see [Function](./04_Function.md).
 

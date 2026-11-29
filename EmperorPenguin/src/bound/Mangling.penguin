@@ -70,6 +70,11 @@ export fun base62_decode_string(s: string) -> string {
 
 // Pretty one serialized argument.
 fun _mangle_pretty_arg(arg: string) -> string {
+    // A mutable TYPE argument carries the "mut:" tag (type-argument mutability
+    // is part of the specialization identity — see serialize_bound_type_arg).
+    if (string_starts_with_at(arg, 0, "mut:")) {
+        return "mut " + _mangle_pretty_arg(string_substring(arg, 4, string_length(arg) - 4));
+    }
     if (string_starts_with_at(arg, 0, "i64:")) {
         return string_substring(arg, 4, string_length(arg) - 4);
     }
@@ -245,6 +250,12 @@ fun _mangle_is_primitive_name(name: string) -> bool {
 // payload for Vector<JsonValue> is "<global>.std.Vector<<global>.std.JsonValue>",
 // while primitives ride bare: "…<u8>", "…<string>").
 fun _mangle_unpretty_arg(arg: string) -> string {
+    // A "mut "-prefixed spelling is a mutable TYPE argument (demangle_name's
+    // output form of the "mut:" serialization tag). Checked first: "mut" is a
+    // keyword, so it can never be a class name or a value-arg text.
+    if (string_starts_with_at(arg, 0, "mut ")) {
+        return "mut:" + _mangle_unpretty_arg(string_substring(arg, 4, string_length(arg) - 4));
+    }
     if (arg == "true") { return "bool:t"; }
     if (arg == "false") { return "bool:f"; }
     if (string_starts_with_at(arg, 0, "\"") && string_length(arg) >= 2) {

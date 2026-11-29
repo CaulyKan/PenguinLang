@@ -35,14 +35,78 @@ namespace BabyPenguin.Parser
             Reporter = reporter;
         }
 
+        /// <summary>
+        /// The diagnostic for the removed `wait n tick;` long form. The
+        /// `wait n tick; long form was removed` substring is asserted on BOTH
+        /// compilers (Tests/TimingTest/WaitTickExplicitUnit.md — EmperorPenguin's
+        /// parser reports the same sentence).
+        /// </summary>
+        public const string WaitTickRemovedMessage =
+            "wait n tick; long form was removed (concurrency redesign M0): only the short form exists - write wait n;";
+
         public override void SyntaxError(TextWriter output, IRecognizer recognizer, S offendingSymbol, int line,
             int col, string msg, RecognitionException e)
         {
             HasError = true;
             var loc = new SourceLocation(File, "", line, line, col, col);
             CurrentContext = (recognizer as PenguinLangParser)?.Context as ParserRuleContext;
-            Reporter.Write(DiagnosticLevel.Error, msg, loc);
+            // `wait n tick;` (the long timer-wait form) was REMOVED in the
+            // concurrency redesign (M0) — only `wait n;` exists. The grammar has
+            // no arm for it on purpose (a 'tick' literal would become an
+            // implicit token ahead of Identifier, i.e. a reserved word), so the
+            // stray `tick` surfaces as a generic ANTLR syntax error on that
+            // token. When it is the `tick` of a same-statement `wait <expr>`,
+            // swap in the removal message (a real E_PARSE, not an internal
+            // error); every other error is untouched.
+            var code = ErrorCode.E_INTERNAL;
+            if (recognizer is PenguinLangParser parser && offendingSymbol is IToken token
+                && IsRemovedWaitTickForm(parser, token))
+            {
+                msg = WaitTickRemovedMessage;
+                code = ErrorCode.E_PARSE;
+            }
+            Reporter.Write(DiagnosticLevel.Error, msg, loc, code);
             // base.SyntaxError(output, recognizer, offendingSymbol, line, col, msg, e);
+        }
+
+        /// <summary>
+        /// True when <paramref name="offending"/> is the `tick` identifier of the
+        /// removed `wait <expr> tick;` form: the offending token must be the
+        /// identifier `tick`, and walking back over its statement
+        /// (nesting-aware — a parenthesized/bracketed/block operand is stepped
+        /// over as a unit; a statement-level `;` or an unbalanced opener ends
+        /// the statement) the first statement-level token must be the `wait`
+        /// keyword.
+        /// </summary>
+        private static bool IsRemovedWaitTickForm(PenguinLangParser parser, IToken offending)
+        {
+            if (offending.Type != PenguinLangLexer.Identifier || offending.Text != "tick") return false;
+            var stream = parser.TokenStream;
+            var depth = 0;
+            for (var i = offending.TokenIndex - 1; i >= 0; i--)
+            {
+                var t = stream.Get(i);
+                if (t.Channel != Lexer.DefaultTokenChannel) continue;
+                if (t.Text == "wait" && t.Type != PenguinLangLexer.Identifier) return depth == 0;
+                switch (t.Text)
+                {
+                    case ")":
+                    case "]":
+                    case "}":
+                        depth++;
+                        break;
+                    case "(":
+                    case "[":
+                    case "{":
+                        depth--;
+                        if (depth < 0) return false;
+                        break;
+                    case ";":
+                        if (depth == 0) return false;
+                        break;
+                }
+            }
+            return false;
         }
     }
 

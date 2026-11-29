@@ -29,7 +29,7 @@ namespace tinyriscv {
                 this.buf.push(cast<u32>(0));
                 i = i + 1;
             }
-            clk.attach(cast<IReg>(this));
+            clk.attach(cast<mut IReg>(this));
         }
 
         fun read(this, idx: u32) -> u32 {

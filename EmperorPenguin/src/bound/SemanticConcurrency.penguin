@@ -34,7 +34,7 @@ let concurrency_stealable_ctx: mut _utils.List<string> = new _utils.List<string>
 // Peel the binder's implicit interface casts off a spawn argument: the
 // expression binds to the parameter's interface type; the identifier under
 // the casts still names the ctx class via its local's type.
-fun concurrency_unwrap_cast(e: BoundExpression) -> BoundExpression {
+fun concurrency_unwrap_cast(e: mut BoundExpression) -> mut BoundExpression {
     if (e is BoundExpression.cast_expr) {
         if (e.cast_expr.inner.is_some()) {
             return concurrency_unwrap_cast(e.cast_expr.inner.some);
@@ -57,31 +57,39 @@ fun concurrency_ctx_stealable(full_name: string) -> bool {
 // Display-name fallback: local bindings may carry a BoundType whose
 // type_definition is unset; their display name still identifies the ctx
 // class ("[mut ]__SpawnCtx_<n>").
-fun concurrency_ctx_stealable_bt(bt: BoundType) -> bool {
+fun concurrency_ctx_stealable_bt(bt: mut BoundType) -> bool {
     if (bt.type_definition.is_none()) {
         return false;
     }
-    let d: BoundDefinition = bt.type_definition.some;
+    let d: mut BoundDefinition = bt.type_definition.some;
     if (!(d is BoundDefinition.class_def)) {
         return false;
     }
     return concurrency_ctx_stealable(d.class_def.full_name);
 }
 
-export class ConcurrencyAnalysisPass {
-    model: mut Option<SemanticModel> = new Option<SemanticModel>.none();
+export // M4 mutability note: every field is interior analysis state — the walk
+// tables (fn_names/fn_defs/fn_state/cls_defs/stealable_ctx) fill through
+// this.<field>.push(...) member-call chains, the scalars/cursors
+// (warn/strict_handoff/cur_def_full/site counters/site_*) are updated
+// across the recursive walk, and immutable-receiver visitors must reach
+// them. Same pattern as SemanticModel; keep mut everywhere.
+class ConcurrencyAnalysisPass {
+    // interior: mutable model back-link — immut-this helpers read it
+    // to reach the model's mutable state (the canonical back-link pattern).
+    model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
 
     // full_name -> def over every function in the unit (free functions,
     // class/interface methods, synthesized spawn ctx __enter impls).
     fn_names: mut _utils.List<string> = new _utils.List<string>();
-    fn_defs: mut _utils.List<BoundFunctionDefinition> = new _utils.List<BoundFunctionDefinition>();
+    fn_defs: mut _utils.List<mut BoundFunctionDefinition> = new _utils.List<mut BoundFunctionDefinition>();
     // effects memo, index-parallel: 0 unvisited, 2 visiting (cycle edge),
     // 1 dirty, -1 clean.
     fn_state: mut _utils.List<i64> = new _utils.List<i64>();
     // whole-program class table (index_one fills it): the closed-world
     // view the virtual-call relaxation consults — a virtual call is clean
     // when EVERY class implementing the target interface is shareable.
-    cls_defs: mut _utils.List<BoundClassDefinition> = new _utils.List<BoundClassDefinition>();
+    cls_defs: mut _utils.List<mut BoundClassDefinition> = new _utils.List<mut BoundClassDefinition>();
     // stealable spawn-context class names — consumed by the LLVM emitter
     // (`_co_spawn_entry` on such a ctx emits `_co_spawn_entry_stealable`,
     // which sets the runtime's stealable bit; distribution reads it).
@@ -99,14 +107,14 @@ export class ConcurrencyAnalysisPass {
     pinned_sites: mut i64 = 0;
 
     // per-site scratch (judge_site)
-    site_callee: mut Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
+    site_callee: mut Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
     // -Wconcurrency deep diagnosis: the most recent dirty verdict's
     // specific cause (filled by walk_expr at each pin site).
     debug_why: mut string = "";
-    site_result: mut Option<BoundType> = new Option<BoundType>.none();
+    site_result: mut Option<mut BoundType> = new Option<mut BoundType>.none();
 
     fun new(mut this, model: mut SemanticModel) {
-        this.model = new Option<SemanticModel>.some(model);
+        this.model = new Option<mut SemanticModel>.some(model);
     }
 
     // ---- pass entry (SemanticModel.bind, after pass 9, mt flag only) ----
@@ -122,7 +130,7 @@ export class ConcurrencyAnalysisPass {
 
 
     // ---- function table ----
-    fun index_functions(mut this, defs: _utils.List<BoundDefinition>) {
+    fun index_functions(mut this, defs: _utils.List<mut BoundDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
             this.index_one(defs.at(cast<u64>(i)).some);
@@ -130,7 +138,7 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun index_one(mut this, d: BoundDefinition) {
+    fun index_one(mut this, d: mut BoundDefinition) {
         if (d is BoundDefinition.function_def) {
             this.fn_names.push(d.function_def.full_name);
             this.fn_defs.push(d.function_def);
@@ -138,13 +146,13 @@ export class ConcurrencyAnalysisPass {
             return;
         }
         if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             this.cls_defs.push(cls);
             this.index_functions(cls.methods);
             this.index_functions(cls.constructors);
             let m: mut i64 = 0;
             while (m < cast<i64>(cls.interface_impls.size())) {
-                let impld: BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
+                let impld: mut BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
                 if (impld is BoundDefinition.impl_def) {
                     this.index_functions(impld.impl_def.methods);
                 }
@@ -233,7 +241,7 @@ export class ConcurrencyAnalysisPass {
     // ---- spawn sites: the synthesized ctx classes implement
     // __builtin.__ICoroutineEntry (the per-site FUTURE class implements
     // IFuture and is excluded here) ----
-    fun scan_spawn_sites(mut this, defs: _utils.List<BoundDefinition>) {
+    fun scan_spawn_sites(mut this, defs: _utils.List<mut BoundDefinition>) {
         let i: mut i64 = 0;
         while (i < cast<i64>(defs.size())) {
             this.scan_one(defs.at(cast<u64>(i)).some);
@@ -241,9 +249,9 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun scan_one(mut this, d: BoundDefinition) {
+    fun scan_one(mut this, d: mut BoundDefinition) {
         if (d is BoundDefinition.class_def) {
-            let cls: BoundClassDefinition = d.class_def;
+            let cls: mut BoundClassDefinition = d.class_def;
             if (this.class_is_spawn_ctx(cls)) {
                 this.judge_site(cls);
             }
@@ -275,10 +283,10 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun class_is_spawn_ctx(mut this, cls: BoundClassDefinition) -> bool {
+    fun class_is_spawn_ctx(mut this, cls: mut BoundClassDefinition) -> bool {
         let m: mut i64 = 0;
         while (m < cast<i64>(cls.interface_impls.size())) {
-            let impld: BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
+            let impld: mut BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
             if (impld is BoundDefinition.impl_def) {
                 if (this.ends_with(impld.impl_def.interface_type.display_name(), "__ICoroutineEntry")) {
                     return true;
@@ -289,13 +297,13 @@ export class ConcurrencyAnalysisPass {
         return false;
     }
 
-    fun judge_site(mut this, cls: BoundClassDefinition) {
+    fun judge_site(mut this, cls: mut BoundClassDefinition) {
         // 1. args: every ctx field except the future.
         let args_ok: mut bool = true;
         let arg_note: mut string = "";
         let i: mut i64 = 0;
         while (i < cast<i64>(cls.fields.size())) {
-            let f: BoundDefinition = cls.fields.at(cast<u64>(i)).some;
+            let f: mut BoundDefinition = cls.fields.at(cast<u64>(i)).some;
             if (f is BoundDefinition.class_field) {
                 if (f.class_field.name != "fut") {
                     if (!this.type_shareable(f.class_field.bound_type)) {
@@ -313,18 +321,18 @@ export class ConcurrencyAnalysisPass {
         // 2. the callee + its result type: walk __enter's body — the
         // synthesis wraps `f(...)` in `fut.complete(...)`; the interesting
         // call is the one that is neither extern nor complete/complete_unit.
-        this.site_callee = new Option<BoundFunctionSymbol>.none();
-        this.site_result = new Option<BoundType>.none();
+        this.site_callee = new Option<mut BoundFunctionSymbol>.none();
+        this.site_result = new Option<mut BoundType>.none();
         let loc: mut string = cls.name;
         let callee_dirty: mut bool = false;
         let callee_note: mut string = "";
         i = 0;
         while (i < cast<i64>(cls.interface_impls.size())) {
-            let impld: BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
+            let impld: mut BoundDefinition = cls.interface_impls.at(cast<u64>(i)).some;
             if (impld is BoundDefinition.impl_def) {
                 let n: mut i64 = 0;
                 while (n < cast<i64>(impld.impl_def.methods.size())) {
-                    let md: BoundDefinition = impld.impl_def.methods.at(cast<u64>(n)).some;
+                    let md: mut BoundDefinition = impld.impl_def.methods.at(cast<u64>(n)).some;
                     if (md is BoundDefinition.function_def) {
                         if (md.function_def.name == "__enter") {
                             if (md.function_def.body.is_some()) {
@@ -411,20 +419,20 @@ export class ConcurrencyAnalysisPass {
         if (!(fc.callee_symbol.some is BoundSymbol.function_sym)) {
             return;
         }
-        let sym: BoundFunctionSymbol = fc.callee_symbol.some.function_sym;
+        let sym: mut BoundFunctionSymbol = fc.callee_symbol.some.function_sym;
         if (sym.is_extern) {
             return;
         }
         if (sym.name == "complete" || sym.name == "complete_unit") {
-            this.site_result = new Option<BoundType>.some(fc.arguments.at(cast<u64>(0)).some.get_bound_type());
+            this.site_result = new Option<mut BoundType>.some(fc.arguments.at(cast<u64>(0)).some.get_bound_type());
             return;
         }
-        this.site_callee = new Option<BoundFunctionSymbol>.some(sym);
-        this.site_result = new Option<BoundType>.some(fc.get_bound_type());
+        this.site_callee = new Option<mut BoundFunctionSymbol>.some(sym);
+        this.site_result = new Option<mut BoundType>.some(fc.get_bound_type());
     }
 
     // ---- Shareable(T) ----
-    fun type_shareable(mut this, bt: BoundType) -> bool {
+    fun type_shareable(mut this, bt: mut BoundType) -> bool {
         if (bt.kind is TypeKind.PrimitiveKind) {
             // All primitives including string (Imm — audited: no in-place
             // string mutation anywhere in the runtime).
@@ -434,7 +442,7 @@ export class ConcurrencyAnalysisPass {
             if (bt.type_definition.is_none()) {
                 return false;
             }
-            let d: BoundDefinition = bt.type_definition.some;
+            let d: mut BoundDefinition = bt.type_definition.some;
             if (d is BoundDefinition.class_def) {
                 return this.class_shareable(d.class_def);
             }
@@ -445,7 +453,7 @@ export class ConcurrencyAnalysisPass {
         return false;
     }
 
-    fun class_shareable(mut this, cls: BoundClassDefinition) -> bool {
+    fun class_shareable(mut this, cls: mut BoundClassDefinition) -> bool {
         // Own: the explicit-transfer wrapper — Shareable for ANY payload
         // (the binder's construction check guarantees the wrapped graph
         // has no aliases; design doc §4.1/§9).
@@ -455,7 +463,7 @@ export class ConcurrencyAnalysisPass {
         // Sync: the class implements the ISync marker.
         let m: mut i64 = 0;
         while (m < cast<i64>(cls.interface_impls.size())) {
-            let impld: BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
+            let impld: mut BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
             if (impld is BoundDefinition.impl_def) {
                 if (this.ends_with(impld.impl_def.interface_type.display_name(), "ISync")) {
                     return true;
@@ -475,7 +483,7 @@ export class ConcurrencyAnalysisPass {
         }
         let i: mut i64 = 0;
         while (i < cast<i64>(cls.fields.size())) {
-            let f: BoundDefinition = cls.fields.at(cast<u64>(i)).some;
+            let f: mut BoundDefinition = cls.fields.at(cast<u64>(i)).some;
             if (f is BoundDefinition.class_field) {
                 if (!this.type_shareable(f.class_field.bound_type)) {
                     return false;
@@ -542,7 +550,7 @@ export class ConcurrencyAnalysisPass {
         if (fc.arguments.size() == 0) {
             return false;
         }
-        let recv_t: BoundType = fc.arguments.at(cast<u64>(0)).some.get_bound_type();
+        let recv_t: mut BoundType = fc.arguments.at(cast<u64>(0)).some.get_bound_type();
         // A CLASS-typed virtual receiver (port sugar lowers port ops to
         // calls whose static receiver prints as the payload class): judge
         // the class itself. A PRIMITIVE receiver (cast/bit-op sugar) is a
@@ -558,10 +566,10 @@ export class ConcurrencyAnalysisPass {
         let i: mut i64 = 0;
         let found: mut bool = false;
         while (i < cast<i64>(this.cls_defs.size())) {
-            let cls: BoundClassDefinition = this.cls_defs.at(cast<u64>(i)).some;
+            let cls: mut BoundClassDefinition = this.cls_defs.at(cast<u64>(i)).some;
             let m: mut i64 = 0;
             while (m < cast<i64>(cls.interface_impls.size())) {
-                let impld: BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
+                let impld: mut BoundDefinition = cls.interface_impls.at(cast<u64>(m)).some;
                 if (impld is BoundDefinition.impl_def) {
                     let have: string = this.iface_base_name(impld.impl_def.interface_type.display_name());
                     if (have == want) {
@@ -594,7 +602,7 @@ export class ConcurrencyAnalysisPass {
             return false;
         }
         this.fn_state.set(cast<u64>(fi), 2);
-        let fd: BoundFunctionDefinition = this.fn_defs.at(cast<u64>(fi)).some;
+        let fd: mut BoundFunctionDefinition = this.fn_defs.at(cast<u64>(fi)).some;
         let dirty: mut bool = false;
         if (fd.body.is_some()) {
             dirty = this.walk_expr(fd.body.some);
@@ -636,11 +644,11 @@ export class ConcurrencyAnalysisPass {
     //  E3 a reference rooted at the parameter returned
     // Value-typed reads (v.count, primitives) pass — println(v.count)
     // must keep compiling.
-    fun is_param_ident(mut this, e: BoundExpression, pname: string) -> bool {
+    fun is_param_ident(mut this, e: mut BoundExpression, pname: string) -> bool {
         if (e is BoundExpression.identifier) {
-            let s: Option<BoundSymbol> = e.identifier.symbol;
+            let s: Option<mut BoundSymbol> = e.identifier.symbol;
             if (s.is_some() && s.some is BoundSymbol.variable) {
-                let vs: BoundVariableSymbol = s.some.variable;
+                let vs: mut BoundVariableSymbol = s.some.variable;
                 if (vs.variable_kind is VariableSymbolKind.Param && vs.name == pname) {
                     return true;
                 }
@@ -649,7 +657,7 @@ export class ConcurrencyAnalysisPass {
         return false;
     }
 
-    fun chain_rooted_at(mut this, e: BoundExpression, pname: string) -> bool {
+    fun chain_rooted_at(mut this, e: mut BoundExpression, pname: string) -> bool {
         if (this.is_param_ident(e, pname)) { return true; }
         if (e is BoundExpression.member_access) {
             if (e.member_access.base_expr.is_some()) {
@@ -659,7 +667,7 @@ export class ConcurrencyAnalysisPass {
         return false;
     }
 
-    fun is_escape_ref(mut this, e: BoundExpression, pname: string) -> bool {
+    fun is_escape_ref(mut this, e: mut BoundExpression, pname: string) -> bool {
         if (this.is_param_ident(e, pname)) { return true; }
         if (e is BoundExpression.member_access) {
             if (this.chain_rooted_at(e, pname)) { return true; }
@@ -680,7 +688,7 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun esc_walk_expr(mut this, e: BoundExpression, pname: string) {
+    fun esc_walk_expr(mut this, e: mut BoundExpression, pname: string) {
         if (e is BoundExpression.function_call) {
             let fc: BoundFunctionCallExpression = e.function_call;
             let i: mut i64 = 0;
@@ -740,7 +748,7 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun esc_walk_stmt(mut this, st: BoundStatement, pname: string) {
+    fun esc_walk_stmt(mut this, st: mut BoundStatement, pname: string) {
         if (st is BoundStatement.assignment) {
             let a: BoundAssignmentStatement = st.assignment;
             if (a.value.is_some()) {
@@ -806,36 +814,36 @@ export class ConcurrencyAnalysisPass {
         if (!(fc.callee.is_some() && fc.callee.some is BoundExpression.member_access)) {
             return;
         }
-        let recv_expr: Option<BoundExpression> = fc.callee.some.member_access.base_expr;
+        let recv_expr: Option<mut BoundExpression> = fc.callee.some.member_access.base_expr;
         if (recv_expr.is_none()) { return; }
-        let recv_cls: Option<BoundClassDefinition> = recv_expr.some.get_bound_type().class_def();
+        let recv_cls: Option<mut BoundClassDefinition> = recv_expr.some.get_bound_type().class_def();
         if (recv_cls.is_none()) { return; }
         if (recv_cls.some.name != "Mutex") { return; }
-        let arg: BoundExpression = fc.arguments.at(cast<u64>(0)).some;
+        let arg: mut BoundExpression = fc.arguments.at(cast<u64>(0)).some;
         // EP reality: a lambda binds as a function-value OBJECT (new_expr)
         // whose constructor argument 0 is an identifier of the synthesized
         // function — locate that def in the index and walk ITS body.
         let pname: mut string = "";
-        let body: mut Option<BoundExpression> = new Option<BoundExpression>.none();
+        let body: mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
         let have_body: mut bool = false;
         if (arg is BoundExpression.lambda_expr) {
             let lam: BoundLambdaExpression = arg.lambda_expr;
             if (cast<i64>(lam.parameters.size()) >= 1) {
                 pname = lam.parameters.at(cast<u64>(0)).some.name;
-                body = new Option<BoundExpression>.some(lam.body.some);
+                body = new Option<mut BoundExpression>.some(lam.body.some);
                 have_body = true;
             }
         } else if (arg is BoundExpression.new_expr) {
             let ne: BoundNewExpression = arg.new_expr;
             if (cast<i64>(ne.arguments.size()) >= 1) {
-                let a0: BoundExpression = ne.arguments.at(cast<u64>(0)).some;
+                let a0: mut BoundExpression = ne.arguments.at(cast<u64>(0)).some;
                 if (a0 is BoundExpression.identifier && a0.identifier.symbol.is_some()
                     && a0.identifier.symbol.some is BoundSymbol.function_sym) {
                     let want: string = a0.identifier.symbol.some.function_sym.full_name;
                     let k: mut i64 = 0;
                     while (k < cast<i64>(this.fn_names.size())) {
                         if (this.fn_names.at(cast<u64>(k)).some == want) {
-                            let fd: BoundFunctionDefinition = this.fn_defs.at(cast<u64>(k)).some;
+                            let fd: mut BoundFunctionDefinition = this.fn_defs.at(cast<u64>(k)).some;
                             if (cast<i64>(fd.parameters.size()) >= 1) {
                                 pname = fd.parameters.at(cast<u64>(0)).some.name;
                                 body = fd.body;
@@ -866,7 +874,7 @@ export class ConcurrencyAnalysisPass {
         } else if (fc.callee.is_some() && fc.callee.some is BoundExpression.member_access) {
             // Virtual interface call: the callee_symbol may be unset; the
             // callee member-access carries the method name.
-            let m: Option<BoundSymbol> = fc.callee.some.member_access.member_symbol;
+            let m: Option<mut BoundSymbol> = fc.callee.some.member_access.member_symbol;
             if (m.is_some() && m.some is BoundSymbol.function_sym) {
                 name = m.some.function_sym.name;
             }
@@ -877,12 +885,12 @@ export class ConcurrencyAnalysisPass {
         if (!(fc.callee.is_some() && fc.callee.some is BoundExpression.member_access)) {
             return;
         }
-        let recv_expr: Option<BoundExpression> = fc.callee.some.member_access.base_expr;
+        let recv_expr: Option<mut BoundExpression> = fc.callee.some.member_access.base_expr;
         if (recv_expr.is_none()) { return; }
-        let recv_t: BoundType = recv_expr.some.get_bound_type();
+        let recv_t: mut BoundType = recv_expr.some.get_bound_type();
         // channel/future shape: the receiver's class implements IChannel /
         // ISink, or is the __Spawn*Future result-container family
-        let recv_cls: Option<BoundClassDefinition> = recv_t.class_def();
+        let recv_cls: Option<mut BoundClassDefinition> = recv_t.class_def();
         if (recv_cls.is_none()) { return; }
         let cls_name: string = recv_cls.some.name;
         let is_future: bool = string_starts_with(cls_name, "__Spawn");
@@ -890,7 +898,7 @@ export class ConcurrencyAnalysisPass {
         if (!is_future) {
             let m: mut i64 = 0;
             while (m < cast<i64>(recv_cls.some.interface_impls.size())) {
-                let impld: BoundDefinition = recv_cls.some.interface_impls.at(cast<u64>(m)).some;
+                let impld: mut BoundDefinition = recv_cls.some.interface_impls.at(cast<u64>(m)).some;
                 if (impld is BoundDefinition.impl_def) {
                     let iname: string = impld.impl_def.interface_type.display_name();
                     // display_name carries generic args (e.g. "ISink<!mut T>")
@@ -907,7 +915,7 @@ export class ConcurrencyAnalysisPass {
         if (string_find(this.cur_def_full, "scheduler") >= 0) { return; }
         if (string_find(this.cur_def_full, "_utils") >= 0) { return; }
         if (string_find(this.cur_def_full, "__builtin") >= 0) { return; }
-        let pay_t: BoundType = fc.arguments.at(cast<u64>(0)).some.get_bound_type();
+        let pay_t: mut BoundType = fc.arguments.at(cast<u64>(0)).some.get_bound_type();
         if (this.type_shareable(pay_t)) { return; }
         let msg: string = "handoff payload type '" + pay_t.display_name()
             + "' is not Shareable (need Imm / value-share / Sync / Ownership) — "
@@ -920,8 +928,8 @@ export class ConcurrencyAnalysisPass {
         }
     }
 
-    fun walk_expr(mut this, e: BoundExpression) -> bool {
-        if (e is BoundExpression.identifier) {            let sym: Option<BoundSymbol> = e.identifier.symbol;
+    fun walk_expr(mut this, e: mut BoundExpression) -> bool {
+        if (e is BoundExpression.identifier) {            let sym: Option<mut BoundSymbol> = e.identifier.symbol;
             if (sym.is_some()) {
                 if (sym.some is BoundSymbol.variable) {
                     let kind: VariableSymbolKind = sym.some.variable.variable_kind;
@@ -963,7 +971,7 @@ export class ConcurrencyAnalysisPass {
             if (dirty_base) {
                 return true;
             }
-            let sym: Option<BoundSymbol> = e.member_access.member_symbol;
+            let sym: Option<mut BoundSymbol> = e.member_access.member_symbol;
             if (sym.is_some()) {
                 if (sym.some is BoundSymbol.variable) {
                     let kind: VariableSymbolKind = sym.some.variable.variable_kind;
@@ -1021,7 +1029,7 @@ export class ConcurrencyAnalysisPass {
                 // every-function walk).
                 return false;
             }
-            let sym: BoundFunctionSymbol = fc.callee_symbol.some.function_sym;
+            let sym: mut BoundFunctionSymbol = fc.callee_symbol.some.function_sym;
             if (sym.is_meta) {
                 this.debug_why = "meta call '" + sym.name + "'";
                 return true;
@@ -1152,7 +1160,7 @@ export class ConcurrencyAnalysisPass {
         return false;
     }
 
-    fun walk_stmt(mut this, s: BoundStatement) -> bool {
+    fun walk_stmt(mut this, s: mut BoundStatement) -> bool {
         if (s is BoundStatement.expression) {
             if (s.expression.expression.is_some()) {
                 return this.walk_expr(s.expression.expression.some);

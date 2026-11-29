@@ -7,10 +7,14 @@ class LLVMGlobals {
     // Back-reference to the owning emitter (the src/bound pass-class
     // `model: mut Option<SemanticModel>` pattern): all shared emission
     // state stays on LLVMEmitter.
-    emitter: mut Option<LLVMEmitter> = new Option<LLVMEmitter>.none();
+    // interior: mutable back-link on an (often) immutable-receiver
+    // collaborator — the whole point is that immutable predicates can
+    // still reach the emitter's mutable state through it (this.emitter
+    // .some reads out a MUTABLE view); the canonical pattern, keep mut.
+    emitter: !mut Option<mut LLVMEmitter> = new Option<mut LLVMEmitter>.none();
 
     fun new(mut this, emitter: mut LLVMEmitter) {
-        this.emitter = new Option<LLVMEmitter>.some(emitter);
+        this.emitter = new Option<mut LLVMEmitter>.some(emitter);
     }
 
 
@@ -156,10 +160,25 @@ class LLVMGlobals {
                 em.sb.append(global_name + " = global " + llvm_type + " null\n");
             } else if (em.types.is_int_type(gv.ir_type)) {
                 em.sb.append(global_name + " = global " + llvm_type + " " + gv.initializer_value + "\n");
+            } else if (em.types.is_float_type(gv.ir_type)) {
+                // Float literal initializers must reach the static global: the
+                // generic zeroinitializer arm silently dropped them (`let g:
+                // f64 = 1.5;` read back 0). Normalize "3" -> "3.0" for LLVM's
+                // float-constant syntax.
+                em.sb.append(global_name + " = global " + llvm_type + " " + normalize_float_literal(gv.initializer_value) + "\n");
             } else if (em.types.is_bool_type(gv.ir_type)) {
                 let val: mut string = "0";
                 if (gv.initializer_value == "true") { val = "1"; }
                 em.sb.append(global_name + " = global " + llvm_type + " " + val + "\n");
+            } else if (gv.ir_type == "char") {
+                // A char global's IR type is "char" (LLVM i32) — neither
+                // is_int_type nor is_float_type covers it, so `let g: char =
+                // 'A'` fell through to zeroinitializer and read back NUL. The
+                // char literal's value reaches the IR as its code point ("65"),
+                // which is valid i32 constant syntax. The predicates stay
+                // unchanged (is_int_type drives arithmetic emission, where
+                // char is not an integer).
+                em.sb.append(global_name + " = global " + llvm_type + " " + gv.initializer_value + "\n");
             } else {
                 em.sb.append(global_name + " = global " + llvm_type + " zeroinitializer\n");
             }

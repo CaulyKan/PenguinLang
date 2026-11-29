@@ -1063,11 +1063,11 @@ namespace BabyPenguin.Tests
             var model = compiler.Compile();
 
             var a = model.ResolveSymbol("ns.a");
-            Assert.Equal("mut array<u8>", a!.TypeInfo.FullName());
+            Assert.Equal("!mut array<u8>", a!.TypeInfo.FullName());
             var b = model.ResolveSymbol("ns.b");
-            Assert.Equal("mut array<ns.Foo>", b!.TypeInfo.FullName());
+            Assert.Equal("!mut array<ns.Foo>", b!.TypeInfo.FullName());
             var c = model.ResolveSymbol("ns.c");
-            Assert.Equal("mut array<array<i32>>", c!.TypeInfo.FullName());
+            Assert.Equal("!mut array<array<i32>>", c!.TypeInfo.FullName());
             // element types resolve through the array node
             Assert.Equal(TypeEnum.Array, a.TypeInfo.Type);
             var elemNode = (a.TypeInfo.TypeNode as ArrayTypeNode)!.ElementNode;
@@ -1142,7 +1142,7 @@ namespace BabyPenguin.Tests
             var ns = model.Namespaces.Find(x => x.Name != "__builtin" && x.Name != "_utils")!;
             var symbol = ns.Symbols.FirstOrDefault(s => s.Name == "x");
             Assert.NotNull(symbol);
-            Assert.Equal("!mut u8", symbol.TypeInfo.FullName());
+            Assert.Equal("!mut i32", symbol.TypeInfo.FullName());
         }
 
         [Fact]
@@ -1156,7 +1156,7 @@ namespace BabyPenguin.Tests
             var ns = model.Namespaces.Find(x => x.Name != "__builtin" && x.Name != "_utils")!;
             var symbol = ns.Symbols.FirstOrDefault(s => s.Name == "x");
             Assert.NotNull(symbol);
-            Assert.Equal("mut u8", symbol.TypeInfo.FullName());
+            Assert.Equal("mut i32", symbol.TypeInfo.FullName());
         }
 
         [Fact]
@@ -1211,7 +1211,7 @@ namespace BabyPenguin.Tests
             var func = ns.Functions.First(f => f.Name == "test");
             var symbol = func.Symbols.FirstOrDefault(s => s.Name == "x");
             Assert.NotNull(symbol);
-            Assert.Equal("!mut u8", symbol.TypeInfo.FullName());
+            Assert.Equal("!mut i32", symbol.TypeInfo.FullName());
         }
 
         [Fact]
@@ -1228,7 +1228,7 @@ namespace BabyPenguin.Tests
             var func = ns.InitialRoutines.First();
             var symbol = func.Symbols.FirstOrDefault(s => s.Name == "x");
             Assert.NotNull(symbol);
-            Assert.Equal("mut u8", symbol.TypeInfo.FullName());
+            Assert.Equal("mut i32", symbol.TypeInfo.FullName());
         }
     }
 }

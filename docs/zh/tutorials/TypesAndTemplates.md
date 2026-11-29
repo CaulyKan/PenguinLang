@@ -83,7 +83,7 @@ let r2: mut Node = r1;    // 同一对象
 r2.data = 5;              // 经 r1 可见
 ```
 
-可以用标记接口 `impl IValueType;` 或 `impl IReferenceType;` 强制分类——两者都是空接口（无方法）。需要刻意间接时用 `Box<T>` 把值类型包成引用类型。引用到值的赋值遵循可变性：可变到不可变隐式允许，不可变到可变被拒绝。
+可以用标记接口 `impl IValueType;` 或 `impl IReferenceType;` 强制分类——两者都是空接口（无方法）。需要刻意间接时用 `Box<T>` 把值类型包成引用类型。引用之间的赋值同样遵循可变性：可变到不可变隐式允许，反方向（把不可变视图存进 `mut` 槽位）会被**拒绝**，深层值类型因是副本而豁免（见[数据类型](../specifications/03_DataTypes.md)）。
 
 ## 类
 

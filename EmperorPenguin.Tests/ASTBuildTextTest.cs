@@ -9,16 +9,16 @@ public class ASTBuildTextTest
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.ConstantExpression("""");
+    let cond : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     cond.value = ""true"";
-    let then_expr = new emperor.ConstantExpression("""");
+    let then_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     then_expr.value = ""1"";
-    let else_expr = new emperor.ConstantExpression("""");
+    let else_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     else_expr.value = ""2"";
-    let if_expr = new emperor.IfExpression();
-    if_expr.condition = new Option<emperor.Expression>.some(new emperor.Expression.constant(cond));
-    if_expr.then_block = new Option<emperor.Expression>.some(new emperor.Expression.constant(then_expr));
-    if_expr.else_block = new Option<emperor.Expression>.some(new emperor.Expression.constant(else_expr));
+    let if_expr : mut emperor.IfExpression = new emperor.IfExpression();
+    if_expr.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(cond));
+    if_expr.then_block = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(then_expr));
+    if_expr.else_block = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(else_expr));
     let result = new emperor.Expression.if_expr(if_expr);
     println(result.build_text());
 }
@@ -28,7 +28,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let result = new emperor.IdentifierExpression("""");
+    let result : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     result.name = ""x"";
     println(result.build_text());
 }
@@ -38,11 +38,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let args0 = new emperor.TypeSpecifier();
+    let args0 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     args0.name = ""i64"";
-    let args1 = new emperor.TypeSpecifier();
+    let args1 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     args1.name = ""i32"";
-    let result = new emperor.IdentifierExpression("""");
+    let result : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     result.name = ""x"";
     result.generic_args.push(args0);
     result.generic_args.push(args1);
@@ -54,13 +54,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.IdentifierExpression("""");
+    let cond : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     cond.name = ""x"";
-    let body = new emperor.ConstantExpression("""");
+    let body : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body.value = ""42"";
-    let w = new emperor.WhileExpression();
-    w.condition = new Option<emperor.Expression>.some(new emperor.Expression.identifier(cond));
-    w.body = new Option<emperor.Expression>.some(new emperor.Expression.constant(body));
+    let w : mut emperor.WhileExpression = new emperor.WhileExpression();
+    w.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(cond));
+    w.body = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body));
     let result = new emperor.Expression.while_expr(w);
     println(result.build_text());
 }
@@ -70,15 +70,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let stmt_expr = new emperor.ConstantExpression("""");
+    let stmt_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     stmt_expr.value = ""1"";
-    let es = new emperor.ExpressionStatement();
-    es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(stmt_expr));
-    let block = new emperor.CodeBlockExpression();
+    let es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(stmt_expr));
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
     block.statements.push(new emperor.Statement.expression(es));
-    let trailing = new emperor.ConstantExpression("""");
+    let trailing : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     trailing.value = ""2"";
-    block.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(trailing));
+    block.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(trailing));
     let result = new emperor.Expression.code_block(block);
     println(result.build_text());
 }
@@ -88,11 +88,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let inner = new emperor.IdentifierExpression("""");
+    let inner : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     inner.name = ""x"";
-    let cast_expr = new emperor.CastExpression();
+    let cast_expr : mut emperor.CastExpression = new emperor.CastExpression();
     cast_expr.type_name = ""i64"";
-    cast_expr.inner = new Option<emperor.Expression>.some(new emperor.Expression.identifier(inner));
+    cast_expr.inner = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(inner));
     let result = new emperor.Expression.cast_expr(cast_expr);
     println(result.build_text());
 }
@@ -102,11 +102,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let arg1 = new emperor.ConstantExpression("""");
+    let arg1 : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     arg1.value = ""1"";
-    let arg2 = new emperor.ConstantExpression("""");
+    let arg2 : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     arg2.value = ""2"";
-    let new_expr = new emperor.NewExpression();
+    let new_expr : mut emperor.NewExpression = new emperor.NewExpression();
     new_expr.type_name = ""Foo"";
     new_expr.arguments.push(new emperor.Expression.constant(arg1));
     new_expr.arguments.push(new emperor.Expression.constant(arg2));
@@ -119,10 +119,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let expr = new emperor.IdentifierExpression("""");
+    let expr : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     expr.name = ""f(1)"";
-    let stmt = new emperor.ExpressionStatement();
-    stmt.expression = new Option<emperor.Expression>.some(new emperor.Expression.identifier(expr));
+    let stmt : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    stmt.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(expr));
     let s = new emperor.Statement.expression(stmt);
     println(s.build_text());
 }
@@ -132,14 +132,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let target = new emperor.IdentifierExpression("""");
+    let target : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     target.name = ""x"";
-    let value = new emperor.ConstantExpression("""");
+    let value : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     value.value = ""42"";
-    let stmt = new emperor.AssignmentStatement();
-    stmt.target = new Option<emperor.Expression>.some(new emperor.Expression.identifier(target));
+    let stmt : mut emperor.AssignmentStatement = new emperor.AssignmentStatement();
+    stmt.target = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(target));
     stmt.operator_value = new emperor.AssignmentOperator.Assign();
-    stmt.value = new Option<emperor.Expression>.some(new emperor.Expression.constant(value));
+    stmt.value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(value));
     let s = new emperor.Statement.assignment(stmt);
     println(s.build_text());
 }
@@ -149,15 +149,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.IdentifierExpression("""");
+    let cond : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     cond.name = ""x"";
-    let then_expr = new emperor.ConstantExpression("""");
+    let then_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     then_expr.value = ""1"";
-    let es = new emperor.ExpressionStatement();
-    es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(then_expr));
-    let stmt = new emperor.IfStatement();
-    stmt.condition = new Option<emperor.Expression>.some(new emperor.Expression.identifier(cond));
-    stmt.then_statement = new Option<emperor.Statement>.some(new emperor.Statement.expression(es));
+    let es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(then_expr));
+    let stmt : mut emperor.IfStatement = new emperor.IfStatement();
+    stmt.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(cond));
+    stmt.then_statement = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(es));
     let s = new emperor.Statement.if_stmt(stmt);
     println(s.build_text());
 }
@@ -167,10 +167,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let val = new emperor.ConstantExpression("""");
+    let val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     val.value = ""42"";
-    let stmt = new emperor.ReturnStatement();
-    stmt.value = new Option<emperor.Expression>.some(new emperor.Expression.constant(val));
+    let stmt : mut emperor.ReturnStatement = new emperor.ReturnStatement();
+    stmt.value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(val));
     let s = new emperor.Statement.return_stmt(stmt);
     println(s.build_text());
 }
@@ -180,13 +180,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let init = new emperor.ConstantExpression("""");
+    let init : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     init.value = ""0"";
-    let stmt = new emperor.LetDeclarationStatement();
+    let stmt : mut emperor.LetDeclarationStatement = new emperor.LetDeclarationStatement();
     stmt.is_mutable = true;
     stmt.variable_name = ""x"";
     stmt.variable_type = ""i64"";
-    stmt.initializer = new Option<emperor.Expression>.some(new emperor.Expression.constant(init));
+    stmt.initializer = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(init));
     let s = new emperor.Statement.let_decl(stmt);
     println(s.build_text());
 }
@@ -196,22 +196,22 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let ret_type = new emperor.TypeSpecifier();
+    let ret_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ret_type.name = ""i64"";
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""i64"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
-    let body_expr = new emperor.ConstantExpression("""");
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""42"";
-    let block = new emperor.CodeBlockExpression();
-    block.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    let fd = new emperor.FunctionDefinition("""");
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    block.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""get_answer"";
     fd.parameters.push(param);
-    fd.return_type = new Option<emperor.TypeSpecifier>.some(ret_type);
-    fd.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(block));
+    fd.return_type = new Option<mut emperor.TypeSpecifier>.some(ret_type);
+    fd.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(block));
     let d = new emperor.Definition.function_def(fd);
     println(d.build_text());
 }
@@ -221,13 +221,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let body_expr = new emperor.ConstantExpression("""");
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""1"";
-    let init_body = new emperor.CodeBlockExpression();
-    init_body.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    let init_def = new emperor.InitialRoutineDefinition();
-    init_def.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(init_body));
-    let ns = new emperor.NamespaceDefinition("""");
+    let init_body : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    init_body.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    let init_def : mut emperor.InitialRoutineDefinition = new emperor.InitialRoutineDefinition();
+    init_def.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(init_body));
+    let ns : mut emperor.NamespaceDefinition = new emperor.NamespaceDefinition("""");
     ns.name = ""foo"";
     ns.children.push(new emperor.Definition.initial_routine(init_def));
     let d = new emperor.Definition.namespace_def(ns);
@@ -239,9 +239,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""hello"";
-    let cls = new emperor.ClassDefinition("""");
+    let cls : mut emperor.ClassDefinition = new emperor.ClassDefinition("""");
     cls.name = ""Foo"";
     cls.members.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.class_def(cls);
@@ -253,13 +253,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let init_body = new emperor.ConstantExpression("""");
+    let init_body : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     init_body.value = ""42"";
-    let block = new emperor.CodeBlockExpression();
-    block.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(init_body));
-    let init_def = new emperor.InitialRoutineDefinition();
-    init_def.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(block));
-    let unit = new emperor.CompilationUnit();
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    block.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(init_body));
+    let init_def : mut emperor.InitialRoutineDefinition = new emperor.InitialRoutineDefinition();
+    init_def.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(block));
+    let unit : mut emperor.CompilationUnit = new emperor.CompilationUnit();
     unit.definitions.push(new emperor.Definition.initial_routine(init_def));
     println(unit.build_text());
 }
@@ -269,7 +269,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let stmt = new emperor.BreakStatement();
+    let stmt : mut emperor.BreakStatement = new emperor.BreakStatement();
     let s = new emperor.Statement.break_stmt(stmt);
     println(s.build_text());
 }
@@ -279,10 +279,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let val = new emperor.ConstantExpression("""");
+    let val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     val.value = ""42"";
-    let stmt = new emperor.BreakStatement();
-    stmt.value = new Option<emperor.Expression>.some(new emperor.Expression.constant(val));
+    let stmt : mut emperor.BreakStatement = new emperor.BreakStatement();
+    stmt.value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(val));
     let s = new emperor.Statement.break_stmt(stmt);
     println(s.build_text());
 }
@@ -292,7 +292,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let stmt = new emperor.ContinueStatement();
+    let stmt : mut emperor.ContinueStatement = new emperor.ContinueStatement();
     let s = new emperor.Statement.continue_stmt(stmt);
     println(s.build_text());
 }
@@ -302,18 +302,18 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let iterable = new emperor.IdentifierExpression("""");
+    let iterable : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     iterable.name = ""items"";
-    let body_expr = new emperor.ConstantExpression("""");
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""0"";
-    let body_es = new emperor.ExpressionStatement();
-    body_es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    let stmt = new emperor.ForStatement();
+    let body_es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    body_es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    let stmt : mut emperor.ForStatement = new emperor.ForStatement();
     stmt.is_mutable = true;
     stmt.variable_name = ""item"";
     stmt.variable_type = ""i64"";
-    stmt.iterable = new Option<emperor.Expression>.some(new emperor.Expression.identifier(iterable));
-    stmt.body = new Option<emperor.Statement>.some(new emperor.Statement.expression(body_es));
+    stmt.iterable = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(iterable));
+    stmt.body = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(body_es));
     let s = new emperor.Statement.for_stmt(stmt);
     println(s.build_text());
 }
@@ -323,13 +323,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let variant1 = new emperor.FunctionDefinition("""");
+    let variant1 : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     variant1.name = ""Red"";
-    let variant2 = new emperor.FunctionDefinition("""");
+    let variant2 : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     variant2.name = ""Green"";
-    let variant3 = new emperor.FunctionDefinition("""");
+    let variant3 : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     variant3.name = ""Blue"";
-    let ed = new emperor.EnumDefinition("""");
+    let ed : mut emperor.EnumDefinition = new emperor.EnumDefinition("""");
     ed.name = ""Color"";
     ed.members.push(new emperor.Definition.function_def(variant1));
     ed.members.push(new emperor.Definition.function_def(variant2));
@@ -343,15 +343,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.IdentifierExpression("""");
+    let cond : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     cond.name = ""x"";
-    let body_expr = new emperor.ConstantExpression("""");
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""1"";
-    let body_es = new emperor.ExpressionStatement();
-    body_es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    let stmt = new emperor.WhileStatement();
-    stmt.condition = new Option<emperor.Expression>.some(new emperor.Expression.identifier(cond));
-    stmt.body = new Option<emperor.Statement>.some(new emperor.Statement.expression(body_es));
+    let body_es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    body_es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    let stmt : mut emperor.WhileStatement = new emperor.WhileStatement();
+    stmt.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(cond));
+    stmt.body = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(body_es));
     let s = new emperor.Statement.while_stmt(stmt);
     println(s.build_text());
 }
@@ -361,20 +361,20 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.IdentifierExpression("""");
+    let cond : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     cond.name = ""x"";
-    let then_val = new emperor.ConstantExpression("""");
+    let then_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     then_val.value = ""1"";
-    let then_es = new emperor.ExpressionStatement();
-    then_es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(then_val));
-    let else_val = new emperor.ConstantExpression("""");
+    let then_es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    then_es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(then_val));
+    let else_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     else_val.value = ""2"";
-    let else_es = new emperor.ExpressionStatement();
-    else_es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(else_val));
-    let stmt = new emperor.IfStatement();
-    stmt.condition = new Option<emperor.Expression>.some(new emperor.Expression.identifier(cond));
-    stmt.then_statement = new Option<emperor.Statement>.some(new emperor.Statement.expression(then_es));
-    stmt.else_statement = new Option<emperor.Statement>.some(new emperor.Statement.expression(else_es));
+    let else_es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    else_es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(else_val));
+    let stmt : mut emperor.IfStatement = new emperor.IfStatement();
+    stmt.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(cond));
+    stmt.then_statement = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(then_es));
+    stmt.else_statement = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(else_es));
     let s = new emperor.Statement.if_stmt(stmt);
     println(s.build_text());
 }
@@ -384,7 +384,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let stmt = new emperor.LetDeclarationStatement();
+    let stmt : mut emperor.LetDeclarationStatement = new emperor.LetDeclarationStatement();
     stmt.is_mutable = false;
     stmt.variable_name = ""x"";
     stmt.variable_type = ""i64"";
@@ -397,14 +397,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let target = new emperor.IdentifierExpression("""");
+    let target : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     target.name = ""x"";
-    let value = new emperor.ConstantExpression("""");
+    let value : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     value.value = ""1"";
-    let stmt = new emperor.AssignmentStatement();
-    stmt.target = new Option<emperor.Expression>.some(new emperor.Expression.identifier(target));
+    let stmt : mut emperor.AssignmentStatement = new emperor.AssignmentStatement();
+    stmt.target = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(target));
     stmt.operator_value = new emperor.AssignmentOperator.PlusAssign();
-    stmt.value = new Option<emperor.Expression>.some(new emperor.Expression.constant(value));
+    stmt.value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(value));
     let s = new emperor.Statement.assignment(stmt);
     println(s.build_text());
 }
@@ -414,14 +414,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let default_val = new emperor.ConstantExpression("""");
+    let default_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     default_val.value = ""0"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""i64"";
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
-    param.default_value = new Option<emperor.Expression>.some(new emperor.Expression.constant(default_val));
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
+    param.default_value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(default_val));
     println(param.build_text());
 }
 ", "x: i64 = 0")]
@@ -430,9 +430,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let inner = new emperor.TypeSpecifier();
+    let inner : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     inner.name = ""i64"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""List"";
     ts.generic_args.push(inner);
     println(ts.build_text());
@@ -443,12 +443,12 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let body_expr = new emperor.ConstantExpression("""");
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""42"";
-    let block = new emperor.CodeBlockExpression();
-    block.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    let lambda = new emperor.LambdaFunctionExpression();
-    lambda.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(block));
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    block.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    let lambda : mut emperor.LambdaFunctionExpression = new emperor.LambdaFunctionExpression();
+    lambda.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(block));
     let result = new emperor.Expression.lambda_expr(lambda);
     println(result.build_text());
 }
@@ -458,10 +458,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let inner = new emperor.IdentifierExpression("""");
+    let inner : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     inner.name = ""f(1)"";
-    let spawn = new emperor.SpawnAsyncExpression();
-    spawn.expression = new Option<emperor.Expression>.some(new emperor.Expression.identifier(inner));
+    let spawn : mut emperor.SpawnAsyncExpression = new emperor.SpawnAsyncExpression();
+    spawn.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(inner));
     let result = new emperor.Expression.spawn_async(spawn);
     println(result.build_text());
 }
@@ -471,10 +471,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let inner = new emperor.IdentifierExpression("""");
+    let inner : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     inner.name = ""x"";
-    let wait_node = new emperor.WaitExpression();
-    wait_node.expression = new Option<emperor.Expression>.some(new emperor.Expression.identifier(inner));
+    let wait_node : mut emperor.WaitExpression = new emperor.WaitExpression();
+    wait_node.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(inner));
     let result = new emperor.Expression.wait_expr(wait_node);
     println(result.build_text());
 }
@@ -484,9 +484,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""print"";
-    let iface = new emperor.InterfaceDefinition("""");
+    let iface : mut emperor.InterfaceDefinition = new emperor.InterfaceDefinition("""");
     iface.name = ""IPrintable"";
     iface.members.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.interface_def(iface);
@@ -498,9 +498,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""hello"";
-    let impl_node = new emperor.InterfaceImplementation("""");
+    let impl_node : mut emperor.InterfaceImplementation = new emperor.InterfaceImplementation("""");
     impl_node.type_name = ""Foo"";
     impl_node.functions.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.impl_def(impl_node);
@@ -512,7 +512,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let impl_node = new emperor.InterfaceForImplementation("""", """");
+    let impl_node : mut emperor.InterfaceForImplementation = new emperor.InterfaceForImplementation("""", """");
     impl_node.type_name = ""Foo"";
     impl_node.for_type_name = ""IBar"";
     let d = new emperor.Definition.impl_for_def(impl_node);
@@ -524,11 +524,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let port = new emperor.PortDefinition(""x"");
+    let port : mut emperor.PortDefinition = new emperor.PortDefinition(""x"");
     port.is_input = true;
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""i32"";
-    port.type_spec = new Option<emperor.TypeSpecifier>.some(ts);
+    port.type_spec = new Option<mut emperor.TypeSpecifier>.some(ts);
     let d = new emperor.Definition.port_def(port);
     println(d.build_text());
 }
@@ -538,14 +538,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let port = new emperor.PortDefinition(""line"");
+    let port : mut emperor.PortDefinition = new emperor.PortDefinition(""line"");
     port.is_input = false;
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""bool"";
-    port.type_spec = new Option<emperor.TypeSpecifier>.some(ts);
-    let dv = new emperor.BoolLiteralExpression();
+    port.type_spec = new Option<mut emperor.TypeSpecifier>.some(ts);
+    let dv : mut emperor.BoolLiteralExpression = new emperor.BoolLiteralExpression();
     dv.value = ""true"";
-    port.default_expr = new Option<emperor.Expression>.some(new emperor.Expression.bool_literal(dv));
+    port.default_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.bool_literal(dv));
     let d = new emperor.Definition.port_def(port);
     println(d.build_text());
 }
@@ -555,9 +555,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let block = new emperor.CodeBlockExpression();
-    let cd = new emperor.ConstructDefinition();
-    cd.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(block));
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    let cd : mut emperor.ConstructDefinition = new emperor.ConstructDefinition();
+    cd.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(block));
     let d = new emperor.Definition.construct_def(cd);
     println(d.build_text());
 }
@@ -567,36 +567,45 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let src = new emperor.IdentifierExpression("""");
+    let src : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     src.name = ""a"";
-    let dst = new emperor.IdentifierExpression("""");
+    let dst : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     dst.name = ""b"";
-    let node = new emperor.ConnectStatement();
-    node.source = new Option<emperor.Expression>.some(new emperor.Expression.identifier(src));
-    node.sink = new Option<emperor.Expression>.some(new emperor.Expression.identifier(dst));
+    let node : mut emperor.ConnectStatement = new emperor.ConnectStatement();
+    node.source = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(src));
+    node.sink = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(dst));
     let s = new emperor.Statement.connect_stmt(node);
     println(s.build_text());
 }
 ", "connect(a, b);")]
     public void AST_ConnectStatement_BuildText() => Batch.Assert();
 
+    // `wait <n> tick;` — the long timer-wait form — was REMOVED in the
+    // concurrency redesign (M0): `tick` is a plain identifier again (it lexes
+    // as Identifier, not a keyword) and the parser's wait arm reports the
+    // removal at the stray `tick` and swallows it, so the expression recovers
+    // as the short form `wait 3` with exactly one error.
     [Fact]
     [BatchTest(@"
 initial {
-    let w = new emperor.WaitExpression();
-    let n = new emperor.ConstantExpression("""");
-    n.value = ""3"";
-    w.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(n));
-    w.is_tick_unit = true;
-    println(new emperor.Expression.wait_expr(w).build_text());
+    let lexer : mut emperor.Lexer = new emperor.Lexer(""wait 3 tick"", """");
+    let tokens = lexer.tokenize();
+    let t = tokens.at(cast<u64>(2)).some;
+    println(cast<string>(t.token_type) + "" "" + t.text);
+    let p : mut emperor.Parser = new emperor.Parser(tokens);
+    let e = p.parse_expression();
+    println(cast<string>(p.has_errors()));
+    println(cast<string>(cast<i64>(p.errors.size())));
+    println(p.errors.at(cast<u64>(0)).some);
+    println(e.build_text());
 }
-", "wait 3 tick")]
-    public void AST_WaitTick_BuildText() => Batch.Assert();
+", "Identifier tick\ntrue\n1\n:1:8: E_PARSE: wait n tick; long form was removed (concurrency redesign M0): only the short form exists - write wait n;\nwait 3")]
+    public void AST_WaitTick_RemovedByParser() => Batch.Assert();
 
     [Fact]
     [BatchTest(@"
 initial {
-    let void_node = new emperor.VoidLiteralExpression();
+    let void_node : mut emperor.VoidLiteralExpression = new emperor.VoidLiteralExpression();
     void_node.value = ""void"";
     let result = new emperor.Expression.void_literal(void_node);
     println(result.build_text());
@@ -607,10 +616,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let val = new emperor.ConstantExpression("""");
+    let val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     val.value = ""42"";
-    let yield_node = new emperor.YieldStatement();
-    yield_node.value = new Option<emperor.Expression>.some(new emperor.Expression.constant(val));
+    let yield_node : mut emperor.YieldStatement = new emperor.YieldStatement();
+    yield_node.value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(val));
     let s = new emperor.Statement.yield_stmt(yield_node);
     println(s.build_text());
 }
@@ -620,7 +629,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let yield_node = new emperor.YieldStatement();
+    let yield_node : mut emperor.YieldStatement = new emperor.YieldStatement();
     let s = new emperor.Statement.yield_stmt(yield_node);
     println(s.build_text());
 }
@@ -630,10 +639,10 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let expr = new emperor.IdentifierExpression("""");
+    let expr : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     expr.name = ""e"";
-    let signal_node = new emperor.SignalStatement();
-    signal_node.expression = new Option<emperor.Expression>.some(new emperor.Expression.identifier(expr));
+    let signal_node : mut emperor.SignalStatement = new emperor.SignalStatement();
+    signal_node.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(expr));
     let s = new emperor.Statement.signal_stmt(signal_node);
     println(s.build_text());
 }
@@ -643,11 +652,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""i64"";
-    let type_ref = new emperor.TypeReferenceDefinition("""");
+    let type_ref : mut emperor.TypeReferenceDefinition = new emperor.TypeReferenceDefinition("""");
     type_ref.name = ""MyInt"";
-    type_ref.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
+    type_ref.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
     let d = new emperor.Definition.type_ref_def(type_ref);
     println(d.build_text());
 }
@@ -657,13 +666,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp1 = new emperor.TemplateParameter();
+    let tp1 : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp1.name = ""T"";
     tp1.type_constraint = ""type"";
-    let tp2 = new emperor.TemplateParameter();
+    let tp2 : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp2.name = ""N"";
     tp2.type_constraint = ""i64"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp1);
     decl.parameters.push(tp2);
     println(decl.build_text());
@@ -674,7 +683,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compute"";
     fd.is_pure = true;
     let d = new emperor.Definition.function_def(fd);
@@ -686,7 +695,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compute"";
     fd.is_not_pure = true;
     let d = new emperor.Definition.function_def(fd);
@@ -698,7 +707,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compute"";
     fd.is_async = true;
     let d = new emperor.Definition.function_def(fd);
@@ -710,7 +719,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compute"";
     fd.is_not_async = true;
     let d = new emperor.Definition.function_def(fd);
@@ -722,7 +731,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""external_func"";
     fd.is_extern = true;
     let d = new emperor.Definition.function_def(fd);
@@ -734,23 +743,23 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
     tp.type_constraint = ""type"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""identity"";
-    fd.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
-    let ret_type = new emperor.TypeSpecifier();
+    fd.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
+    let ret_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ret_type.name = ""T"";
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""T"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
     fd.parameters.push(param);
-    fd.return_type = new Option<emperor.TypeSpecifier>.some(ret_type);
+    fd.return_type = new Option<mut emperor.TypeSpecifier>.some(ret_type);
     let d = new emperor.Definition.function_def(fd);
     println(d.build_text());
 }
@@ -760,19 +769,19 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""new"";
     fd.is_new = true;
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""this"";
     param.is_this = true;
     param.is_mutable = true;
     fd.parameters.push(param);
-    let body_expr = new emperor.ConstantExpression("""");
+    let body_expr : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     body_expr.value = ""42"";
-    let block = new emperor.CodeBlockExpression();
-    block.trailing_expr = new Option<emperor.Expression>.some(new emperor.Expression.constant(body_expr));
-    fd.body = new Option<emperor.Expression>.some(new emperor.Expression.code_block(block));
+    let block : mut emperor.CodeBlockExpression = new emperor.CodeBlockExpression();
+    block.trailing_expr = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(body_expr));
+    fd.body = new Option<mut emperor.Expression>.some(new emperor.Expression.code_block(block));
     let d = new emperor.Definition.function_def(fd);
     println(d.build_text());
 }
@@ -782,15 +791,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compute"";
     fd.is_pure = true;
     fd.is_async = true;
-    fd.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
+    fd.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
     let d = new emperor.Definition.function_def(fd);
     println(d.build_text());
 }
@@ -800,17 +809,17 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""i64"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
-    let body_id = new emperor.IdentifierExpression("""");
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
+    let body_id : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     body_id.name = ""x"";
-    let lambda = new emperor.LambdaFunctionExpression();
+    let lambda : mut emperor.LambdaFunctionExpression = new emperor.LambdaFunctionExpression();
     lambda.is_async = true;
     lambda.parameters.push(param);
-    lambda.body = new Option<emperor.Expression>.some(new emperor.Expression.identifier(body_id));
+    lambda.body = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(body_id));
     let result = new emperor.Expression.lambda_expr(lambda);
     println(result.build_text());
 }
@@ -820,14 +829,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    let body_id = new emperor.IdentifierExpression("""");
+    let body_id : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     body_id.name = ""x"";
-    let lambda = new emperor.LambdaFunctionExpression();
+    let lambda : mut emperor.LambdaFunctionExpression = new emperor.LambdaFunctionExpression();
     lambda.is_async = false;
     lambda.parameters.push(param);
-    lambda.body = new Option<emperor.Expression>.some(new emperor.Expression.identifier(body_id));
+    lambda.body = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(body_id));
     let result = new emperor.Expression.lambda_expr(lambda);
     println(result.build_text());
 }
@@ -837,7 +846,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""i64"";
     ts.is_mutable = true;
     println(ts.build_text());
@@ -848,7 +857,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""i64"";
     ts.is_not_mutable = true;
     println(ts.build_text());
@@ -859,7 +868,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""i64"";
     ts.is_auto_mutability = true;
     println(ts.build_text());
@@ -870,17 +879,17 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param1 = new emperor.TypeSpecifier();
+    let param1 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param1.name = ""i64"";
-    let param2 = new emperor.TypeSpecifier();
+    let param2 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param2.name = ""string"";
-    let ret_type = new emperor.TypeSpecifier();
+    let ret_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ret_type.name = ""bool"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.is_function_type = true;
     ts.function_params.push(param1);
     ts.function_params.push(param2);
-    ts.return_type = new Option<emperor.TypeSpecifier>.some(ret_type);
+    ts.return_type = new Option<mut emperor.TypeSpecifier>.some(ret_type);
     println(ts.build_text());
 }
 ", "fun<i64, string, bool>")]
@@ -889,14 +898,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param = new emperor.TypeSpecifier();
+    let param : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param.name = ""i64"";
-    let ret_type = new emperor.TypeSpecifier();
+    let ret_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ret_type.name = ""string"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.is_async_function_type = true;
     ts.function_params.push(param);
-    ts.return_type = new Option<emperor.TypeSpecifier>.some(ret_type);
+    ts.return_type = new Option<mut emperor.TypeSpecifier>.some(ret_type);
     println(ts.build_text());
 }
 ", "async_fun<i64, string>")]
@@ -905,7 +914,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.qualified_parts.push(""std"");
     ts.qualified_parts.push(""collections"");
     ts.qualified_parts.push(""List"");
@@ -917,11 +926,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let arg1 = new emperor.TypeSpecifier();
+    let arg1 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     arg1.name = ""i64"";
-    let arg2 = new emperor.TypeSpecifier();
+    let arg2 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     arg2.name = ""string"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""Map"";
     ts.generic_args.push(arg1);
     ts.generic_args.push(arg2);
@@ -933,9 +942,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let elem = new emperor.TypeSpecifier();
+    let elem : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     elem.name = ""i64"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""array"";
     ts.generic_args.push(elem);
     println(ts.build_text());
@@ -946,12 +955,12 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let arg = new emperor.TypeSpecifier();
+    let arg : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     arg.name = ""i64"";
-    let ts = new emperor.TypeSpecifier();
+    let ts : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts.name = ""List"";
     ts.generic_args.push(arg);
-    let ts2 = new emperor.TypeSpecifier();
+    let ts2 : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ts2.name = ""array"";
     ts2.is_mutable = true;
     ts2.generic_args.push(ts);
@@ -963,13 +972,13 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let cls = new emperor.ClassDefinition("""");
+    let cls : mut emperor.ClassDefinition = new emperor.ClassDefinition("""");
     cls.name = ""Container"";
-    cls.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
+    cls.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
     let d = new emperor.Definition.class_def(cls);
     println(d.build_text());
 }
@@ -979,20 +988,20 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let field = new emperor.ClassFieldDefinition("""");
+    let field : mut emperor.ClassFieldDefinition = new emperor.ClassFieldDefinition("""");
     field.name = ""value"";
-    let field_type = new emperor.TypeSpecifier();
+    let field_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     field_type.name = ""T"";
-    field.type_spec = new Option<emperor.TypeSpecifier>.some(field_type);
-    let fd = new emperor.FunctionDefinition("""");
+    field.type_spec = new Option<mut emperor.TypeSpecifier>.some(field_type);
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""get_value"";
-    let cls = new emperor.ClassDefinition("""");
+    let cls : mut emperor.ClassDefinition = new emperor.ClassDefinition("""");
     cls.name = ""Container"";
-    cls.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
+    cls.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
     cls.members.push(new emperor.Definition.class_field(field));
     cls.members.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.class_def(cls);
@@ -1004,20 +1013,20 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let member = new emperor.EnumMemberDefinition("""");
+    let member : mut emperor.EnumMemberDefinition = new emperor.EnumMemberDefinition("""");
     member.name = ""Some"";
-    let member_type = new emperor.TypeSpecifier();
+    let member_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     member_type.name = ""T"";
-    member.type_spec = new Option<emperor.TypeSpecifier>.some(member_type);
-    let ed = new emperor.EnumDefinition("""");
+    member.type_spec = new Option<mut emperor.TypeSpecifier>.some(member_type);
+    let ed : mut emperor.EnumDefinition = new emperor.EnumDefinition("""");
     ed.name = ""Option"";
-    ed.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
+    ed.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
     ed.members.push(new emperor.Definition.enum_member(member));
-    let none_member = new emperor.EnumMemberDefinition("""");
+    let none_member : mut emperor.EnumMemberDefinition = new emperor.EnumMemberDefinition("""");
     none_member.name = ""None"";
     ed.members.push(new emperor.Definition.enum_member(none_member));
     let d = new emperor.Definition.enum_def(ed);
@@ -1029,24 +1038,24 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let tp = new emperor.TemplateParameter();
+    let tp : mut emperor.TemplateParameter = new emperor.TemplateParameter();
     tp.name = ""T"";
-    let decl = new emperor.TemplateDeclaration();
+    let decl : mut emperor.TemplateDeclaration = new emperor.TemplateDeclaration();
     decl.parameters.push(tp);
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compare"";
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""other"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""T"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
     fd.parameters.push(param);
-    let ret_type = new emperor.TypeSpecifier();
+    let ret_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     ret_type.name = ""i64"";
-    fd.return_type = new Option<emperor.TypeSpecifier>.some(ret_type);
-    let iface = new emperor.InterfaceDefinition("""");
+    fd.return_type = new Option<mut emperor.TypeSpecifier>.some(ret_type);
+    let iface : mut emperor.InterfaceDefinition = new emperor.InterfaceDefinition("""");
     iface.name = ""Comparable"";
-    iface.template_decl = new Option<emperor.TemplateDeclaration>.some(decl);
+    iface.template_decl = new Option<mut emperor.TemplateDeclaration>.some(decl);
     iface.members.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.interface_def(iface);
     println(d.build_text());
@@ -1057,11 +1066,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""string"";
-    let member = new emperor.EnumMemberDefinition("""");
+    let member : mut emperor.EnumMemberDefinition = new emperor.EnumMemberDefinition("""");
     member.name = ""Message"";
-    member.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
+    member.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
     let d = new emperor.Definition.enum_member(member);
     println(d.build_text());
 }
@@ -1071,7 +1080,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let member = new emperor.EnumMemberDefinition("""");
+    let member : mut emperor.EnumMemberDefinition = new emperor.EnumMemberDefinition("""");
     member.name = ""None"";
     let d = new emperor.Definition.enum_member(member);
     println(d.build_text());
@@ -1082,14 +1091,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""i64"";
-    let init_val = new emperor.ConstantExpression("""");
+    let init_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     init_val.value = ""0"";
-    let field = new emperor.ClassFieldDefinition("""");
+    let field : mut emperor.ClassFieldDefinition = new emperor.ClassFieldDefinition("""");
     field.name = ""count"";
-    field.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
-    field.initializer = new Option<emperor.Expression>.some(new emperor.Expression.constant(init_val));
+    field.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
+    field.initializer = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(init_val));
     let d = new emperor.Definition.class_field(field);
     println(d.build_text());
 }
@@ -1099,11 +1108,11 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""string"";
-    let field = new emperor.ClassFieldDefinition("""");
+    let field : mut emperor.ClassFieldDefinition = new emperor.ClassFieldDefinition("""");
     field.name = ""name"";
-    field.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
+    field.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
     let d = new emperor.Definition.class_field(field);
     println(d.build_text());
 }
@@ -1113,16 +1122,16 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""bool"";
     type_spec.is_mutable = true;
-    let init_val = new emperor.BoolLiteralExpression();
+    let init_val : mut emperor.BoolLiteralExpression = new emperor.BoolLiteralExpression();
     init_val.value = ""true"";
-    let field = new emperor.ClassFieldDefinition("""");
+    let field : mut emperor.ClassFieldDefinition = new emperor.ClassFieldDefinition("""");
     field.name = ""flag"";
     field.mutability = ""mut"";
-    field.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
-    field.initializer = new Option<emperor.Expression>.some(new emperor.Expression.bool_literal(init_val));
+    field.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
+    field.initializer = new Option<mut emperor.Expression>.some(new emperor.Expression.bool_literal(init_val));
     let d = new emperor.Definition.class_field(field);
     println(d.build_text());
 }
@@ -1132,15 +1141,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let type_spec = new emperor.TypeSpecifier();
+    let type_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     type_spec.name = ""List"";
-    let arg = new emperor.TypeSpecifier();
+    let arg : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     arg.name = ""i64"";
     type_spec.generic_args.push(arg);
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""get"";
-    let impl_node = new emperor.InterfaceImplementation("""");
-    impl_node.type_spec = new Option<emperor.TypeSpecifier>.some(type_spec);
+    let impl_node : mut emperor.InterfaceImplementation = new emperor.InterfaceImplementation("""");
+    impl_node.type_spec = new Option<mut emperor.TypeSpecifier>.some(type_spec);
     impl_node.functions.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.impl_def(impl_node);
     println(d.build_text());
@@ -1151,18 +1160,18 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let iface_spec = new emperor.TypeSpecifier();
+    let iface_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     iface_spec.name = ""Comparable"";
-    let for_spec = new emperor.TypeSpecifier();
+    let for_spec : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     for_spec.name = ""List"";
-    let arg = new emperor.TypeSpecifier();
+    let arg : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     arg.name = ""i64"";
     for_spec.generic_args.push(arg);
-    let fd = new emperor.FunctionDefinition("""");
+    let fd : mut emperor.FunctionDefinition = new emperor.FunctionDefinition("""");
     fd.name = ""compare"";
-    let impl_node = new emperor.InterfaceForImplementation("""", """");
-    impl_node.type_spec = new Option<emperor.TypeSpecifier>.some(iface_spec);
-    impl_node.for_type_spec = new Option<emperor.TypeSpecifier>.some(for_spec);
+    let impl_node : mut emperor.InterfaceForImplementation = new emperor.InterfaceForImplementation("""", """");
+    impl_node.type_spec = new Option<mut emperor.TypeSpecifier>.some(iface_spec);
+    impl_node.for_type_spec = new Option<mut emperor.TypeSpecifier>.some(for_spec);
     impl_node.functions.push(new emperor.Definition.function_def(fd));
     let d = new emperor.Definition.impl_for_def(impl_node);
     println(d.build_text());
@@ -1173,7 +1182,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.is_this = true;
     param.is_mutable = false;
     println(param.build_text());
@@ -1184,7 +1193,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.is_this = true;
     param.is_mutable = true;
     println(param.build_text());
@@ -1195,14 +1204,14 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let default_val = new emperor.ConstantExpression("""");
+    let default_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     default_val.value = ""42"";
-    let param = new emperor.Parameter("""");
+    let param : mut emperor.Parameter = new emperor.Parameter("""");
     param.name = ""x"";
-    let param_type = new emperor.TypeSpecifier();
+    let param_type : mut emperor.TypeSpecifier = new emperor.TypeSpecifier();
     param_type.name = ""i64"";
-    param.type_spec = new Option<emperor.TypeSpecifier>.some(param_type);
-    param.default_value = new Option<emperor.Expression>.some(new emperor.Expression.constant(default_val));
+    param.type_spec = new Option<mut emperor.TypeSpecifier>.some(param_type);
+    param.default_value = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(default_val));
     println(param.build_text());
 }
 ", "x: i64 = 42")]
@@ -1211,9 +1220,9 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let mc = new emperor.MetaCallExpression();
+    let mc : mut emperor.MetaCallExpression = new emperor.MetaCallExpression();
     mc.func_name = ""derive_clone"";
-    let arg = new emperor.IdentifierExpression("""");
+    let arg : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     arg.name = ""T"";
     mc.arguments.push(new emperor.Expression.identifier(arg));
     let result = new emperor.Expression.meta_call(mc);
@@ -1225,15 +1234,15 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let cond = new emperor.IdentifierExpression("""");
+    let cond : mut emperor.IdentifierExpression = new emperor.IdentifierExpression("""");
     cond.name = ""Debug"";
-    let then_val = new emperor.ConstantExpression("""");
+    let then_val : mut emperor.ConstantExpression = new emperor.ConstantExpression("""");
     then_val.value = ""1"";
-    let then_es = new emperor.ExpressionStatement();
-    then_es.expression = new Option<emperor.Expression>.some(new emperor.Expression.constant(then_val));
-    let stmt = new emperor.MetaIfStatement();
-    stmt.condition = new Option<emperor.Expression>.some(new emperor.Expression.identifier(cond));
-    stmt.then_statement = new Option<emperor.Statement>.some(new emperor.Statement.expression(then_es));
+    let then_es : mut emperor.ExpressionStatement = new emperor.ExpressionStatement();
+    then_es.expression = new Option<mut emperor.Expression>.some(new emperor.Expression.constant(then_val));
+    let stmt : mut emperor.MetaIfStatement = new emperor.MetaIfStatement();
+    stmt.condition = new Option<mut emperor.Expression>.some(new emperor.Expression.identifier(cond));
+    stmt.then_statement = new Option<mut emperor.Statement>.some(new emperor.Statement.expression(then_es));
     let result = new emperor.Statement.meta_if_stmt(stmt);
     println(result.build_text());
 }
@@ -1243,7 +1252,7 @@ initial {
     [Fact]
     [BatchTest(@"
 initial {
-    let stmt = new emperor.MetaBreakStatement();
+    let stmt : mut emperor.MetaBreakStatement = new emperor.MetaBreakStatement();
     let result = new emperor.Statement.meta_break_stmt(stmt);
     println(result.build_text());
 }

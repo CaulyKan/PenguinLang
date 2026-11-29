@@ -295,8 +295,9 @@ namespace __builtin {
     class StringSplitIterator {
         source: string = "";
         sep: string = "";
-        pos: mut i64 = 0;
-        done: mut bool = false;
+        // Iterator state: written only by next(); follows the receiver (Auto).
+        pos: i64 = 0;
+        done: bool = false;
 
         fun new(mut this, source: string, sep: string) {
             this.source = source;
@@ -596,6 +597,10 @@ namespace __builtin {
         // over the container's elements (element type T as stored). `iter_mut()` returns a
         // mut-typed IIterator (same element type) for the mutable iteration path. Both are
         // callable on immutable containers — creating an iterator never mutates the container.
+        // `iter_mut()` is accepted by the binder only when the ELEMENT type is mutable
+        // (`IIterable<mut T>`); the binding's own mutability plays no part. A for-in loop
+        // always desugars to `iter()` — a mutable iterator must be requested explicitly as
+        // `for (let x : mut T in c.iter_mut())`.
         fun iter(this) -> IIterator<T>;
         fun iter_mut(this) -> mut IIterator<T>;
     }
@@ -606,9 +611,10 @@ namespace __builtin {
     }
 
     class RangeIterator {
-        start: mut i64;
-        end: mut i64;
-        current: mut i64;
+        start: i64;
+        end: i64;
+        // Iterator cursor: written only by next(); follows the receiver (Auto).
+        current: i64;
 
         fun new(mut this, start: i64, end: i64) {
             this.start = start;
@@ -635,14 +641,17 @@ namespace __builtin {
     }
 
     // Independent cursor over a native `array<T>`. Reference-typed (iterators hold
-    // mutable shared state across next() calls, mirroring RangeIterator).
+    // mutable shared state across next() calls, mirroring RangeIterator). The
+    // array is held through an IMMUTABLE reference — iteration only reads —
+    // while the cursor stays mutable state.
     #template(T: type)
     class ArrayIterator {
         impl IReferenceType;
-        array: mut array<T>;
-        current: mut u64 = 0;
+        array: array<T>;
+        // Iterator cursor: written only by next(); follows the receiver (Auto).
+        current: u64 = 0;
 
-        fun new(mut this, array: mut array<T>) {
+        fun new(mut this, array: array<T>) {
             this.array = array;
             this.current = 0;
         }
@@ -671,7 +680,7 @@ namespace __builtin {
     // recognizes the names and lowers them to array instructions.
     #template(T: type)
     class __ArrayBuiltin {
-        fun at(a: mut array<T>, i: u64) -> Option<T> {
+        fun at(a: array<T>, i: u64) -> Option<T> {
             if (i >= a.size()) {
                 return new Option<T>.none();
             }
@@ -685,15 +694,18 @@ namespace __builtin {
             __builtin.__array_set(a, i, v);
         }
 
-        fun size(a: mut array<T>) -> u64 {
+        fun size(a: array<T>) -> u64 {
             return __builtin.__array_len(a);
         }
 
-        fun iter(a: mut array<T>) -> mut IIterator<T> {
+        fun iter(a: array<T>) -> mut IIterator<T> {
             return cast<mut IIterator<T>>(new ArrayIterator<T>(a));
         }
 
-        fun iter_mut(a: mut array<T>) -> mut IIterator<T> {
+        // iter_mut is gated on the ELEMENT view (array<mut T>), not on the
+        // array binding: it yields the same iterator shape as iter(), and the
+        // binder rejects it when the element type is immutable (R1/R4).
+        fun iter_mut(a: array<T>) -> mut IIterator<T> {
             return cast<mut IIterator<T>>(new ArrayIterator<T>(a));
         }
 
@@ -895,17 +907,22 @@ namespace __builtin {
         // note; woken by its event source — delivery kick, timer fire or
         // spawn completion) and re-polls.
         !async fun do_wait(mut this) -> T {
+            // The payload reads below come back with T's argument
+            // mutability (a bare `array<u8>` generic argument is immutable
+            // by default), while `result` must stay a reassignable `mut T`
+            // slot — the explicit `cast<mut T>` widens the view back; it is
+            // a reference no-op at runtime.
             let result: mut T;
             let state: mut FutureState<T> = this.poll();
             while(true) {
                 if (state is FutureState<T>.ready_finished) {
                     __builtin._sim_activity();
-                    result = state.ready_finished;
+                    result = cast<mut T>(state.ready_finished);
                     break;
                 }
                 else if (state is FutureState<T>.ready) {
                     __builtin._sim_activity();
-                    result = state.ready;
+                    result = cast<mut T>(state.ready);
                     this.switch_state(new RoutineState.ready(), new RoutineState.pending());
                     _main_scheduler.pending_jobs.enqueue(this);
                 } else if (state is FutureState<T>.finished) {
@@ -956,12 +973,15 @@ namespace __builtin {
     }
 
     class Scheduler {
-        pending_jobs : mut _utils.Queue<IFutureBase> = new _utils.Queue<IFutureBase>();
+        pending_jobs : mut _utils.Queue<mut IFutureBase> = new _utils.Queue<mut IFutureBase>();
 
         fun entry(mut this) {
             while (true) {
-                let job_opt : Option<IFutureBase> = this.pending_jobs.dequeue();
+                let job_opt : Option<mut IFutureBase> = this.pending_jobs.dequeue();
                 if (job_opt.is_some()) {
+                    // The queue owns the job object; the element type is
+                    // `mut IFutureBase`, so the dequeue payload is already a
+                    // writable view.
                     let job : mut IFutureBase = job_opt.some;
                     let result: bool = job.start();
                     let state : RoutineState = job.routine_state();
@@ -996,9 +1016,9 @@ namespace __builtin {
     class RoutineContext {
         __impl: __ExternImpl = new __ExternImpl();
         result: mut Option<T> = new Option<T>.none();
-        target: mut async_fun<T>;
+        target: !mut async_fun<T>;
 
-        fun new(mut this, target: mut async_fun<T>) {
+        fun new(mut this, target: async_fun<T>) {
             this.target = target;
         }
         extern fun call(mut this) -> i64;
@@ -1012,7 +1032,7 @@ namespace __builtin {
         fun new(mut this, target: async_fun<T>, scheduleNow: bool) {
             this.context = new RoutineContext<T>(target);
             if (scheduleNow) {
-                _main_scheduler.pending_jobs.enqueue(cast<IFutureBase>(this));
+                _main_scheduler.pending_jobs.enqueue(this);
             }
         }
 
@@ -1082,11 +1102,14 @@ namespace __builtin {
     class Event {
         impl IObjectID;
 
-        subscribers : mut _utils.List<_EventSubscription<T>> = new _utils.List<_EventSubscription<T>>();
+        // Both lists store MUTABLE element views: emit() calls the `mut this`
+        // deliver()/write() on every entry, and the for-in rule (F3-B / R3)
+        // requires a mutable loop variable to see a mutable element type.
+        subscribers : mut _utils.List<mut _EventSubscription<T>> = new _utils.List<mut _EventSubscription<T>>();
         // Wires granted to connected input ports (connect(ev, f.x)): unlike
         // a parked wait's one-shot subscription, a wire stays registered and
         // its own delivery cursor governs when the consumer sees a value.
-        wires : mut _utils.List<LatestChannel<T>> = new _utils.List<LatestChannel<T>>();
+        wires : mut _utils.List<mut LatestChannel<T>> = new _utils.List<mut LatestChannel<T>>();
 
         fun emit(mut this, v: T) {
             __builtin._sim_activity();
@@ -1103,7 +1126,7 @@ namespace __builtin {
             __builtin._sched_defer_kick();
         }
 
-        fun subscribe(mut this, s: _EventSubscription<T>) {
+        fun subscribe(mut this, s: mut _EventSubscription<T>) {
             this.subscribers.push(s);
         }
 
@@ -1117,7 +1140,7 @@ namespace __builtin {
 
         fun unsubscribe(mut this, s: _EventSubscription<T>) {
             for (let i : u64 in range(0, this.subscribers.size())) {
-                let cur : Option<_EventSubscription<T>> = this.subscribers.at(i);
+                let cur : Option<mut _EventSubscription<T>> = this.subscribers.at(i);
                 if (cur.is_some()) {
                     if (cur.some.equals(s)) {
                         this.subscribers.remove(i);
@@ -1177,7 +1200,6 @@ namespace __builtin {
     }
 
     class _TimerWait {
-        finished : mut bool = false;
         result_tick : mut i64 = 0;
 
         impl IFutureBase {
@@ -1199,7 +1221,6 @@ namespace __builtin {
                 let self: Self = cast<Self>(this);
                 let now : i64 = __builtin._sim_now();
                 if (now >= self.result_tick) {
-                    self.finished = true;
                     return new FutureState<i64>.ready_finished(self.result_tick);
                 }
                 return new FutureState<i64>.not_ready();
@@ -1207,7 +1228,9 @@ namespace __builtin {
         }
     }
 
-    extern fun _after(n: i64) -> IFuture<i64>;
+    // The runtime creates a FRESH future per call, so the caller gets a
+    // mutable view of it (`wait n` drives it with do_wait()).
+    extern fun _after(n: i64) -> mut IFuture<i64>;
     extern fun _sim_now() -> i64;
     extern fun _run();
     extern fun _sched_yield();
@@ -1933,7 +1956,9 @@ namespace __builtin {
     class _Fanout {
         impl IReferenceType;
 
-        wires : mut _utils.List<LatestChannel<T>> = new _utils.List<LatestChannel<T>>();
+        // Mutable element views: write() fans out through `mut this`
+        // write() on each wire (F3-B / R4).
+        wires : mut _utils.List<mut LatestChannel<T>> = new _utils.List<mut LatestChannel<T>>();
         slot : mut LatestChannel<T> = new LatestChannel<T>();
         closed : mut bool = false;
 
@@ -2069,7 +2094,12 @@ namespace __builtin {
     class MultiInput {
         impl IReferenceType;
 
-        sources : mut _utils.List<ISource<T>> = new _utils.List<ISource<T>>();
+        // The registered sources are stored as MUTABLE element views
+        // (`mut ISource<T>`): try_poll() is a `mut this` method, and the
+        // iteration surface below hands those same views out. A plain
+        // `ISource<T>` element would force an internal cast on every probe and
+        // is rejected by the for-loop rule (F3-B / R4).
+        sources : mut _utils.List<mut ISource<T>> = new _utils.List<mut ISource<T>>();
 
         // Register a source view (the connect desugaring calls this).
         fun add(mut this, source: mut ISource<T>) {
@@ -2093,7 +2123,7 @@ namespace __builtin {
                 let v : Option<T> = s.try_poll();
                 if (v.is_some()) {
                     for (let k : u64 in range(0, skipped + 1)) {
-                        let head : Option<ISource<T>> = this.sources.at(0);
+                        let head : Option<mut ISource<T>> = this.sources.at(0);
                         if (head.is_some()) {
                             this.sources.remove(0);
                             this.sources.push(head.some);
@@ -2106,13 +2136,13 @@ namespace __builtin {
             return new Option<T>.none();
         }
 
-        impl IIterable<ISource<T>> {
-            fun iter(this: IIterable<ISource<T>>) -> IIterator<ISource<T>> {
+        impl IIterable<mut ISource<T>> {
+            fun iter(this: IIterable<mut ISource<T>>) -> IIterator<mut ISource<T>> {
                 let self : Self = cast<Self>(this);
                 return self.sources.iter();
             }
 
-            fun iter_mut(this: IIterable<ISource<T>>) -> mut IIterator<ISource<T>> {
+            fun iter_mut(this: IIterable<mut ISource<T>>) -> mut IIterator<mut ISource<T>> {
                 let self : Self = cast<Self>(this);
                 return self.sources.iter_mut();
             }

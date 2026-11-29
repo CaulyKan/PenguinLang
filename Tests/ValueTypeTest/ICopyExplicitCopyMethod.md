@@ -37,7 +37,7 @@ class Outer {
 initial {
     let a : mut Outer = new Outer();
     a.i = new Inner();
-    let b : mut Outer = a.copy();
+    let b : mut Outer = cast<mut Outer>(a.copy());
     b.i.x = 7;
     print(cast<string>(a.i.x));
 }

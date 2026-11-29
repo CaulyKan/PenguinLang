@@ -15,7 +15,7 @@ Generator with return value after yields.
             print(cast<string>(i));
         }
     }
-    fun test() -> IGenerator<i64> {
+    fun test() -> mut IGenerator<i64> {
         yield 1;
         yield 2;
         return 3;

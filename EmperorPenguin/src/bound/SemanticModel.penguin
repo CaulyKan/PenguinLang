@@ -1,22 +1,42 @@
 namespace emperor {
 
+// Mutability note — fields follow the receiver (Auto) unless noted `mut` here;
+// the `mut` ones are the model's shared-workbench interior channels:
+//   * the pass collaborators / cursor scalars / accumulator tables that the
+//     per-concern binders reach through the `model.some.<field>` chain. An
+//     `Option<T>` payload view is decided by the TYPE ARGUMENT, and `model` is
+//     `Option<SemanticModel>` (not `Option<mut SemanticModel>`), so
+//     `model.some.<field>` is an immutable view no matter how mutable the
+//     holder is. Every field mutated through that chain
+//     (`m.errors.push(...)`, `this.model.some.current_unit = ...`,
+//     `owner.model.some.meta_engine.call_meta_function_stub(...)`, ...) must
+//     therefore keep `mut`: the mut-field interior channel is the only
+//     writable path through an immutable payload view.
+//   * helpers whose receiver is immutable (`this`) write a few fields with no
+//     way to obtain a mutable view: report_error/report_warning/report_info
+//     push `errors`, index_note_user pushes `users_pending_target`/`_file`,
+//     and resolve_type_specifier calls the mut-this `type_registry` method
+//     `array_type_of`.
+// Everything else follows the receiver (plain assignments / pushes inside
+// `mut this` methods, e.g. def_seg_* in build_def_segments, meta_option_* in
+// meta_define_seed, stat-free counters).
 class SemanticModel {
     type_registry: mut BoundTypeRegistry;
     errors: mut _utils.List<SemanticError> = new _utils.List<SemanticError>();
     global_scope: mut BoundScope;
-    current_unit: mut Option<BoundCompilationUnit> = new Option<BoundCompilationUnit>.none();
+    current_unit: mut Option<mut BoundCompilationUnit> = new Option<mut BoundCompilationUnit>.none();
     // Pass 9 collaborator (M1). Left uninitialized here (wired in the ctor):
     // a `new ValidateControlFlowPass(new SemanticModel())` dummy default would
     // create an infinite SemanticModel <-> ValidateControlFlowPass cycle in
     // BabyPenguin's eager runtime-object construction (the pass's `model`
     // back-reference is Option-wrapped to break it).
-    validate_control_flow_pass: mut ValidateControlFlowPass;
+    validate_control_flow_pass: ValidateControlFlowPass;
     // Pass 4/5/7 collaborators (M2), same pattern as validate_control_flow_pass:
     // uninitialized fields wired in the ctor; the passes' `model` back-references
     // are Option-wrapped to break the class cycle.
-    bind_symbols_pass: mut BindSymbolsPass;
-    constructors_pass: mut ConstructorsPass;
-    classify_value_types_pass: mut ClassifyValueTypesPass;
+    bind_symbols_pass: BindSymbolsPass;
+    constructors_pass: ConstructorsPass;
+    classify_value_types_pass: ClassifyValueTypesPass;
     // Pass 1 collaborator (M3), same pattern as the above.
     build_scopes_pass: mut BuildScopesPass;
     // Pass 2 collaborator (M4), same pattern as the above.
@@ -24,12 +44,12 @@ class SemanticModel {
     // B2 iface layout (batch 3.3b; the old "pass 6 InterfacesPass", class
     // renamed with its vtable-layout responsibility made explicit). Same
     // Option-back-reference pattern as the above.
-    iface_layout_pass: mut IfaceLayoutPass;
+    iface_layout_pass: IfaceLayoutPass;
     // The A5 stage driver (batch 3.3b): owns the per-def passes 4/5 (per-file
     // segment walk) and 8/9 (dynamic body/validate walk), plus the explicit
     // late-def entries that physically replace the catch_up family.
-    a5_pass: mut BindA5Pass;
-    concurrency_pass: mut ConcurrencyAnalysisPass;
+    a5_pass: BindA5Pass;
+    concurrency_pass: ConcurrencyAnalysisPass;
     // Meta pre-processing stage (M6) — runs before the 9 passes in bind().
     meta_rewriter: mut MetaRewriter;
     // Pass 3 collaborator (M7), same pattern as the above.
@@ -39,7 +59,7 @@ class SemanticModel {
     // Pass 8 expression binder (M8b), same pattern as the above.
     bind_expressions_pass: mut BindExpressionsPass;
     // Pass 8 meta-call binder (M8c), same pattern as the above.
-    bind_meta_calls_pass: mut BindMetaCallsPass;
+    bind_meta_calls_pass: BindMetaCallsPass;
     // M1a: READ-ONLY pipeline stage indicator (batch 3.3a). Written only by
     // bind()'s stage progression (1..10); read by the stage gates
     // (try_resolve_template_instantiation's `< 4` fixpoint-ownership gate,
@@ -47,7 +67,7 @@ class SemanticModel {
     // catch_up replay boundaries. Per-def processing guards/stamps use each
     // processor's OWN constant pass number — nothing rewrites this field
     // mid-pass anymore.
-    current_pass_index: mut i64 = 0;
+    current_pass_index: i64 = 0;
     // P0 (incremental stage timing): set by compile_sources from the
     // EmperorPenguinCompiler's flag (the IncrementalSession probes
     // EMPEROR_INCREMENTAL_TIMING). When true the monomorphize fixpoint
@@ -62,16 +82,23 @@ class SemanticModel {
     // reads it; the session's error replay drops evicted specializations'
     // stale errors through it.
     current_binding_def: mut string = "";
+    // The declared return type of the function whose body pass 8 is binding
+    // (none outside one). The return-statement binder uses it to give a
+    // literal return value the declared type (SemanticModel.
+    // value_as_target_type — a plain re-typing, nothing is reported here;
+    // pass 9 judges return statements). Save/restored around every body:
+    // binding one body can nest another (on-demand specialization replay).
+    current_return_type: mut Option<mut BoundType> = new Option<mut BoundType>.none();
     // Batch 3.3a: per-file def segments over result.definitions (built once
     // per bind() before pass 4). Segments are CONTIGUOUS index ranges keyed
     // by the owning source file (first-appearance order == the flat
     // definitions order, so segment-driven iteration is behavior-identical
     // to the flat loop). A def whose bound_def_source_file is "" (container
     // shapes without an ast_source) inherits the current segment.
-    def_seg_files: mut _utils.List<string> = new _utils.List<string>();
-    def_seg_starts: mut _utils.List<i64> = new _utils.List<i64>();
-    def_seg_counts: mut _utils.List<i64> = new _utils.List<i64>();
-    ast_definitions: mut _utils.List<Definition> = new _utils.List<Definition>();
+    def_seg_files: _utils.List<string> = new _utils.List<string>();
+    def_seg_starts: _utils.List<i64> = new _utils.List<i64>();
+    def_seg_counts: _utils.List<i64> = new _utils.List<i64>();
+    ast_definitions: _utils.List<mut Definition> = new _utils.List<mut Definition>();
     // Unified FILE-SCOPED compile-time define store (batch 2.1+2.3) — the ONE
     // store for #define/#defined/#if folding in the prepass, --define CLI seeds
     // and #fun-internal queries (MetaEngine has NO store of its own anymore; it
@@ -82,10 +109,10 @@ class SemanticModel {
     // files. `meta_option_code` marks entries created by a code-level #define:
     // redefining a code entry in the same file is E_DUPLICATE_SYMBOL, while
     // overwriting a CLI seed is allowed (code wins over --define).
-    meta_option_files: mut _utils.List<string> = new _utils.List<string>();
-    meta_option_keys: mut _utils.List<string> = new _utils.List<string>();
-    meta_option_values: mut _utils.List<string> = new _utils.List<string>();
-    meta_option_code: mut _utils.List<bool> = new _utils.List<bool>();
+    meta_option_files: _utils.List<string> = new _utils.List<string>();
+    meta_option_keys: _utils.List<string> = new _utils.List<string>();
+    meta_option_values: _utils.List<string> = new _utils.List<string>();
+    meta_option_code: _utils.List<bool> = new _utils.List<bool>();
     // Batch 5 (MetaHost whole-seed memo): raw text of every #define meta call
     // in the unit (def level + statement level, nested containers and #if/
     // #while branches included), collected by the prepass BEFORE
@@ -115,7 +142,7 @@ class SemanticModel {
     unique_name_trampoline_defs: mut _utils.List<BoundMetaFunctionDefinition> = new _utils.List<BoundMetaFunctionDefinition>();
     // Phase 6 v2: `#class` definitions collected from unit A, fed into unit B so
     // #funs can use them as meta-only data structures (not emitted to runtime).
-    meta_class_defs: mut _utils.List<ClassDefinition> = new _utils.List<ClassDefinition>();
+    meta_class_defs: mut _utils.List<mut ClassDefinition> = new _utils.List<mut ClassDefinition>();
     // #specializing: compiled blocks, keyed by target template simple name.
     // `bind_specializing_def` (pass 1) registers one entry per block; the
     // monomorphize loop runs matching callbacks per instantiation and injects the
@@ -131,19 +158,19 @@ class SemanticModel {
     primitive_impl_for_type: mut _utils.List<string> = new _utils.List<string>();
     primitive_impl_iface: mut _utils.List<string> = new _utils.List<string>();
     primitive_impl_method_name: mut _utils.List<string> = new _utils.List<string>();
-    primitive_impl_method_sym: mut _utils.List<BoundFunctionSymbol> = new _utils.List<BoundFunctionSymbol>();
+    primitive_impl_method_sym: mut _utils.List<mut BoundFunctionSymbol> = new _utils.List<mut BoundFunctionSymbol>();
     meta_engine: mut MetaEngine = new MetaEngine();
     meta_engine_seeded: mut bool = false;
     // --meta-src / meta-sources (see CompilerConfig): the explicit unit-B user
     // file list, forwarded to the engine at seed time so #funs can call
     // ordinary user functions.
-    meta_user_inputs: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    meta_user_inputs: _utils.List<SourceInput> = new _utils.List<SourceInput>();
     // True for the MetaEngine's unit B compilation: definition-position
     // #fun-call splicing is skipped (user sources included via --meta-src may
     // carry their own # calls, which must not re-enter the meta engine inside
     // unit B).
     is_unit_b: bool = false;
-    verbose: mut i64 = 0;
+    verbose: i64 = 0;
     // Error-report suppression for speculative resolution — the SPECULATIVE
     // WINDOW flag (batch 3.4 semantics fixed; see the window table below).
     // A single global bool, NOT a window stack: the five windows never nest
@@ -169,7 +196,7 @@ class SemanticModel {
     //      dropped (they have no owning file; batch-4 A3 moves them into the
     //      snapshot's speculative-error set instead).
     // Open/close via speculative_window_begin/end ONLY (never assign directly).
-    suppress_report_errors: mut bool = false;
+    suppress_report_errors: bool = false;
 
     // Batch 3.4: the speculative-window primitives. Every window swallows
     // report_error output while resolving names it does not TRUST; the error
@@ -198,7 +225,7 @@ class SemanticModel {
     // Escape-analysis context (Ownership freshness, §9.2 rule 1 form 3):
     // the AST body of the function whose expressions are being bound +
     // its full name. Set by BindBodiesPass around each body bind.
-    current_fn_ast_body: mut Option<Expression> = new Option<Expression>.none();
+    current_fn_ast_body: mut Option<mut Expression> = new Option<mut Expression>.none();
     current_fn_name: mut string = "";
     // -Wconcurrency: Pass 10 prints per-site stealable/pinned diagnostics.
     warn_concurrency: bool = false;
@@ -211,7 +238,7 @@ class SemanticModel {
     // suspend run initials on the coroutine scheduler; wait-free programs emit
     // the plain sequential main either way, keeping bootstrap md5 convergence
     // flag-independent.
-    has_suspension: mut bool = false;
+    has_suspension: bool = false;
     // Dyn-lib routing (see Dynlib.penguin). lib_def_start/count = the index
     // RANGE of top-level definitions contributed by merged lib sources (marked
     // by index, GC-safe, no filename string comparison). lib_instances = the
@@ -220,30 +247,30 @@ class SemanticModel {
     // (declare-not-define routing).
     lib_def_start: i64 = 0;
     lib_def_count: i64 = 0;
-    lib_instances: mut _utils.List<string> = new _utils.List<string>();
+    lib_instances: _utils.List<string> = new _utils.List<string>();
     // Libmeta direct injection (--libmeta=direct): per-lib metadata JSON
     // documents + the def-index slots where each lib's prebuilt bound defs
     // are spliced after pass 1 (libmeta_direct_inject in Dynlib.penguin; the
     // DynlibStub build's version is a no-op).
-    lib_meta_docs: mut _utils.List<string> = new _utils.List<string>();
-    lib_meta_slots: mut _utils.List<i64> = new _utils.List<i64>();
+    lib_meta_docs: _utils.List<string> = new _utils.List<string>();
+    lib_meta_slots: _utils.List<i64> = new _utils.List<i64>();
     // Filled by libmeta_direct_inject after splicing: the [start, start+count)
     // ranges of injected defs in result.definitions (ascending). The ast-zip
     // passes (2/6/8) skip these positions and subtract the earlier injected
     // counts from their ast index so the prefix alignment is preserved.
-    injected_starts: mut _utils.List<i64> = new _utils.List<i64>();
-    injected_counts: mut _utils.List<i64> = new _utils.List<i64>();
+    injected_starts: _utils.List<i64> = new _utils.List<i64>();
+    injected_counts: _utils.List<i64> = new _utils.List<i64>();
     // ===== Batch 3.1: GlobalIndex (add-only reconciliation base) =====
     // Rebuilt once at the end of bind() — nothing in the existing pipeline
     // consumes it. users_pending_* is the append-only collection side
     // (index_note_user); index_current_file is the file of the def whose
     // body is being bound (set by BindBodiesPass.bind_body_for_def);
     // index_input_files is the input file order (compile_sources).
-    global_index: mut GlobalIndex = new GlobalIndex();
+    global_index: GlobalIndex = new GlobalIndex();
     users_pending_target: mut _utils.List<string> = new _utils.List<string>();
     users_pending_file: mut _utils.List<string> = new _utils.List<string>();
-    index_current_file: mut string = "";
-    index_input_files: mut _utils.List<string> = new _utils.List<string>();
+    index_current_file: string = "";
+    index_input_files: _utils.List<string> = new _utils.List<string>();
 
     // Batch 3.3a: build the per-file def segments (see def_seg_files). Called
     // once per bind() right before pass 4 — after passes 1-3 have produced the
@@ -317,7 +344,7 @@ class SemanticModel {
     // attribution, so they have no owner file to record. When the batch-4
     // A3 snapshots land, these move into the file snapshot's speculative
     // resolution set instead of being dropped.
-    fun index_note_user(this, sym: BoundSymbol) {
+    fun index_note_user(this, sym: mut BoundSymbol) {
         if (sym is BoundSymbol.variable) {
             if (sym.variable.variable_kind is VariableSymbolKind.Local) { return; }
             if (sym.variable.variable_kind is VariableSymbolKind.Param) { return; }
@@ -338,9 +365,9 @@ class SemanticModel {
     port_has_default: mut _utils.List<bool> = new _utils.List<bool>();
     // Variable nets: a `mut` variable used as a connect source gets a hidden
     // _Fanout hub; parallel lists map var full name -> hub full name.
-    net_var_keys: mut _utils.List<string> = new _utils.List<string>();
-    net_hub_names: mut _utils.List<string> = new _utils.List<string>();
-    net_hub_created: mut _utils.List<bool> = new _utils.List<bool>();
+    net_var_keys: _utils.List<string> = new _utils.List<string>();
+    net_hub_names: _utils.List<string> = new _utils.List<string>();
+    net_hub_created: _utils.List<bool> = new _utils.List<bool>();
     // Batch 3.4 (class ⑤): per-file variable-net counter — see the synthetic-
     // name block comment at the spawn_site_counter field.
     variable_net_counter: mut _utils.StrMap<i64> = new _utils.StrMap<i64>();
@@ -429,7 +456,7 @@ class SemanticModel {
     fun new(mut this) {
 
         this.type_registry = new BoundTypeRegistry();
-        this.global_scope = new BoundScope(new ScopeKind.GlobalScope(), "<global>", "<global>", new Option<BoundScope>.none());
+        this.global_scope = new BoundScope(new ScopeKind.GlobalScope(), "<global>", "<global>", new Option<mut BoundScope>.none());
         this.register_builtin_interfaces();
         this.register_builtin_functions();
         this.validate_control_flow_pass = new ValidateControlFlowPass(this);
@@ -452,7 +479,7 @@ class SemanticModel {
     // meta `_template_X` responder): delegate to the pass. The pass holds the
     // real implementation (moved out in M7); this forwarding method keeps the
     // MetaHost contract unchanged.
-    fun ensure_specialized_type(mut this, template_name: string, type_args: _utils.List<BoundTypeArg>) -> BoundType {
+    fun ensure_specialized_type(mut this, template_name: string, type_args: _utils.List<mut BoundTypeArg>) -> mut BoundType {
         return this.monomorphize_pass.ensure_specialized_type(template_name, type_args);
     }
 
@@ -518,20 +545,20 @@ class SemanticModel {
     fun register_builtin_interface(mut this, name: string) {
         _utils.trace_enter("Enter register_builtin_interface");
         let full_name: string = "<global>." + name;
-        let iface_scope: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), name, full_name, new Option<BoundScope>.some(this.global_scope));
+        let iface_scope: mut BoundScope = new BoundScope(new ScopeKind.InterfaceScope(), name, full_name, new Option<mut BoundScope>.some(this.global_scope));
         let type_sym: mut BoundTypeSymbol = new BoundTypeSymbol(name, full_name);
         let t: mut BoundType = new BoundType();
         t.kind = new TypeKind.InterfaceKind();
         let iface_def: mut BoundInterfaceDefinition = new BoundInterfaceDefinition(name, full_name);
-        iface_def.scope = new Option<BoundScope>.some(iface_scope);
-        t.type_definition = new Option<BoundDefinition>.some(new BoundDefinition.interface_def(iface_def));
+        iface_def.scope = new Option<mut BoundScope>.some(iface_scope);
+        t.type_definition = new Option<mut BoundDefinition>.some(new BoundDefinition.interface_def(iface_def));
         type_sym.bound_type = t;
-        iface_def.type_symbol = new Option<BoundTypeSymbol>.some(type_sym);
+        iface_def.type_symbol = new Option<mut BoundTypeSymbol>.some(type_sym);
         iface_def.bound_type = t;
         this.global_scope.add_symbol(new BoundSymbol.type_sym(type_sym));
     }
 
-    fun bind(mut this, unit: CompilationUnit, location: SourceLocation) -> BoundCompilationUnit {
+    fun bind(mut this, unit: CompilationUnit, location: SourceLocation) -> mut BoundCompilationUnit {
         _utils.trace_enter("Enter bind");
         let result: mut BoundCompilationUnit = new BoundCompilationUnit(location);
         result.type_registry = this.type_registry;
@@ -776,7 +803,7 @@ class SemanticModel {
     //   none()      — keep the runtime ISINSTANCE (interface-typed or
     //                 generic LHS; reference-class negative side — a
     //                 subclass may implement more interfaces)
-    fun static_is_interface(this, lhs: BoundType, rhs: BoundType) -> Option<bool> {
+    fun static_is_interface(this, lhs: mut BoundType, rhs: mut BoundType) -> Option<bool> {
         if (!(rhs.kind is TypeKind.InterfaceKind)) { return new Option<bool>.none(); }
         let rhs_key: string = this.iface_name_key(rhs.display_name());
         // Primitives (incl. string): the primitive_impl registry decides
@@ -845,11 +872,11 @@ class SemanticModel {
     // scope: the hub symbol must resolve from here AND its owner-qualified
     // full name must match the variable's own full name, so a shadowing local
     // with the same bare name cannot steal another scope's net.
-    fun find_net_hub(this, var_sym: BoundVariableSymbol, scope: mut BoundScope) -> string {
+    fun find_net_hub(this, var_sym: mut BoundVariableSymbol, scope: mut BoundScope) -> string {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.pending_net_var.size())) {
             if (this.pending_net_var.at(cast<u64>(i)).some == var_sym.name) {
-                let hub_sym: Option<BoundSymbol> = scope.lookup_symbol(this.pending_net_hub.at(cast<u64>(i)).some);
+                let hub_sym: Option<mut BoundSymbol> = scope.lookup_symbol(this.pending_net_hub.at(cast<u64>(i)).some);
                 if (hub_sym.is_some()) {
                     if (hub_sym.some is BoundSymbol.variable) {
                         let hub_full: string = hub_sym.some.variable.full_name;
@@ -876,11 +903,11 @@ class SemanticModel {
     // The bare NAME of a hub registered for a variable (for building
     // identifier ASTs), or "" — mirrors find_net_hub but returns the symbol
     // name rather than the full name.
-    fun find_net_hub_name(this, var_sym: BoundVariableSymbol, scope: mut BoundScope) -> string {
+    fun find_net_hub_name(this, var_sym: mut BoundVariableSymbol, scope: mut BoundScope) -> string {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.pending_net_var.size())) {
             if (this.pending_net_var.at(cast<u64>(i)).some == var_sym.name) {
-                let hub_sym: Option<BoundSymbol> = scope.lookup_symbol(this.pending_net_hub.at(cast<u64>(i)).some);
+                let hub_sym: Option<mut BoundSymbol> = scope.lookup_symbol(this.pending_net_hub.at(cast<u64>(i)).some);
                 if (hub_sym.is_some()) {
                     if (hub_sym.some is BoundSymbol.variable) {
                         let hub_full: string = hub_sym.some.variable.full_name;
@@ -1071,24 +1098,24 @@ class SemanticModel {
     // Best-effort source-location extractors for diagnostics. Return the symbol's
     // recorded location, or an empty location when the symbol is absent (avoids
     // emitting useless ":0:0" when a real source span is available).
-    fun var_sym_loc(this, sym: Option<BoundVariableSymbol>) -> SourceLocation {
+    fun var_sym_loc(this, sym: Option<mut BoundVariableSymbol>) -> SourceLocation {
         if (let s := sym.some) { return s.location; }
         return new SourceLocation("", 0, 0);
     }
-    fun type_sym_loc(this, sym: Option<BoundTypeSymbol>) -> SourceLocation {
+    fun type_sym_loc(this, sym: Option<mut BoundTypeSymbol>) -> SourceLocation {
         if (let s := sym.some) { return s.location; }
         return new SourceLocation("", 0, 0);
     }
-    fun func_sym_loc(this, sym: Option<BoundFunctionSymbol>) -> SourceLocation {
+    fun func_sym_loc(this, sym: Option<mut BoundFunctionSymbol>) -> SourceLocation {
         if (let s := sym.some) { return s.location; }
         return new SourceLocation("", 0, 0);
     }
-    fun enum_member_sym_loc(this, sym: Option<BoundEnumMemberSymbol>) -> SourceLocation {
+    fun enum_member_sym_loc(this, sym: Option<mut BoundEnumMemberSymbol>) -> SourceLocation {
         if (let s := sym.some) { return s.location; }
         return new SourceLocation("", 0, 0);
     }
 
-    fun substitute_generic_args(this, bt: mut BoundType, concrete_type: BoundType, generic_def: BoundDefinition) -> mut BoundType {
+    fun substitute_generic_args(this, bt: mut BoundType, concrete_type: mut BoundType, generic_def: mut BoundDefinition) -> mut BoundType {
         _utils.trace_enter("Enter substitute_generic_args");
         if (cast<i64>(concrete_type.generic_args.size()) == 0) { return bt; }
         let bt_name: string = bt.display_name();
@@ -1113,9 +1140,9 @@ class SemanticModel {
         return bt;
     }
 
-    fun resolve_type_specifier(this, type_spec: TypeSpecifier, scope: BoundScope) -> mut BoundType {
+    fun resolve_type_specifier(this, type_spec: mut TypeSpecifier, scope: mut BoundScope) -> mut BoundType {
         _utils.trace_enter("Enter resolve_type_specifier");
-        let mt: Option<BoundType> = this.resolve_types_pass.try_resolve_meta_type_specifier(type_spec, scope);
+        let mt: Option<mut BoundType> = this.resolve_types_pass.try_resolve_meta_type_specifier(type_spec, scope);
         if (mt.is_some()) {
             return this.resolve_types_pass.apply_mutability(mt.some, type_spec.is_mutable);
         }
@@ -1132,7 +1159,7 @@ class SemanticModel {
                 ret = this.resolve_type_specifier(type_spec.function_params.at(cast<u64>(0)).some, scope);
                 param_start = 1;
             }
-            let param_types: mut _utils.List<BoundType> = new _utils.List<BoundType>();
+            let param_types: mut _utils.List<mut BoundType> = new _utils.List<mut BoundType>();
             let i: mut i64 = param_start;
             while (i < cast<i64>(type_spec.function_params.size())) {
                 param_types.push(this.resolve_type_specifier(
@@ -1145,9 +1172,11 @@ class SemanticModel {
     // before any scope lookup (unshadowable, like a primitive — a user class
     // named `array` must never capture the spelling). The element is the
     // single generic argument; nesting is ordinary (`array<array<i32>>`).
-    // The mutability prefix on `array<...>` applies to the ARRAY reference;
-    // element mutability is rejected outright — silently normalizing
-    // `array<mut T>` would be a trap.
+    // The mutability prefix on `array<...>` applies to the ARRAY reference.
+    // ELEMENT mutability is part of the array type (F3-A): `array<mut T>` is
+    // a mutable element READ view and a distinct type from `array<T>`;
+    // `array<!mut T>` is the explicit spelling of the default immutable view
+    // (array_type_of folds it into the same type as the bare spelling).
     if (cast<i64>(type_spec.qualified_parts.size()) == 0 && type_spec.name == "array") {
         if (cast<i64>(type_spec.generic_args.size()) != 1) {
             this.report_error(new ErrorCode.E_RESOLVE_TYPE(),
@@ -1155,14 +1184,8 @@ class SemanticModel {
                 type_spec.location);
             return this.type_registry.make_error_type();
         }
-        let elem_ts: TypeSpecifier = type_spec.generic_args.at(cast<u64>(0)).some;
-        if (elem_ts.is_mutable || elem_ts.is_not_mutable) {
-            this.report_error(new ErrorCode.E_RESOLVE_TYPE(),
-                "array element mutability is not supported yet: write array<T>, not array<" + elem_ts.build_text() + "> (the mutability prefix on array<...> applies to the array reference)",
-                type_spec.location);
-            return this.type_registry.make_error_type();
-        }
-        let elem_type: BoundType = this.resolve_type_specifier(elem_ts, scope);
+        let elem_ts: mut TypeSpecifier = type_spec.generic_args.at(cast<u64>(0)).some;
+        let elem_type: mut BoundType = this.resolve_type_specifier(elem_ts, scope);
         if (elem_type.kind is TypeKind.ErrorKind) {
             this.report_error(new ErrorCode.E_RESOLVE_TYPE(),
                 "Can't resolve element type of array type '" + type_spec.build_text() + "'",
@@ -1170,40 +1193,47 @@ class SemanticModel {
             return this.type_registry.make_error_type();
         }
         let arr: mut BoundType = this.type_registry.array_type_of(elem_type);
-        // A bare `array<T>` is mutable by default (arrays are reference
-        // objects; iteration + element writes need mut). `!mut array<T>`
-        // keeps immutable.
-        let want_mut: bool = if (type_spec.is_not_mutable) { false } else { true };
-        return this.resolve_types_pass.apply_mutability(arr, want_mut);
+        // An array view's mutability follows the same rule as every other
+        // type: only an explicit `mut array<T>` is a mutable view. The node
+        // array_type_of builds (and hands back cached) is Mutability.Immutable,
+        // so a bare `array<T>` — and `!mut array<T>` / `auto array<T>` —
+        // resolve immutable. The TYPE now agrees with the binding of
+        // `let a : array<i32>` (the let binder already made that binding
+        // immutable), which is what lets the write checks be TYPE-based: the
+        // array set/iter_mut receiver check and the mut-array parameter rule.
+        // (A bare `array<T>` used to resolve MUTABLE here, so the binding was
+        // immutable while the type said mutable — only an identifier-bound
+        // receiver could be caught.)
+        return this.resolve_types_pass.apply_mutability(arr, type_spec.is_mutable);
     }
         // Check for Self keyword: resolves to the enclosing class/enum/interface type.
         if (type_spec.name == "Self") {
-            let cur: mut Option<BoundScope> = new Option<BoundScope>.some(scope);
+            let cur: mut Option<mut BoundScope> = new Option<mut BoundScope>.some(scope);
             while (cur.is_some()) {
-                let s: BoundScope = cur.some;
+                let s: mut BoundScope = cur.some;
                 if (s.kind is ScopeKind.ClassScope || s.kind is ScopeKind.EnumScope || s.kind is ScopeKind.InterfaceScope) {
                     // Look up the type symbol in the parent scope by this scope's name.
                     if (s.parent.is_some()) {
-                        let parent_sym: Option<BoundSymbol> = s.parent.some.lookup_type_in_scope(s.name);
+                        let parent_sym: Option<mut BoundSymbol> = s.parent.some.lookup_type_in_scope(s.name);
                         if (parent_sym.is_some() && parent_sym.some is BoundSymbol.type_sym) {
                             return this.resolve_types_pass.apply_mutability(parent_sym.some.type_sym.bound_type, type_spec.is_mutable);
                         }
                     }
                 }
-                if (s.parent.is_some()) { cur = new Option<BoundScope>.some(s.parent.some); }
-                else { cur = new Option<BoundScope>.none(); }
+                if (s.parent.is_some()) { cur = new Option<mut BoundScope>.some(s.parent.some); }
+                else { cur = new Option<mut BoundScope>.none(); }
             }
             // If Self resolution fails, fall through to normal error handling.
         }
-        let prim: Option<BoundType> = this.type_registry.resolve_type(type_spec.name);
+        let prim: Option<mut BoundType> = this.type_registry.resolve_type(type_spec.name);
         if (prim.is_some()) {
             return this.resolve_types_pass.apply_mutability(prim.some, type_spec.is_mutable);
         }
-        let qual_result: Option<BoundType> = this.try_resolve_qualified_type(type_spec, scope);
+        let qual_result: Option<mut BoundType> = this.try_resolve_qualified_type(type_spec, scope);
         if (qual_result.is_some()) {
             return this.resolve_types_pass.apply_mutability(qual_result.some, type_spec.is_mutable);
         }
-        let type_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(type_spec.name);
+        let type_sym: mut Option<mut BoundSymbol> = scope.lookup_type_in_scope(type_spec.name);
         if (type_sym.is_some()) {
             // Batch 3.1: users index (type-position named-type hit; dropped
             // when no body-bind file is active — signature-level resolutions).
@@ -1214,7 +1244,7 @@ class SemanticModel {
                 // meta path (returns the specialized type); type-only instantiations
                 // fall through to template+args + the fixpoint. try_resolve_template_instantiation
                 // gates to value args (the fixpoint's gap) to avoid OOM.
-                let m4: Option<BoundType> = this.bind_meta_calls_pass.try_resolve_template_instantiation(type_spec.name, type_spec.generic_args, scope);
+                let m4: Option<mut BoundType> = this.bind_meta_calls_pass.try_resolve_template_instantiation(type_spec.name, type_spec.generic_args, scope);
                 if (m4.is_some()) {
                     return this.resolve_types_pass.apply_mutability(m4.some, type_spec.is_mutable);
                 }
@@ -1228,10 +1258,10 @@ class SemanticModel {
         return this.type_registry.make_error_type();
     }
 
-    fun try_resolve_qualified_type(this, type_spec: TypeSpecifier, scope: BoundScope) -> Option<BoundType> {
+    fun try_resolve_qualified_type(this, type_spec: mut TypeSpecifier, scope: mut BoundScope) -> mut Option<mut BoundType> {
         _utils.trace_enter("Enter try_resolve_qualified_type");
         if (cast<i64>(type_spec.qualified_parts.size()) == 0) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         let full_parts: mut _utils.List<string> = new _utils.List<string>();
         let qi: mut i64 = 0;
@@ -1240,14 +1270,14 @@ class SemanticModel {
             qi = qi + 1;
         }
         full_parts.push(type_spec.name);
-        let found: Option<BoundSymbol> = scope.resolve_qualified(full_parts);
+        let found: mut Option<mut BoundSymbol> = scope.resolve_qualified(full_parts);
         if (found.is_none()) {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         if (found.some is BoundSymbol.type_sym) {
             // OK - continue to resolve
         } else {
-            return new Option<BoundType>.none();
+            return new Option<mut BoundType>.none();
         }
         // Batch 3.1: users index (qualified type-position hit).
         this.index_note_user(found.some);
@@ -1255,7 +1285,7 @@ class SemanticModel {
         if (cast<i64>(type_spec.generic_args.size()) > 0) {
             resolved = resolved.with_generic_args(this.resolve_types_pass.resolve_generic_args(type_spec, scope));
         }
-        return new Option<BoundType>.some(resolved);
+        return new Option<mut BoundType>.some(resolved);
     }
 
     // (Batch 3.3b) The catch_up family — catch_up_def / catch_up_def_before_
@@ -1273,7 +1303,7 @@ class SemanticModel {
     // args may reference template params (T) that are unresolvable outside the
     // class scope — resolving them here would fail and/or register a
     // specialized interface where master semantics keep the template.
-    fun resolve_impl_base_type(mut this, ts: TypeSpecifier, scope: mut BoundScope, location: SourceLocation) -> mut BoundType {
+    fun resolve_impl_base_type(mut this, ts: mut TypeSpecifier, scope: mut BoundScope, location: SourceLocation) -> mut BoundType {
         _utils.trace_enter("Enter resolve_impl_base_type");
         // Non-reporting resolution chain (resolve_type_specifier REPORTS an
         // error on failure, which would leak even when a later fallback hits):
@@ -1292,23 +1322,23 @@ class SemanticModel {
             base_ts.qualified_parts.push(ts.qualified_parts.at(cast<u64>(qi)).some);
             qi = qi + 1;
         }
-        let qual: Option<BoundType> = this.try_resolve_qualified_type(base_ts, scope);
+        let qual: mut Option<mut BoundType> = this.try_resolve_qualified_type(base_ts, scope);
         if (qual.is_some()) { return qual.some; }
-        let sym: Option<BoundSymbol> = scope.lookup_type_in_scope(ts.name);
+        let sym: mut Option<mut BoundSymbol> = scope.lookup_type_in_scope(ts.name);
         if (sym.is_some() && sym.some is BoundSymbol.type_sym) { return sym.some.type_sym.bound_type; }
-        let anywhere: Option<BoundSymbol> = this.global_scope.lookup_type_anywhere(ts.name);
+        let anywhere: mut Option<mut BoundSymbol> = this.global_scope.lookup_type_anywhere(ts.name);
         if (anywhere.is_some() && anywhere.some is BoundSymbol.type_sym) { return anywhere.some.type_sym.bound_type; }
         return this.type_registry.make_error_type();
     }
 
     fun resolve_type_name(mut this, name: string, scope: mut BoundScope, location: SourceLocation) -> mut BoundType {
         _utils.trace_enter("Enter resolve_type_name");
-        let prim: Option<BoundType> = this.type_registry.resolve_type(name);
+        let prim: mut Option<mut BoundType> = this.type_registry.resolve_type(name);
         if (prim.is_some()) {
             let result: mut BoundType = prim.some;
             return result;
         }
-        let type_sym: Option<BoundSymbol> = scope.lookup_type_in_scope(name);
+        let type_sym: mut Option<mut BoundSymbol> = scope.lookup_type_in_scope(name);
         if (type_sym.is_some()) {
             let result: mut BoundType = type_sym.some.type_sym.bound_type;
             return result;
@@ -1336,7 +1366,7 @@ class SemanticModel {
             d = string_find(rest, ".");
         }
         parts.push(rest);
-        let found: Option<BoundSymbol> = scope.resolve_qualified(parts);
+        let found: mut Option<mut BoundSymbol> = scope.resolve_qualified(parts);
         if (found.is_some()) {
             if (found.some is BoundSymbol.type_sym) {
                 let bt: mut BoundType = found.some.type_sym.bound_type;
@@ -1349,7 +1379,7 @@ class SemanticModel {
         return this.type_registry.make_error_type();
     }
 
-    fun def_display_name(this, def: BoundDefinition) -> string {
+    fun def_display_name(this, def: mut BoundDefinition) -> string {
         _utils.trace_enter("Enter def_display_name");
         if (def is BoundDefinition.function_def) { return "function " + def.function_def.full_name; }
         if (def is BoundDefinition.class_def) { return "class " + def.class_def.name; }
@@ -1368,7 +1398,7 @@ class SemanticModel {
     // True when the bound type is a numeric primitive (signed/unsigned ints or
     // floats). bool / char / string / void are excluded: numeric casts only
     // apply between numeric types.
-    fun is_numeric_primitive_type(this, t: BoundType) -> bool {
+    fun is_numeric_primitive_type(this, t: mut BoundType) -> bool {
         if (t.kind is TypeKind.PrimitiveKind) {
             if (t.primitive is PrimitiveType.BoolType) { return false; }
             if (t.primitive is PrimitiveType.CharType) { return false; }
@@ -1418,6 +1448,635 @@ class SemanticModel {
         if (t == "i64") { return true; }
         return false;
     }
+
+    // ------------------------------------------------------------------
+    // Assignment compatibility — the ONE rule behind every position that
+    // stores a value into a typed slot: `let x : T = v`, `x = v`, `a.f = v`,
+    // a global variable's or a class field's initializer, call arguments and
+    // `return v`. Mutability is NOT part of it: every site keeps its own
+    // mutability diagnostics untouched.
+    // ------------------------------------------------------------------
+
+    // Why `value` cannot be stored into a slot of type `target` ("" when it
+    // can). The same type or a `can_implicitly_cast` conversion (numeric
+    // widening, class -> implemented interface, fun <-> async_fun of the same
+    // signature) is fine; anything else is a mismatch — integer narrowing,
+    // double -> float, class <-> primitive, integer -> enum/bool. A numeric
+    // literal (or one under a unary minus) is judged by VALUE instead
+    // (literal_mismatch_reason): the binder types every integer literal i64
+    // and every float literal f64, which says nothing about whether the
+    // literal is usable at the slot.
+    //
+    // `ignore_mutability` is for the sites whose mutability is judged
+    // separately (let with an annotation, assignment, field write):
+    // `can_implicitly_cast` spells an interface target with its `mut ` prefix
+    // while a class's vtables spell theirs without, so a class is never
+    // "castable" to `mut IFoo` — there the conversion is asked once more with
+    // the top-level mutability dropped on both sides. The argument and return
+    // checks pass false: they keep the comparison they always had.
+    fun type_mismatch_reason(this, value: mut BoundExpression, target: mut BoundType, ignore_mutability: bool) -> string {
+        let vt: mut BoundType = value.get_bound_type();
+        // An unresolved type on either side comes from an earlier diagnostic;
+        // a type reference is a compile-time token, not a value to convert.
+        if (vt.kind is TypeKind.ErrorKind || target.kind is TypeKind.ErrorKind) { return ""; }
+        if (vt.kind is TypeKind.TypeReferenceKind || target.kind is TypeKind.TypeReferenceKind) { return ""; }
+        // An unsubstituted template parameter on either side (a template body
+        // before specialization: `let a : array<T> = __array_new<T>(n)`, where
+        // the two T's are different templates' placeholders) cannot be judged
+        // yet — the specialization re-binds the body with concrete types
+        // (same relaxation as the argument check).
+        if (this.bind_expressions_pass.call.param_type_is_template(vt)
+            || this.bind_expressions_pass.call.param_type_is_template(target)) { return ""; }
+        // Nothing sensible is stored into a void slot; leave it to the site.
+        if (this.type_registry.is_void(target)) { return ""; }
+        if (target.kind is TypeKind.PrimitiveKind) {
+            let info: LiteralValueInfo = literal_value_info(value);
+            if (info.is_numeric) {
+                return this.literal_mismatch_reason(info, target);
+            }
+        }
+        if (vt.is_same_type(target)) { return ""; }
+        if (this.type_registry.can_implicitly_cast(vt, target)) { return ""; }
+        if (ignore_mutability) {
+            let imm: mut Mutability = new Mutability.Immutable();
+            if (this.type_registry.can_implicitly_cast(vt.with_mutability(imm), target.with_mutability(imm))) { return ""; }
+        }
+        // Integer arithmetic is typed i64 in this compiler (every numeric
+        // literal binds as i64, so `i32_var + 1` is an i64), which makes a
+        // computed integer expression handed to a narrower integer slot the
+        // ordinary spelling — `let a : u8 = 1 + 2 * 3;`, `let idx : i32 = i + 1;`
+        // — and BabyPenguin accepts the same programs (it types the operands
+        // narrowly). A COMPUTED value narrows by truncation exactly as it always
+        // did. A LEAF value — a variable, a field read, a call result — or a
+        // literal must still be convertible: that is what catches
+        // `let x : i32 = big_i64;` and an out-of-range literal.
+        if (this.type_registry.is_integer(vt) && this.type_registry.is_integer(target)
+            && this.is_computed_expr(value)) { return ""; }
+        // Interface conformance, with the impl's generic arguments substituted.
+        // A generic class's bound impls keep the TEMPLATE spelling of the
+        // interface (`impl IChannel<T>` stays `IChannel<T>` on the specialized
+        // `_Fanout<i64>`; specialization does not rewrite them), so
+        // can_implicitly_cast's plain comparison cannot see the conformance.
+        if (this.implements_interface(vt, target)) { return ""; }
+        // An interface value used as another interface: EmperorPenguin has no
+        // interface inheritance, but an interface may IMPL another one
+        // (`#template(T: type) interface IBar { impl IFoo<T> { ... } }`), and
+        // the concrete vtable behind the value is what decides at runtime.
+        // Accepted as it always was (there is no concrete class to interrogate
+        // at compile time) — EXCEPT for the SAME generic structure, whose
+        // type-argument mutability was already judged above: a rejected
+        // argument direction must not be laundered here.
+        if (vt.kind is TypeKind.InterfaceKind && target.kind is TypeKind.InterfaceKind
+            && !this.type_registry.same_generic_structure(vt, target)) { return ""; }
+        // Compiler-internal types are declared against their interface
+        // NOMINALLY: the coroutine machinery wires their behavior directly
+        // (`__SpawnUnitFuture` is held in an `IFuture<void>` slot but no
+        // virtual dispatch goes through the interface). The `__` prefix marks
+        // compiler-reserved names; user types never carry it.
+        if (target.kind is TypeKind.InterfaceKind && vt.type_definition.is_some()
+            && string_starts_with(vt.type_definition.some.get_name(), "__")) { return ""; }
+        // A GENERIC INSTANTIATION (`foo<5>`, `Wrapped<i32>`, `_Fanout<i64>`)
+        // gets the benefit of the doubt on interface conformance: its impls can
+        // be injected conditionally by `#specializing` at specialization time
+        // (`if (N > 3) { impl IDescribe { ... } }`), and the bound type the
+        // value carries does not always point at the def holding them (a
+        // value-parameterized instantiation shares the template def). A plain
+        // non-generic class is still checked against its own impl list above —
+        // that is the case the interface sentinels pin.
+        if (target.kind is TypeKind.InterfaceKind
+            && cast<i64>(vt.generic_args.size()) > 0) { return ""; }
+        return "a value of type '" + vt.display_name() + "' is not implicitly convertible to '"
+            + target.display_name() + "'";
+    }
+
+    // Same interface DEFINITION, ignoring type arguments and mutability — the
+    // fallback for the runtime-decided interface-to-interface case above.
+    fun same_interface_name(this, a: mut BoundType, b: mut BoundType) -> bool {
+        if (a.type_definition.is_none() || b.type_definition.is_none()) { return false; }
+        let ad: mut BoundDefinition = a.type_definition.some;
+        let bd: mut BoundDefinition = b.type_definition.some;
+        if (ad is BoundDefinition.interface_def && bd is BoundDefinition.interface_def) {
+            let an: string = ad.interface_def.full_name;
+            let bn: string = bd.interface_def.full_name;
+            if (an == bn) { return true; }
+            // A specialized interface def carries the mangled name; the plain
+            // spelling's def name is the template's full name. Accept when the
+            // mangled name starts with the template name + "$".
+            if (string_starts_with(an, bn + "$") || string_starts_with(bn, an + "$")) { return true; }
+        }
+        return false;
+    }
+
+    // Does `value_type` implement the interface `target`? Each bound impl's
+    // interface type is substituted with the value's type arguments first
+    // (`IChannel<T>` on `_Fanout<i64>` becomes `IChannel<i64>`), then compared
+    // with is_same_type (which also bridges template+args vs specialized-def
+    // spellings).
+    fun implements_interface(this, value_type: mut BoundType, target: mut BoundType) -> bool {
+        if (!(target.kind is TypeKind.InterfaceKind)) { return false; }
+        if (value_type.type_definition.is_none()) { return false; }
+        let def: mut BoundDefinition = value_type.type_definition.some;
+        let impls: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+        let params: mut _utils.List<string> = new _utils.List<string>();
+        if (def is BoundDefinition.class_def) {
+            let i: mut i64 = 0;
+            while (i < cast<i64>(def.class_def.interface_impls.size())) {
+                impls.push(def.class_def.interface_impls.at(cast<u64>(i)).some);
+                i = i + 1;
+            }
+            let pi: mut i64 = 0;
+            while (pi < cast<i64>(def.class_def.generic_params.size())) {
+                params.push(def.class_def.generic_params.at(cast<u64>(pi)).some);
+                pi = pi + 1;
+            }
+        } else if (def is BoundDefinition.enum_def) {
+            let i: mut i64 = 0;
+            while (i < cast<i64>(def.enum_def.interface_impls.size())) {
+                impls.push(def.enum_def.interface_impls.at(cast<u64>(i)).some);
+                i = i + 1;
+            }
+            let pi: mut i64 = 0;
+            while (pi < cast<i64>(def.enum_def.generic_params.size())) {
+                params.push(def.enum_def.generic_params.at(cast<u64>(pi)).some);
+                pi = pi + 1;
+            }
+        } else {
+            return false;
+        }
+        let ii: mut i64 = 0;
+        while (ii < cast<i64>(impls.size())) {
+            let impl_def: mut BoundDefinition = impls.at(cast<u64>(ii)).some;
+            if (impl_def is BoundDefinition.impl_def) {
+                let iface: mut BoundType = this.subst_impl_interface(impl_def.impl_def.interface_type, value_type, params);
+                if (iface.is_same_type(target)) { return true; }
+                // Same interface DEFINITION, different argument spelling: a
+                // `#specializing`-injected impl and a value-parameterized class
+                // can record the interface without all of its arguments
+                // (`impl IDescribe` inside `#specializing foo<N>`). The
+                // conformance itself is what matters here — the argument-level
+                // identity is the type system's business elsewhere.
+                if (this.same_interface_name(iface, target)) { return true; }
+            }
+            ii = ii + 1;
+        }
+        return false;
+    }
+
+    // Substitute the implementing type's generic args into an impl's recorded
+    // interface type: every generic arg that is one of the class's template
+    // params (by name) is replaced by the value type's arg at the same
+    // position. Value args and other type args pass through unchanged.
+    fun subst_impl_interface(this, iface: mut BoundType, value_type: mut BoundType, params: _utils.List<string>) -> mut BoundType {
+        if (cast<i64>(iface.generic_args.size()) == 0) { return iface; }
+        if (cast<i64>(value_type.generic_args.size()) == 0) { return iface; }
+        let new_args: mut _utils.List<mut BoundTypeArg> = new _utils.List<mut BoundTypeArg>();
+        let changed: mut bool = false;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(iface.generic_args.size())) {
+            let a: mut BoundTypeArg = iface.generic_args.at(cast<u64>(i)).some;
+            let replaced: mut bool = false;
+            if (a is BoundTypeArg.type_arg) {
+                let at: mut BoundType = a.type_arg.bound_type;
+                let aname: string = at.display_name();
+                let pi: mut i64 = 0;
+                while (pi < cast<i64>(params.size()) && pi < cast<i64>(value_type.generic_args.size())) {
+                    if (aname == params.at(cast<u64>(pi)).some) {
+                        new_args.push(value_type.generic_args.at(cast<u64>(pi)).some);
+                        replaced = true;
+                        changed = true;
+                        break;
+                    }
+                    pi = pi + 1;
+                }
+            }
+            if (!replaced) { new_args.push(a); }
+            i = i + 1;
+        }
+        if (!changed) { return iface; }
+        return iface.with_generic_args(new_args);
+    }
+
+    // A COMPUTED expression (arithmetic / logical / an if- or block-value), as
+    // opposed to a leaf value (variable, field read, call result) or a literal
+    // — the split the integer-narrowing relaxation in type_mismatch_reason uses.
+    fun is_computed_expr(this, value: mut BoundExpression) -> bool {
+        if (value is BoundExpression.binary) { return true; }
+        if (value is BoundExpression.unary) { return true; }
+        if (value is BoundExpression.cast_expr) { return true; }
+        if (value is BoundExpression.if_expr) { return true; }
+        if (value is BoundExpression.code_block) { return true; }
+        if (value is BoundExpression.while_expr) { return true; }
+        return false;
+    }
+
+    // True when `value` is a numeric literal (optionally under a unary
+    // minus/plus) and `target` a primitive: the combination the by-value rule
+    // judges (its rejections are the literal-specific diagnostics).
+    fun is_judged_literal(this, value: mut BoundExpression, target: mut BoundType) -> bool {
+        if (!(target.kind is TypeKind.PrimitiveKind)) { return false; }
+        return literal_value_info(value).is_numeric;
+    }
+
+    // The by-value rule for a numeric literal against a primitive `target`:
+    // an integer literal must fit the integer type's range (a negated one is
+    // judged by its negative value — never usable for an unsigned type), a
+    // float literal is usable only as float/double, a char literal only as
+    // char. An integer literal also widens to float/double and string like an
+    // integer value would; every other kind pairing is a mismatch.
+    fun literal_mismatch_reason(this, info: LiteralValueInfo, target: mut BoundType) -> string {
+        let tname: string = target.display_name();
+        let shown: mut string = info.text;
+        if (info.is_negated) { shown = "-" + shown; }
+        let what: mut string = "integer literal";
+        if (info.is_float) { what = "float literal"; }
+        if (info.is_char) { what = "char literal"; }
+        if (this.type_registry.is_integer(target)) {
+            if (info.is_float) {
+                return "float literal " + shown + " cannot be used as a value of integer type '" + tname + "'";
+            }
+            if (info.is_char) {
+                return "char literal cannot be used as a value of integer type '" + tname + "'";
+            }
+            if (!int_literal_fits(info.text, info.is_negated, target.primitive)) {
+                return "integer literal " + shown + " is out of range for type '" + tname + "'";
+            }
+            return "";
+        }
+        if (target.primitive is PrimitiveType.F32 || target.primitive is PrimitiveType.F64) {
+            if (info.is_char) {
+                return "char literal cannot be used as a value of type '" + tname + "'";
+            }
+            if (!info.is_float && !int_literal_is_valid(info.text, info.is_negated)) {
+                return "integer literal " + shown + " is out of range for type '" + tname + "'";
+            }
+            return "";
+        }
+        if (target.primitive is PrimitiveType.CharType) {
+            if (info.is_char) { return ""; }
+            return what + " " + shown + " cannot be used as a value of type 'char'";
+        }
+        if (target.primitive is PrimitiveType.StringType) {
+            if (info.is_char) {
+                return "char literal cannot be used as a value of type 'string'";
+            }
+            return "";
+        }
+        if (target.primitive is PrimitiveType.BoolType) {
+            return what + " " + shown + " cannot be used as a value of type 'bool'";
+        }
+        return "";
+    }
+
+    // The expression to store in place of `value` once it has been accepted
+    // for `target`: a numeric or char literal (or one under a unary minus)
+    // takes the target's type, so the IR layer emits the constant in the
+    // destination type instead of the binder's i64/f64 default (which the
+    // call layer cannot convert on its own — an i64 constant passed to a
+    // float parameter is rejected by clang). Anything else — including a
+    // literal that does not fit — is returned unchanged.
+    fun value_as_target_type(this, value: mut BoundExpression, target: mut BoundType) -> mut BoundExpression {
+        if (!(target.kind is TypeKind.PrimitiveKind)) { return value; }
+        let info: LiteralValueInfo = literal_value_info(value);
+        if (!info.is_numeric) { return value; }
+        if (this.type_mismatch_reason(value, target, true) != "") { return value; }
+        // Widening to string keeps the binder's type: the IR layer turns the
+        // numeric constant into a string itself.
+        if (target.primitive is PrimitiveType.StringType) { return value; }
+        if (value.get_bound_type().is_same_type(target)) { return value; }
+        // The registry's canonical primitive: mutability is not a literal's business.
+        let canon: mut BoundType = this.type_registry.resolve_type(primitive_type_to_string(target.primitive)).some;
+        return retype_literal_value(info, canon);
+    }
+
+    // Whether the argument / return check AS IT WAS before this rule existed
+    // accepted `value` for `target`: `can_implicitly_cast`, plus an integer
+    // literal coercing to any integer type (a negated one at an argument, a
+    // plain one in a return). Such a store that the rule now rejects is a NEW
+    // rejection and is reported as E_TYPE_MISMATCH; one the old check already
+    // rejected keeps the diagnostic that site always had (error codes that
+    // existing tests assert on).
+    fun store_legacy_accepted(this, site: StoreSite, value: mut BoundExpression, target: mut BoundType) -> bool {
+        let vt: mut BoundType = value.get_bound_type();
+        if (this.type_registry.can_implicitly_cast(vt, target)) { return true; }
+        let info: LiteralValueInfo = literal_value_info(value);
+        if (!info.is_numeric || info.is_float || info.is_char) { return false; }
+        if (site is StoreSite.return_value && info.is_negated) { return false; }
+        return this.type_registry.is_integer(target);
+    }
+
+    // The store-site mutability rule (F7, the unified immut -> mut tightening):
+    // a value stored into a `mut T` slot must not be an EXPLICITLY immutable
+    // reference view, unless it is a DEEP value type (a copy: the slot's writes
+    // cannot reach a shared object the source exposes read-only). An Auto
+    // (unflavored) value type is never rejected: it has no declared read-only
+    // view. Dropping mutability (a `mut` value into a non-`mut` slot) is always
+    // fine, and a non-`mut` slot imposes nothing.
+    //   - the ARGUMENT sites are judged by the call-boundary rule (F2d,
+    //     BoundTypeRegistry.mut_argument_violation) — not repeated here;
+    //   - `return_value` compares types with the top-level mutability dropped
+    //     (legacy_site), so this rule is what rejects an immutable value
+    //     returned from a `-> mut T` function.
+    fun store_mutability_violation(this, site: StoreSite, value: mut BoundExpression, target: mut BoundType) -> bool {
+        if (site is StoreSite.argument || site is StoreSite.fun_value_argument) { return false; }
+        if (!(target.mutability is Mutability.Mutable)) { return false; }
+        let vt: mut BoundType = value.get_bound_type();
+        if (!(vt.mutability is Mutability.Immutable)) { return false; }
+        return !this.type_registry.deep_value_type(vt);
+    }
+
+    // The store_mutability_violation diagnostic, worded by site (mirrors the
+    // type-mismatch wording of check_store_type).
+    fun report_store_mutability_error(this, site: StoreSite, value: mut BoundExpression, target: mut BoundType,
+                                      name: string, location: SourceLocation) {
+        let tname: string = target.display_name();
+        let vt: mut BoundType = value.get_bound_type();
+        let hint: string = ": a mutable slot would expose a writable view of a shared object the source holds read-only; declare the source as a 'mut' binding, return a 'mut' view from the producer, or declare the shared object's field/payload `mut`";
+        // Meta-generated / specialized bodies often carry no source location;
+        // name the enclosing function so the site is still identifiable.
+        let mut ctx = "";
+        if (string_length(location.filename) == 0 && string_length(this.current_fn_name) > 0) {
+            ctx = " (in '" + this.current_fn_name + "')";
+        }
+        if (site is StoreSite.let_init || site is StoreSite.global_init) {
+            this.report_error(new ErrorCode.E_MUTABILITY(),
+                "Cannot initialize variable '" + name + "' of type '" + tname + "' from an immutable value of type '" + vt.display_name() + "'" + hint + ctx, location);
+        } else if (site is StoreSite.field_init) {
+            this.report_error(new ErrorCode.E_MUTABILITY(),
+                "Cannot initialize field '" + name + "' of type '" + tname + "' from an immutable value of type '" + vt.display_name() + "'" + hint + ctx, location);
+        } else if (site is StoreSite.return_value) {
+            this.report_error(new ErrorCode.E_MUTABILITY(),
+                "Cannot return an immutable value of type '" + vt.display_name() + "' from '" + name
+                + "' (declared return type '" + tname + "')" + hint + ctx, location);
+        } else {
+            this.report_error(new ErrorCode.E_MUTABILITY(),
+                "Cannot assign to " + name + " of type '" + tname + "' from an immutable value of type '" + vt.display_name() + "'" + hint + ctx, location);
+        }
+    }
+
+    // Checks one storing site and returns the expression to store in place of
+    // `value` (value_as_target_type). Every incompatibility is reported;
+    // `site` picks the diagnostic:
+    //   - let_init / global_init / field_init / assignment: E_TYPE_MISMATCH,
+    //     naming the slot ("Cannot initialize variable 'x' of type 'i32': ...");
+    //   - argument: E_CAST_INVALID, fun_value_argument: E_TYPE_MISMATCH,
+    //     return_value: E_RETURN_TYPE_MISMATCH — the diagnostics these checks
+    //     always had for a non-convertible value. A literal the old checks let
+    // through (out of range, a char literal into a number, ...) is the new
+    //     part of the rule and is reported as E_TYPE_MISMATCH there too.
+    fun check_store_type(this, site: StoreSite, value: mut BoundExpression, target: mut BoundType,
+                         name: string, arg_index: i64, location: SourceLocation) -> mut BoundExpression {
+        // The sites that judge mutability separately compare with the
+        // top-level mutability dropped (type_mismatch_reason).
+        let legacy_site: bool = site is StoreSite.argument || site is StoreSite.fun_value_argument
+            || site is StoreSite.return_value;
+        let reason: string = this.type_mismatch_reason(value, target, !legacy_site);
+        if (reason != "") {
+            let tname: string = target.display_name();
+            let vt: mut BoundType = value.get_bound_type();
+            let new_rejection: bool = !(legacy_site && !this.store_legacy_accepted(site, value, target));
+            // The judged-literal wording names the literal and its value.
+            let judged: bool = new_rejection && this.is_judged_literal(value, target);
+            let detail: string = if (judged) {
+                this.literal_mismatch_reason(literal_value_info(value), target)
+            } else {
+                reason
+            };
+            if (!new_rejection && site is StoreSite.argument) {
+                this.report_error(new ErrorCode.E_CAST_INVALID(),
+                    "Argument " + cast<string>(arg_index) + " type mismatch in '" + name + "': expected " + tname + " but got " + vt.display_name(),
+                    location);
+            } else if (!new_rejection && site is StoreSite.return_value) {
+                this.report_error(new ErrorCode.E_RETURN_TYPE_MISMATCH(),
+                    "Return type mismatch: expected " + tname + " but got " + vt.display_name() + " in " + name,
+                    location);
+            } else if (!new_rejection && site is StoreSite.fun_value_argument) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot convert argument " + cast<string>(arg_index) + " of type " + vt.display_name()
+                    + " to parameter type " + tname, location);
+            } else if (site is StoreSite.let_init || site is StoreSite.global_init) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot initialize variable '" + name + "' of type '" + tname + "': " + detail, location);
+            } else if (site is StoreSite.field_init) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot initialize field '" + name + "' of type '" + tname + "': " + detail, location);
+            } else if (site is StoreSite.argument) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Argument " + cast<string>(arg_index) + " of '" + name + "' (parameter type '" + tname + "'): " + detail, location);
+            } else if (site is StoreSite.fun_value_argument) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Argument " + cast<string>(arg_index) + " (parameter type '" + tname + "'): " + detail, location);
+            } else if (site is StoreSite.return_value) {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Return value of '" + name + "' (declared type '" + tname + "'): " + detail, location);
+            } else {
+                this.report_error(new ErrorCode.E_TYPE_MISMATCH(),
+                    "Cannot assign to " + name + " of type '" + tname + "': " + detail, location);
+            }
+        }
+        // The store-site mutability rule (F7): independent of the type
+        // comparison above (which drops the top-level mutability at the
+        // argument-like sites), and judged on the ORIGINAL bound type — the
+        // literal re-typing of value_as_target_type below only touches
+        // primitive literals, which the rule exempts as value types anyway.
+        if (this.store_mutability_violation(site, value, target)) {
+            this.report_store_mutability_error(site, value, target, name, location);
+        }
+        return this.value_as_target_type(value, target);
+    }
+}
+
+// The storing sites of the assignment-compatibility check
+// (SemanticModel.check_store_type). `name` is the variable / field / function
+// name; for `assignment` it describes the target ("variable 'x'", "field 'f'");
+// `arg_index` is the 1-based argument number.
+//   let_init            `let x : T = v`
+//   global_init         `let g : T = v` at top level
+//   field_init          `class C { f: T = v }`
+//   assignment          `x = v`, `a.f = v`
+//   argument            an argument of a named function call
+//   fun_value_argument  an argument of a call through a fun value
+//   return_value        `return v`
+enum StoreSite {
+    let_init;
+    global_init;
+    field_init;
+    assignment;
+    argument;
+    fun_value_argument;
+    return_value;
+}
+
+// A numeric literal read off a bound expression for the by-value rule of the
+// assignment-compatibility check (SemanticModel.type_mismatch_reason): the
+// literal itself, or one under a unary minus/plus (`-1` binds as a negation of
+// a literal, not as a negative literal).
+class LiteralValueInfo {
+    is_numeric: bool = false;
+    is_float: bool = false;
+    is_char: bool = false;
+    is_negated: bool = false;
+    // The literal's source text: a plain decimal integer (the parser
+    // normalizes hex/binary/octal spellings) or a float literal.
+    text: string = "";
+    literal: Option<mut BoundLiteralExpression> = new Option<mut BoundLiteralExpression>.none();
+    // Set when the literal sits under a unary minus/plus: the wrapper's operator.
+    wrapper: Option<UnaryOperator> = new Option<UnaryOperator>.none();
+}
+
+fun literal_value_info(value: mut BoundExpression) -> mut LiteralValueInfo {
+    let info: mut LiteralValueInfo = new LiteralValueInfo();
+    if (value is BoundExpression.literal) {
+        let lit: mut BoundLiteralExpression = value.literal;
+        if (lit.literal_kind is LiteralKind.IntegerLiteral || lit.literal_kind is LiteralKind.FloatLiteral) {
+            if (lit.literal_kind is LiteralKind.FloatLiteral) {
+                info.is_float = true;
+            } else if (lit.is_char_literal) {
+                info.is_char = true;
+            }
+            info.is_numeric = true;
+            info.text = lit.value;
+            info.literal = new Option<mut BoundLiteralExpression>.some(lit);
+        }
+        return info;
+    }
+    if (value is BoundExpression.unary) {
+        let un: BoundUnaryExpression = value.unary;
+        if (un.operand.is_some()) {
+            if (un.operand.some is BoundExpression.literal) {
+                let inner: mut LiteralValueInfo = literal_value_info(un.operand.some);
+                // `-<char literal>` is not a literal of the by-value rule.
+                if (inner.is_numeric && !inner.is_char) {
+                    if (un.operator_value is UnaryOperator.Negate) {
+                        info.is_negated = true;
+                        info.wrapper = new Option<UnaryOperator>.some(un.operator_value);
+                    } else if (un.operator_value is UnaryOperator.UnaryPlus) {
+                        info.wrapper = new Option<UnaryOperator>.some(un.operator_value);
+                    }
+                    if (info.wrapper.is_some()) {
+                        info.is_numeric = true;
+                        info.is_float = inner.is_float;
+                        info.text = inner.text;
+                        info.literal = inner.literal;
+                    }
+                }
+            }
+        }
+    }
+    return info;
+}
+
+// A copy of `info`'s literal typed as the canonical primitive `target` (see
+// SemanticModel.value_as_target_type), wrapped in its unary minus/plus again
+// when it had one so the whole expression carries the target type.
+fun retype_literal_value(info: LiteralValueInfo, target: mut BoundType) -> mut BoundExpression {
+    let lit: mut BoundLiteralExpression = info.literal.some;
+    let typed: mut BoundLiteralExpression = new BoundLiteralExpression(lit.value, target, lit.literal_kind);
+    typed.is_char_literal = lit.is_char_literal;
+    let wrapped: mut BoundExpression = new BoundExpression.literal(typed);
+    if (info.wrapper.is_some()) {
+        let un: mut BoundUnaryExpression = new BoundUnaryExpression(target, info.wrapper.some, new Option<mut BoundExpression>.some(wrapped));
+        return new BoundExpression.unary(un);
+    }
+    return wrapped;
+}
+
+// ---------------------------------------------------------------------------
+// Integer-literal range check by VALUE (no overflow: the decimal texts are
+// compared by length, then digit by digit).
+// ---------------------------------------------------------------------------
+
+// The largest MAGNITUDE the integer type `p` holds: 2^bits-1 for unsigned
+// types, 2^(bits-1) for signed ones — plus one for a negated literal, whose
+// range reaches down to -2^(bits-1) (-128 fits an i8).
+fun int_magnitude_limit(p: PrimitiveType, negated: bool) -> string {
+    if (p is PrimitiveType.I8) {
+        if (negated) { return "128"; }
+        return "127";
+    }
+    if (p is PrimitiveType.I16) {
+        if (negated) { return "32768"; }
+        return "32767";
+    }
+    if (p is PrimitiveType.I32) {
+        if (negated) { return "2147483648"; }
+        return "2147483647";
+    }
+    if (p is PrimitiveType.I64) {
+        if (negated) { return "9223372036854775808"; }
+        return "9223372036854775807";
+    }
+    if (p is PrimitiveType.U8) { return "255"; }
+    if (p is PrimitiveType.U16) { return "65535"; }
+    if (p is PrimitiveType.U32) { return "4294967295"; }
+    return "18446744073709551615";
+}
+
+// True when the unsigned decimal `text` is <= the decimal `limit` (an empty
+// limit fits everything). Leading zeros are ignored. A text that is not all
+// digits fits as well: the check must not invent rejections for shapes it
+// does not understand.
+fun uint_text_within(text: string, limit: string) -> bool {
+    let n: i64 = string_length(text);
+    let ln: i64 = string_length(limit);
+    if (ln == 0) { return true; }
+    let i: mut i64 = 0;
+    while (i < n) {
+        let c: i64 = string_char_code_at(text, i);
+        if (c < 48 || c > 57) { return true; }
+        i = i + 1;
+    }
+    let start: mut i64 = 0;
+    // Skip leading zeros, always keeping the last digit ("0" stays "0").
+    let scanning: mut bool = true;
+    while (scanning) {
+        if (start >= n - 1) {
+            scanning = false;
+        } else if (string_char_code_at(text, start) != 48) {
+            scanning = false;
+        } else {
+            start = start + 1;
+        }
+    }
+    let digits: i64 = n - start;
+    if (digits != ln) { return digits < ln; }
+    i = start;
+    while (i < n) {
+        let d: i64 = string_char_code_at(text, i);
+        let l: i64 = string_char_code_at(limit, i - start);
+        if (d != l) { return d < l; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// True when `text` is a decimal zero ("0", "00", ...).
+fun uint_text_is_zero(text: string) -> bool {
+    let n: i64 = string_length(text);
+    if (n == 0) { return false; }
+    let i: mut i64 = 0;
+    while (i < n) {
+        if (string_char_code_at(text, i) != 48) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// True when the integer literal `text` (negated under a unary minus when
+// `negated`) is a value of the integer type `p`.
+fun int_literal_fits(text: string, negated: bool, p: PrimitiveType) -> bool {
+    if (negated) {
+        if (p is PrimitiveType.U8 || p is PrimitiveType.U16 || p is PrimitiveType.U32 || p is PrimitiveType.U64) {
+            return uint_text_is_zero(text);
+        }
+    }
+    return uint_text_within(text, int_magnitude_limit(p, negated));
+}
+
+// True when the integer literal is a value of SOME integer type (i64 / u64):
+// the condition for widening it to float/double or string.
+fun int_literal_is_valid(text: string, negated: bool) -> bool {
+    if (negated) { return uint_text_within(text, "9223372036854775808"); }
+    return uint_text_within(text, "18446744073709551615");
 }
 
 }

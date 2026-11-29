@@ -1,20 +1,60 @@
 namespace emperor {
 
+// Mutability note (whole file): the `_utils.List` registries follow the
+// receiver (Auto) — they are filled after construction via
+// `x.<field>.push(...)` on mut locals/params across every pass. The fields
+// that KEEP `mut` are interior-mutability channels:
+//  (a) pass_index (every def class): back-stamped by the STATIC
+//      BoundDefinition.set_pass_index through an IMMUTABLE enum-payload
+//      view — only the mut-field channel allows that write.
+//  (b) BoundClassDefinition.{fields,methods,constructors,interface_impls,
+//      vtables}, BoundEnumDefinition.{interface_impls,vtables},
+//      BoundInterfaceDefinition.{interface_impls,vtables},
+//      BoundInterfaceImplementation.methods, BoundInterfaceForImplementation
+//      .methods, BoundNamespaceDefinition.children: read through an immutable
+//      enum-payload view (`def.class_def.<field>`) and either passed to a
+//      `mut` parameter (search_ret_type_linear, merge_container_vtables,
+//      rewrite_meta_definitions), pushed, or replaced through it — an Auto
+//      field read off an immutable payload view/parameter is immutable, which
+//      those call shapes reject (dynlib.penguin's ifd.interface_impls.push /
+//      adopt_vtable(ifd.vtables) is the Pass2-only case). BoundClassDefinition.{fields,methods,interface_impls} are
+//      additionally written through the same-block re-declared `bound_cls`
+//      local, which BabyPenguin resolves to the EARLIER (immutable)
+//      declaration (BP scoping divergence, same family as
+//      Tests/BasicTest/CallBeforeLaterSameNamedLocal).
+//  (c) BoundFunctionDefinition.ast_source: written through
+//      `def.function_def.ast_source = ...` in IncrementalSession
+//      (session_swap_ast) — the immutable payload view again.
+// Scalar fields whose every write is a plain assignment on a mut
+// local/param follow the receiver (Auto) and are marked inline.
+
 class BoundVTableSlot {
-    interface_method: mut Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
-    implementation_method: mut Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
+    interface_method: mut Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
+    implementation_method: mut Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
 }
 
 class BoundVTable {
-    interface_type: BoundType = new BoundType();
-    slots: mut _utils.List<BoundVTableSlot> = new _utils.List<BoundVTableSlot>();
+    interface_type: mut BoundType = new BoundType();
+    slots: _utils.List<BoundVTableSlot> = new _utils.List<BoundVTableSlot>();
 }
 
 export class BoundEnumMemberDefinition {
     name: string = "";
-    member_symbol: Option<BoundEnumMemberSymbol> = new Option<BoundEnumMemberSymbol>.none();
-    member_type: BoundType = new BoundType();
+    member_symbol: Option<mut BoundEnumMemberSymbol> = new Option<mut BoundEnumMemberSymbol>.none();
+    member_type: mut BoundType = new BoundType();
     value: i64 = 0;
+    // The payload declaration's mutability CLASS (mirrors
+    // BoundClassFieldDefinition.mutability, read off the AST type specifier at
+    // the two construction sites): `mut T` -> Mutable (always writable), `!mut
+    // T` -> Immutable (never writable), anything else (`some: T`, no marker) ->
+    // Auto, i.e. the payload view follows the enum value's own view. member_type
+    // .mutability cannot tell the last two apart (both resolve Immutable).
+    mutability: Mutability = new Mutability.Auto();
+    // True when the payload's declared type is one of the enum's OWN generic
+    // params (`some: T`). The view then comes from the type ARGUMENT
+    // (`Option<mut Foo>` vs `Option<Foo>`), already carried by member_type
+    // after substitution — it must not be overridden by the enum value's view.
+    payload_is_generic_param: bool = false;
 
     fun new(mut this, name: string, value: i64, member_type: mut BoundType) {
         this.name = name;
@@ -31,32 +71,34 @@ export class BoundFunctionDefinition {
     // copy_range for the compiler-known `__builtin.__array_*` functions. Set
     // by BuildScopes when binding those names; the body is declaration-only
     // and IRGenerator lowers it to the array instructions / extern call.
-    array_intrinsic: mut string = "";
-    symbol: Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
-    parameters: mut _utils.List<BoundFunctionParameter> = new _utils.List<BoundFunctionParameter>();
-    return_type: BoundType = new BoundType();
-    body: Option<BoundExpression> = new Option<BoundExpression>.none();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
+    // Follows the receiver: stamped by plain assignments on the mut local
+    // result in bind_function_def; readers only read.
+    array_intrinsic: string = "";
+    symbol: Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
+    parameters: _utils.List<mut BoundFunctionParameter> = new _utils.List<mut BoundFunctionParameter>();
+    return_type: mut BoundType = new BoundType();
+    body: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
     is_extern: bool = false;
     is_pure: bool = false;
     is_static: bool = false;
     is_new: bool = false;
-    generic_params: mut _utils.List<string> = new _utils.List<string>();
+    generic_params: _utils.List<string> = new _utils.List<string>();
     is_generic_template: bool = false;
     // D6: non-type (value) template params of a value-template FUNCTION (e.g. N in
     // #template<N:i32> fun filled()), and the concrete values bound at specialization.
     // Parallel lists; the specialized body substitutes N -> the constant (mirrors
     // BoundClassDefinition.value_param_names/values).
-    value_param_names: mut _utils.List<string> = new _utils.List<string>();
-    value_param_values: mut _utils.List<i64> = new _utils.List<i64>();
+    value_param_names: _utils.List<string> = new _utils.List<string>();
+    value_param_values: _utils.List<i64> = new _utils.List<i64>();
     // D6: source text of non-i64 value params (bool/string/double), parallel to
     // value_param_names/values. Empty for i64 value params. Used by
     // substitute_value_params to emit the correctly-typed literal.
-    value_param_texts: mut _utils.List<string> = new _utils.List<string>();
+    value_param_texts: _utils.List<string> = new _utils.List<string>();
     // D6: static kind of each value param ("i64"/"bool"/"string"/"double"),
     // parallel to value_param_names. Used by substitute_value_params to build the
     // correctly-typed literal (no text heuristics).
-    value_param_kinds: mut _utils.List<string> = new _utils.List<string>();
+    value_param_kinds: _utils.List<string> = new _utils.List<string>();
     // Dyn-lib routing: this def's compiled symbol lives in a .penguin-lib, so the
     // consumer emits a declaration (extern) and links against the lib instead of
     // lowering a body. Set for lib-source defs and shipped generic instances.
@@ -81,7 +123,10 @@ export class BoundFunctionDefinition {
     // different classes (map/filter/reduce on every iterator class) resolve to
     // the WRONG AST — resolve_pair/body-replay then fail on the other class's
     // type params.
-    ast_source: mut Option<Definition> = new Option<Definition>.none();
+    // interior: besides the BuildScopes fill (mut local), the incremental
+    // session's session_swap_ast re-points it through an IMMUTABLE
+    // enum-payload view — only the mut-field channel allows that write.
+    ast_source: mut Option<mut Definition> = new Option<mut Definition>.none();
 
     fun new(mut this, name: string, full_name: string, is_extern: mut bool, is_pure: mut bool, is_new: mut bool, is_static: mut bool) {
         this.name = name;
@@ -101,30 +146,32 @@ export class BoundClassDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
     full_name: string = "";
-    type_symbol: Option<BoundTypeSymbol> = new Option<BoundTypeSymbol>.none();
-    bound_type: BoundType = new BoundType();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
-    fields: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-    methods: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-    constructors: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-    interface_impls: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    type_symbol: Option<mut BoundTypeSymbol> = new Option<mut BoundTypeSymbol>.none();
+    bound_type: mut BoundType = new BoundType();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    fields: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+    methods: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+    constructors: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+    interface_impls: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     vtables: mut _utils.List<BoundVTable> = new _utils.List<BoundVTable>();
-    generic_params: mut _utils.List<string> = new _utils.List<string>();
+    generic_params: _utils.List<string> = new _utils.List<string>();
     // req5: non-type (value) template params (e.g. N in #template<N:i32> class A),
     // and the concrete values bound at specialization (parallel lists). Used to
     // substitute the param identifier -> a constant literal in field initializers
     // and method bodies of the specialized class.
-    value_param_names: mut _utils.List<string> = new _utils.List<string>();
-    value_param_values: mut _utils.List<i64> = new _utils.List<i64>();
+    value_param_names: _utils.List<string> = new _utils.List<string>();
+    value_param_values: _utils.List<i64> = new _utils.List<i64>();
     // D6 parallel lists (see BoundFunctionDefinition.value_param_texts):
     // source text + static kind of each value param, consumed by
     // substitute_value_params when binding specialized field initializers.
     // Class value params are i64-only today, so kinds default to "i64".
-    value_param_texts: mut _utils.List<string> = new _utils.List<string>();
-    value_param_kinds: mut _utils.List<string> = new _utils.List<string>();
-    is_value_class: mut Option<bool> = new Option<bool>.none();
-    constructor: Option<BoundFunctionDefinition> = new Option<BoundFunctionDefinition>.none();
-    ast_source: Option<Definition> = new Option<Definition>.none();
+    value_param_texts: _utils.List<string> = new _utils.List<string>();
+    value_param_kinds: _utils.List<string> = new _utils.List<string>();
+    // Follows the receiver: set by plain assignments on the mut cls param
+    // (ClassifyValueTypes.classify_class).
+    is_value_class: Option<bool> = new Option<bool>.none();
+    constructor: Option<mut BoundFunctionDefinition> = new Option<mut BoundFunctionDefinition>.none();
+    ast_source: Option<mut Definition> = new Option<mut Definition>.none();
     is_generic_template: bool = false;
     is_lib_export: bool = false;
     is_lib_source: bool = false;
@@ -133,12 +180,14 @@ export class BoundClassDefinition {
     // fun-value closure class (lambda desugar): the emitter adds a .__FunVal
     // interface entry (slot 0 = __call) to this class's metadata so instances
     // are directly callable through the fun-value ABI.
-    is_funval: mut bool = false;
+    // Follows the receiver: plain assignments on mut locals (lambda
+    // desugar / BuildScopes copy).
+    is_funval: bool = false;
     // Interface names this class implements (from its `impl ...` members), populated
     // by the AST-fallback reflection (MetaEngine.spec_to_bound_type) so meta codegen
     // can check e.g. whether a field's type implements IJsonSerializable at
     // def-splice time. Only filled on the AST-fallback dummies, not the bound defs.
-    implemented_interfaces: mut _utils.List<string> = new _utils.List<string>();
+    implemented_interfaces: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -162,8 +211,8 @@ export class BoundClassDefinition {
         return this.name;
     }
 
-    fun typed_fields(this) -> _utils.List<BoundClassFieldDefinition> {
-        let result: mut _utils.List<BoundClassFieldDefinition> = new _utils.List<BoundClassFieldDefinition>();
+    fun typed_fields(this) -> _utils.List<mut BoundClassFieldDefinition> {
+        let result: mut _utils.List<mut BoundClassFieldDefinition> = new _utils.List<mut BoundClassFieldDefinition>();
         for (let d in this.fields) {
             if (d is BoundDefinition.class_field) {
                 result.push(d.class_field);
@@ -172,8 +221,8 @@ export class BoundClassDefinition {
         return result;
     }
 
-    fun typed_methods(this) -> _utils.List<BoundFunctionDefinition> {
-        let result: mut _utils.List<BoundFunctionDefinition> = new _utils.List<BoundFunctionDefinition>();
+    fun typed_methods(this) -> _utils.List<mut BoundFunctionDefinition> {
+        let result: mut _utils.List<mut BoundFunctionDefinition> = new _utils.List<mut BoundFunctionDefinition>();
         for (let d in this.methods) {
             if (d is BoundDefinition.function_def) {
                 result.push(d.function_def);
@@ -187,16 +236,16 @@ export class BoundEnumDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
     full_name: string = "";
-    type_symbol: Option<BoundTypeSymbol> = new Option<BoundTypeSymbol>.none();
-    bound_type: BoundType = new BoundType();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
-    members: mut _utils.List<BoundEnumMemberDefinition> = new _utils.List<BoundEnumMemberDefinition>();
-    methods: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-    generic_params: mut _utils.List<string> = new _utils.List<string>();
-    value_symbol: Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    interface_impls: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    type_symbol: Option<mut BoundTypeSymbol> = new Option<mut BoundTypeSymbol>.none();
+    bound_type: mut BoundType = new BoundType();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    members: _utils.List<mut BoundEnumMemberDefinition> = new _utils.List<mut BoundEnumMemberDefinition>();
+    methods: _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+    generic_params: _utils.List<string> = new _utils.List<string>();
+    value_symbol: Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    interface_impls: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     vtables: mut _utils.List<BoundVTable> = new _utils.List<BoundVTable>();
-    ast_source: Option<Definition> = new Option<Definition>.none();
+    ast_source: Option<mut Definition> = new Option<mut Definition>.none();
     is_lib_export: bool = false;
     is_lib_source: bool = false;
     is_exported: bool = false;
@@ -205,10 +254,10 @@ export class BoundEnumDefinition {
     // the concrete values/texts/kinds bound at specialization. Parallel lists; the
     // specialized methods' bodies substitute N -> the constant. Mirrors
     // BoundClassDefinition.value_param_*.
-    value_param_names: mut _utils.List<string> = new _utils.List<string>();
-    value_param_values: mut _utils.List<i64> = new _utils.List<i64>();
-    value_param_texts: mut _utils.List<string> = new _utils.List<string>();
-    value_param_kinds: mut _utils.List<string> = new _utils.List<string>();
+    value_param_names: _utils.List<string> = new _utils.List<string>();
+    value_param_values: _utils.List<i64> = new _utils.List<i64>();
+    value_param_texts: _utils.List<string> = new _utils.List<string>();
+    value_param_kinds: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -224,20 +273,20 @@ export class BoundInterfaceDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
     full_name: string = "";
-    type_symbol: Option<BoundTypeSymbol> = new Option<BoundTypeSymbol>.none();
-    bound_type: BoundType = new BoundType();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
-    methods: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    type_symbol: Option<mut BoundTypeSymbol> = new Option<mut BoundTypeSymbol>.none();
+    bound_type: mut BoundType = new BoundType();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    methods: _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     // Nested `impl IOther<T> { ... }` blocks: each is a BoundDefinition.impl_def
     // whose methods implement another interface (interface inheritance). These
     // methods are bound/emitted and feed the interface's own vtables.
-    interface_impls: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    interface_impls: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     // Vtables this interface provides for OTHER interfaces via its nested impls
     // (e.g. IBar has an IFoo vtable). Classes implementing this interface inherit
     // them transitively (see merge_class_vtables).
     vtables: mut _utils.List<BoundVTable> = new _utils.List<BoundVTable>();
-    generic_params: mut _utils.List<string> = new _utils.List<string>();
-    ast_source: Option<Definition> = new Option<Definition>.none();
+    generic_params: _utils.List<string> = new _utils.List<string>();
+    ast_source: Option<mut Definition> = new Option<mut Definition>.none();
     is_lib_export: bool = false;
     is_lib_source: bool = false;
     is_exported: bool = false;
@@ -245,10 +294,10 @@ export class BoundInterfaceDefinition {
     // D6/req5: non-type (value) template params (N in #template(N: i32) interface I)
     // and the concrete values bound at specialization. Parallel lists; the
     // specialized default methods' bodies substitute N -> the constant.
-    value_param_names: mut _utils.List<string> = new _utils.List<string>();
-    value_param_values: mut _utils.List<i64> = new _utils.List<i64>();
-    value_param_texts: mut _utils.List<string> = new _utils.List<string>();
-    value_param_kinds: mut _utils.List<string> = new _utils.List<string>();
+    value_param_names: _utils.List<string> = new _utils.List<string>();
+    value_param_values: _utils.List<i64> = new _utils.List<i64>();
+    value_param_texts: _utils.List<string> = new _utils.List<string>();
+    value_param_kinds: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -262,15 +311,15 @@ export class BoundInterfaceDefinition {
 
 class BoundInterfaceImplementation {
     pass_index: mut i64 = 0;
-    interface_type: BoundType = new BoundType();
-    implementing_type: BoundType = new BoundType();
-    methods: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    interface_type: mut BoundType = new BoundType();
+    implementing_type: mut BoundType = new BoundType();
+    methods: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     vtable: Option<BoundVTable> = new Option<BoundVTable>.none();
     // For impls injected by a `#specializing` block: the AST impl fragment it was
     // bound from. The specialized class's AST template does NOT contain this impl
     // (it is conditional per-instantiation), so pass 6 (vtable building) and pass 8
     // (method-body binding) need the fragment here to build slots / bind bodies.
-    source_impl_def: Option<Definition> = new Option<Definition>.none();
+    source_impl_def: Option<mut Definition> = new Option<mut Definition>.none();
     fun get_name(this) -> string {
         return "<impl>";
     }
@@ -278,9 +327,9 @@ class BoundInterfaceImplementation {
 
 class BoundInterfaceForImplementation {
     pass_index: mut i64 = 0;
-    interface_type: BoundType = new BoundType();
-    for_type: BoundType = new BoundType();
-    methods: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
+    interface_type: mut BoundType = new BoundType();
+    for_type: mut BoundType = new BoundType();
+    methods: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
     vtable: Option<BoundVTable> = new Option<BoundVTable>.none();
     fun get_name(this) -> string {
         return "<impl_for>";
@@ -291,8 +340,8 @@ export class BoundNamespaceDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
     full_name: string = "";
-    children: mut _utils.List<BoundDefinition> = new _utils.List<BoundDefinition>();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
+    children: mut _utils.List<mut BoundDefinition> = new _utils.List<mut BoundDefinition>();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -306,9 +355,9 @@ export class BoundNamespaceDefinition {
 
 export class BoundInitialRoutineDefinition {
     pass_index: mut i64 = 0;
-    body: Option<BoundExpression> = new Option<BoundExpression>.none();
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
-    symbol: Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
+    body: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    symbol: Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
     full_name: string = "";
 
     fun new(mut this, full_name: string) {
@@ -323,8 +372,8 @@ export class BoundInitialRoutineDefinition {
 class BoundTypeReferenceDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
-    alias_type: BoundType = new BoundType();
-    type_symbol: Option<BoundTypeSymbol> = new Option<BoundTypeSymbol>.none();
+    alias_type: mut BoundType = new BoundType();
+    type_symbol: Option<mut BoundTypeSymbol> = new Option<mut BoundTypeSymbol>.none();
     is_exported: bool = false;
 
     fun new(mut this, name: string) {
@@ -339,9 +388,9 @@ class BoundTypeReferenceDefinition {
 export class BoundClassFieldDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
-    bound_type: BoundType = new BoundType();
-    field_symbol: Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    initializer: Option<BoundExpression> = new Option<BoundExpression>.none();
+    bound_type: mut BoundType = new BoundType();
+    field_symbol: Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    initializer: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
     mutability: Mutability = new Mutability.Auto();
     is_static: bool = false;
 
@@ -358,12 +407,12 @@ export class BoundGlobalVariableDefinition {
     pass_index: mut i64 = 0;
     name: string = "";
     full_name: string = "";
-    variable_symbol: Option<BoundVariableSymbol> = new Option<BoundVariableSymbol>.none();
-    bound_type: BoundType = new BoundType();
-    initializer: Option<BoundExpression> = new Option<BoundExpression>.none();
+    variable_symbol: Option<mut BoundVariableSymbol> = new Option<mut BoundVariableSymbol>.none();
+    bound_type: mut BoundType = new BoundType();
+    initializer: Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
     is_mutable: bool = false;
-    scope: Option<BoundScope> = new Option<BoundScope>.none();
-    ast_source: Option<Definition> = new Option<Definition>.none();
+    scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
+    ast_source: Option<mut Definition> = new Option<mut Definition>.none();
 }
 
 class BoundMetaFunctionDefinition {
@@ -373,17 +422,19 @@ class BoundMetaFunctionDefinition {
     // Dotted namespace path the #fun was declared in ("" = file top level).
     // compile_meta_function wraps the unit-B synthesis in this namespace so
     // the body resolves sibling user functions.
-    enclosing_ns: mut string = "";
+    // Follows the receiver: plain assignment on the mut local bmf
+    // (MetaRewrite unit registration).
+    enclosing_ns: string = "";
     // `using X;` directives of the DECLARING FILE (rendered inside the
     // namespace wrap so the synthesized body sees the same imports).
-    file_usings: mut _utils.List<string> = new _utils.List<string>();
-    symbol: Option<BoundFunctionSymbol> = new Option<BoundFunctionSymbol>.none();
-    parameters: mut _utils.List<MetaParameter> = new _utils.List<MetaParameter>();
-    return_type: Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    body: Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    native_ptr: mut u64 = 0;
-    is_compiled: mut bool = false;
+    file_usings: _utils.List<string> = new _utils.List<string>();
+    symbol: Option<mut BoundFunctionSymbol> = new Option<mut BoundFunctionSymbol>.none();
+    parameters: _utils.List<MetaParameter> = new _utils.List<MetaParameter>();
+    return_type: mut Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    body: mut Option<mut Expression> = new Option<mut Expression>.none();
+    // location follows the receiver (plain assignment on the mut local
+    // bmf).
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, name: string, full_name: string) {
         this.name = name;
@@ -397,12 +448,13 @@ class BoundMetaFunctionDefinition {
 
 class BoundMetaIfDefinition {
     pass_index: mut i64 = 0;
-    ast_source: !mut Option<Definition> = new Option<Definition>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Definition> = new Option<mut Definition>.none();
+    // Follows the receiver (constructor-only).
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Definition>, location: SourceLocation) {
+    fun new(mut this, ast_source: Option<mut Definition>, location: SourceLocation) {
         this.ast_source = ast_source;
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 
     fun get_name(this) -> string {
@@ -412,12 +464,13 @@ class BoundMetaIfDefinition {
 
 class BoundMetaForDefinition {
     pass_index: mut i64 = 0;
-    ast_source: !mut Option<Definition> = new Option<Definition>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Definition> = new Option<mut Definition>.none();
+    // Follows the receiver (constructor-only).
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Definition>, location: SourceLocation) {
+    fun new(mut this, ast_source: Option<mut Definition>, location: SourceLocation) {
         this.ast_source = ast_source;
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 
     fun get_name(this) -> string {
@@ -427,12 +480,13 @@ class BoundMetaForDefinition {
 
 class BoundMetaWhileDefinition {
     pass_index: mut i64 = 0;
-    ast_source: !mut Option<Definition> = new Option<Definition>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    ast_source: !mut Option<mut Definition> = new Option<mut Definition>.none();
+    // Follows the receiver (constructor-only).
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, ast_source: Option<Definition>, location: SourceLocation) {
+    fun new(mut this, ast_source: Option<mut Definition>, location: SourceLocation) {
         this.ast_source = ast_source;
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 
     fun get_name(this) -> string {
@@ -442,12 +496,13 @@ class BoundMetaWhileDefinition {
 
 class BoundMetaCallDefinition {
     pass_index: mut i64 = 0;
-    call: !mut Option<BoundExpression> = new Option<BoundExpression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    call: !mut Option<mut BoundExpression> = new Option<mut BoundExpression>.none();
+    // Follows the receiver (constructor-only).
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
-    fun new(mut this, call: Option<BoundExpression>, location: SourceLocation) {
+    fun new(mut this, call: Option<mut BoundExpression>, location: SourceLocation) {
         this.call = call;
-        this.location = location;
+        this.location = location.mutable_copy();
     }
 
     fun get_name(this) -> string {
@@ -456,17 +511,17 @@ class BoundMetaCallDefinition {
 }
 
 enum BoundDefinition {
-    function_def: BoundFunctionDefinition;
-    class_def: BoundClassDefinition;
-    enum_def: BoundEnumDefinition;
-    interface_def: BoundInterfaceDefinition;
-    impl_def: BoundInterfaceImplementation;
-    impl_for_def: BoundInterfaceForImplementation;
-    namespace_def: BoundNamespaceDefinition;
-    initial_routine: BoundInitialRoutineDefinition;
-    type_ref_def: BoundTypeReferenceDefinition;
-    class_field: BoundClassFieldDefinition;
-    global_var_def: BoundGlobalVariableDefinition;
+    function_def: mut BoundFunctionDefinition;
+    class_def: mut BoundClassDefinition;
+    enum_def: mut BoundEnumDefinition;
+    interface_def: mut BoundInterfaceDefinition;
+    impl_def: mut BoundInterfaceImplementation;
+    impl_for_def: mut BoundInterfaceForImplementation;
+    namespace_def: mut BoundNamespaceDefinition;
+    initial_routine: mut BoundInitialRoutineDefinition;
+    type_ref_def: mut BoundTypeReferenceDefinition;
+    class_field: mut BoundClassFieldDefinition;
+    global_var_def: mut BoundGlobalVariableDefinition;
     meta_function_def: BoundMetaFunctionDefinition;
     meta_if_def: BoundMetaIfDefinition;
     meta_for_def: BoundMetaForDefinition;
@@ -493,7 +548,7 @@ enum BoundDefinition {
         return "";
     }
 
-    fun get_pass_index(def: BoundDefinition) -> i64 {
+    fun get_pass_index(def: mut BoundDefinition) -> i64 {
         if (def is BoundDefinition.function_def) { return def.function_def.pass_index; }
         if (def is BoundDefinition.class_def) { return def.class_def.pass_index; }
         if (def is BoundDefinition.enum_def) { return def.enum_def.pass_index; }
@@ -513,7 +568,7 @@ enum BoundDefinition {
         return 0;
     }
 
-    fun set_pass_index(def: BoundDefinition, v: i64) {
+    fun set_pass_index(def: mut BoundDefinition, v: i64) {
         if (def is BoundDefinition.function_def) { def.function_def.pass_index = v; }
         if (def is BoundDefinition.class_def) { def.class_def.pass_index = v; }
         if (def is BoundDefinition.enum_def) { def.enum_def.pass_index = v; }

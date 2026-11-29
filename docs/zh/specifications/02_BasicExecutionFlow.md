@@ -35,18 +35,20 @@ let found : i64 = while (true) {
 
 ## for
 
-`for` 只有 for-in 形式——没有 C 风格的 `for(;;)`。循环变量可带类型标注；`let` 上的 `mut` 选择可变迭代器路径：
+`for` 只有 for-in 形式——没有 C 风格的 `for(;;)`。循环变量可带类型标注。for 循环永远脱糖为 `iter()`（只读路径），绝不隐式调用 `iter_mut()`。要可变迭代，请自己写出迭代器：`for (let x : mut T in c.iter_mut())`。
 
 ```penguin
 for (let i : i64 in range(0, 3)) {
 	print(cast<string>(i));      // 012
 }
 
-for (let item in list) { ... }        // 使用 iter()
-for (let mut item in list) { ... }    // 使用 iter_mut()
+for (let item in list) { ... }                      // 使用 iter()
+for (let x : mut Foo in list.iter_mut()) { ... }    // 显式可变迭代器
 ```
 
-可迭代对象脱糖为基于 `IIterator<T>.next() -> Option<T>` 的 `iter()`/`iter_mut()`；已经是迭代器的表达式按原样使用。`let mut` 不能与显式类型组合——`for (let mut i : i64 in ...)` 是编译错误。
+可迭代对象脱糖为基于 `IIterator<T>.next() -> Option<T>` 的 `iter()`；已经是迭代器的表达式按原样使用。`let mut` 不能与显式类型组合——`for (let mut i : i64 in ...)` 是编译错误。
+
+可变循环变量（`let x : mut T` / `let mut x`）按迭代的**元素类型**检查：元素是可变视图（`List<mut Foo>`、`array<mut Foo>`、产出 `mut Foo` 的迭代器）或是**值类型**（基元、枚举、值类——此时循环变量是可变副本）时合法；元素是不可变的**引用类型**时是编译错误，提示改用元素为 `mut T` 的容器或显式调用 `iter_mut()`。`iter_mut()` 本身只有在它返回的迭代器元素类型可变时才可调用，与容器绑定可不可变无关。
 
 `range(start, end)` 产生标准整数迭代器（不含 end）。迭代器组合子（`map`/`filter`/`reduce`/`all`/`any`/`into`）在原生编译器上可用——见[函数](./04_Function.md)。
 

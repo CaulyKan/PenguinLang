@@ -1,5 +1,33 @@
 namespace emperor {
 
+// Mutability note (whole file): AST node fields follow the receiver (Auto).
+// Every write is a plain assignment / `x.<field>.push(...)` on a MUT
+// local/param right after construction (parser arms, lambda/coroutine/
+// generator/for-in synthesis, meta rewrite) — including writes through
+// enum-payload views that are rebound to mut locals first (see
+// SemanticBindBodies for-in desugaring). The build_text() readers are all
+// immutable-this and only read scalars / call immutable methods, so the
+// immutable view is sound.
+// Eight list fields KEEP `mut` because they are written through an immutable
+// receiver — either replaced wholesale or passed to a `mut` parameter — where
+// only the mut-field interior channel allows the write:
+//   * CompilationUnit.definitions   (`unit.definitions = rebuilt` in
+//                                    SemanticBuildScopes.desugar_rtl_defs)
+//   * NamespaceDefinition.children  (`ns.children = rebuilt` in
+//                                    SemanticBuildScopes.desugar_namespace_rtl)
+//   * ClassDefinition.members       (`cls.members = new_members` in
+//                                    SemanticBuildScopes.desugar_class_rtl)
+//   * CodeBlockExpression.statements (passed to rewrite_meta_statements_inplace
+//                                    / gen_transform_stmt_list through the
+//                                    immutable `code_block` payload view)
+//   * IdentifierExpression.value_generic_args and
+//     MemberAccessExpression.value_generic_args (passed to the mut parameter
+//     of Parser.try_parse_value_generic_args_into through an immutable
+//     IdentifierExpression/MemberAccessExpression parameter)
+//   * InterfaceImplementation.functions and InterfaceForImplementation.functions
+//     (passed to the mut parameter of MetaRewriter.rewrite_meta_definitions
+//     through the immutable `impl_def` payload view)
+
 enum BinaryOperator {
     Add;
     Subtract;
@@ -55,7 +83,7 @@ interface IExpression {
 }
 
 class ConstantExpression {
-    value: mut string = "";
+    value: string = "";
 
     fun new(mut this, value: string) {
         this.value = value;
@@ -70,13 +98,13 @@ class ConstantExpression {
 }
 
 class IdentifierExpression {
-    name: mut string = "";
-    generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+    name: string = "";
+    generic_args: _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
     // req3+4: value-expression generic args for value-template call sites and
     // recursive value-template calls (e.g. fab<5>(), fab<N-1>()). Populated by the
     // parser's value-generic backtracking; the SemanticModel desugar rewrites these
     // into plain calls (inside a value-template body) or meta calls (at call sites).
-    value_generic_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+    value_generic_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
 
     fun new(mut this, name: string) {
 
@@ -119,7 +147,7 @@ class IdentifierExpression {
 }
 
 class StringLiteralExpression {
-    value: mut string = "";
+    value: string = "";
 
     fun new(mut this, value: string) {
 
@@ -136,7 +164,7 @@ class StringLiteralExpression {
 }
 
 class BoolLiteralExpression {
-    value: mut string = "";
+    value: string = "";
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -147,7 +175,7 @@ class BoolLiteralExpression {
 }
 
 class ParenthesizedExpression {
-    inner: mut Option<Expression> = new Option<Expression>.none();
+    inner: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -158,8 +186,8 @@ class ParenthesizedExpression {
 }
 
 class BinaryExpression {
-    operators: mut _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
-    operands: mut _utils.List<Expression> = new _utils.List<Expression>();
+    operators: _utils.List<BinaryOperator> = new _utils.List<BinaryOperator>();
+    operands: _utils.List<mut Expression> = new _utils.List<mut Expression>();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -180,8 +208,8 @@ class BinaryExpression {
 }
 
 class UnaryExpression {
-    operator_value: mut UnaryOperator = new UnaryOperator.Negate();
-    operand: mut Option<Expression> = new Option<Expression>.none();
+    operator_value: UnaryOperator = new UnaryOperator.Negate();
+    operand: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -200,15 +228,15 @@ class UnaryExpression {
 }
 
 class MemberAccessExpression {
-    base_expr: mut Option<Expression> = new Option<Expression>.none();
-    member_name: mut string = "";
-    generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
+    base_expr: Option<mut Expression> = new Option<mut Expression>.none();
+    member_name: string = "";
+    generic_args: _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
     // D6 qualified value-template call (ns.f<4>()): value-expression generic
     // args attached to the member name, populated by the parser's value-generic
     // backtracking (the member-access arm of try_parse_value_generic_args_into).
     // Bind-time rewrites the callee to the mangled specialization, same as the
     // identifier arm does for the unqualified spelling (filled<3>()).
-    value_generic_args: mut _utils.List<Expression> = new _utils.List<Expression>();
+    value_generic_args: mut _utils.List<mut Expression> = new _utils.List<mut Expression>();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -235,16 +263,16 @@ class MemberAccessExpression {
 }
 
 // A function-call argument list, as a distinct AST node (not a bare
-// List<Expression>). `FunctionCallExpression.arguments` is one of these, and the
+// List<mut Expression>). `FunctionCallExpression.arguments` is one of these, and the
 // meta engine can parse a raw argument string (e.g. an `unstructured_ast`
 // trailing block `{ a, b }`) into one at meta-runtime so a #fun can introspect
 // the arguments as a real node (unit B real-reuse, like `type`/`ast`).
 class FunctionCallArguments {
-    items: mut _utils.List<Expression> = new _utils.List<Expression>();
+    items: _utils.List<mut Expression> = new _utils.List<mut Expression>();
 
     fun size(this) -> u64 { return this.items.size(); }
-    fun at(this, i: u64) -> Option<Expression> { return this.items.at(i); }
-    fun push(mut this, e: Expression) { this.items.push(e); }
+    fun at(this, i: u64) -> mut Option<mut Expression> { return this.items.at(i); }
+    fun push(mut this, e: mut Expression) { this.items.push(e); }
 
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
@@ -260,7 +288,9 @@ class FunctionCallArguments {
 }
 
 class FunctionCallExpression {
-    callee: mut Option<Expression> = new Option<Expression>.none();
+    callee: Option<mut Expression> = new Option<mut Expression>.none();
+    // Follows the receiver (Auto): filled via `fc.arguments.push(arg)` on mut
+    // locals (parser, connect-desugaring).
     arguments: mut FunctionCallArguments = new FunctionCallArguments();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
@@ -282,9 +312,9 @@ class FunctionCallExpression {
 }
 
 class IfExpression {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    then_block: mut Option<Expression> = new Option<Expression>.none();
-    else_block: mut Option<Expression> = new Option<Expression>.none();
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    then_block: Option<mut Expression> = new Option<mut Expression>.none();
+    else_block: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -299,8 +329,8 @@ class IfExpression {
 }
 
 class WhileExpression {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Expression> = new Option<Expression>.none();
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -311,8 +341,8 @@ class WhileExpression {
 }
 
 class CodeBlockExpression {
-    statements: mut _utils.List<Statement> = new _utils.List<Statement>();
-    trailing_expr: mut Option<Expression> = new Option<Expression>.none();
+    statements: mut _utils.List<mut Statement> = new _utils.List<mut Statement>();
+    trailing_expr: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -336,10 +366,10 @@ class CodeBlockExpression {
 }
 
 class CastExpression {
-    type_name: mut string = "";
-    target_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    inner: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    type_name: string = "";
+    target_type: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    inner: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -354,10 +384,10 @@ class CastExpression {
 }
 
 class TryBindExpression {
-    variable_name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    rhs: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    variable_name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    rhs: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -378,9 +408,9 @@ class TryBindExpression {
 // through the existing binder. This node only exists between parse and
 // binding (see .agents/plans/match-expression.md).
 class MatchExpression {
-    scrutinee: mut Option<Expression> = new Option<Expression>.none();
-    arms: mut _utils.List<MatchArm> = new _utils.List<MatchArm>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    scrutinee: Option<mut Expression> = new Option<mut Expression>.none();
+    arms: _utils.List<mut MatchArm> = new _utils.List<mut MatchArm>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -404,9 +434,9 @@ class MatchExpression {
 // One `pattern [if guard] => body;` arm.
 class MatchArm {
     pattern: mut MatchPattern = new MatchPattern(new MatchPatternKind.Literal());
-    guard: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    guard: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     fun build_text(this) -> string {
         let guard_text: string = if (this.guard.is_some()) { " if (" + this.guard.some.build_text() + ")" } else { "" };
         return this.pattern.build_text() + guard_text + " => " + this.body.some.build_text() + ";";
@@ -427,19 +457,19 @@ class MatchPattern {
     kind: MatchPatternKind = new MatchPatternKind.Literal();
     // Literal arm text verbatim (`123`, `"abc"`, `true`). A leading `'` marks
     // a char constant — rejected semantically (V1), like BabyPenguin.
-    literal_text: mut string = "";
+    literal_text: string = "";
     // `mut` prefix on a name pattern (bare value binding only).
-    has_mut_prefix: mut bool = false;
+    has_mut_prefix: bool = false;
     // First (or only) path segment, verbatim including generic arguments
     // (`Option<i32>`). Parsed via parse_identifierWithGeneric + build_text.
-    first_segment: mut string = "";
+    first_segment: string = "";
     // Second path segment after `.` (full-path form); "" for short names.
-    last_segment: mut string = "";
-    has_payload: mut bool = false;
-    payload_name: mut string = "";
-    payload_is_mut: mut bool = false;
-    or_members: mut _utils.List<MatchPattern> = new _utils.List<MatchPattern>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    last_segment: string = "";
+    has_payload: bool = false;
+    payload_name: string = "";
+    payload_is_mut: bool = false;
+    or_members: _utils.List<mut MatchPattern> = new _utils.List<mut MatchPattern>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, kind: mut MatchPatternKind) {
         this.kind = kind;
@@ -482,9 +512,9 @@ class MatchPattern {
 }
 
 class NewExpression {
-    type_name: mut string = "";
-    generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
-    arguments: mut _utils.List<Expression> = new _utils.List<Expression>();
+    type_name: string = "";
+    generic_args: _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
+    arguments: _utils.List<mut Expression> = new _utils.List<mut Expression>();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -516,10 +546,10 @@ class NewExpression {
 }
 
 class LambdaFunctionExpression {
-    parameters: mut _utils.List<Parameter> = new _utils.List<Parameter>();
-    return_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    body: mut Option<Expression> = new Option<Expression>.none();
-    is_async: mut bool = false;
+    parameters: _utils.List<Parameter> = new _utils.List<Parameter>();
+    return_type: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    body: Option<mut Expression> = new Option<mut Expression>.none();
+    is_async: bool = false;
     // bind_lambda's synthesis cache. An expression can be bound more than
     // once (bind_member_access's port probes rebind their base); the first
     // bind rewrites `body` in place (captures -> this.<name>) and registers
@@ -527,8 +557,8 @@ class LambdaFunctionExpression {
     // would find no free identifiers and emit a closure with ZERO capture
     // fields while the body still references them (LambdaCaptureChainedCall).
     // A rebind returns `new <cached class>(<cached captures>)` instead.
-    bound_class_name: mut Option<string> = new Option<string>.none();
-    bound_capture_names: mut _utils.List<string> = new _utils.List<string>();
+    bound_class_name: Option<string> = new Option<string>.none();
+    bound_capture_names: _utils.List<string> = new _utils.List<string>();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -550,7 +580,7 @@ class LambdaFunctionExpression {
 }
 
 class SpawnAsyncExpression {
-    expression: mut Option<Expression> = new Option<Expression>.none();
+    expression: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -561,17 +591,12 @@ class SpawnAsyncExpression {
 }
 
 class WaitExpression {
-    expression: mut Option<Expression> = new Option<Expression>.none();
-    // `wait <expr> tick` — timer wait; the operand is the tick count.
-    is_tick_unit: mut bool = false;
+    expression: Option<mut Expression> = new Option<mut Expression>.none();
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
             let self = cast<WaitExpression>(this);
             if (self.expression.is_some()) {
-                if (self.is_tick_unit) {
-                    return "wait " + self.expression.some.build_text() + " tick";
-                }
                 return "wait " + self.expression.some.build_text();
             }
             return "wait";
@@ -580,7 +605,7 @@ class WaitExpression {
 }
 
 class VoidLiteralExpression {
-    value: mut string = "";
+    value: string = "";
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -596,9 +621,9 @@ class VoidLiteralExpression {
 // impl's index within the block (0-based); the synthesized callback's body
 // replaces this node with `emperor.penguin_meta_activate_impl(<slot>)`.
 class SpecializingImplExpression {
-    impl_def: mut Option<InterfaceImplementation> = new Option<InterfaceImplementation>.none();
-    slot: mut i64 = 0;
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    impl_def: Option<mut InterfaceImplementation> = new Option<mut InterfaceImplementation>.none();
+    slot: i64 = 0;
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -609,14 +634,14 @@ class SpecializingImplExpression {
 }
 
 class MetaCallExpression {
-    func_name: mut string = "";
-    arguments: mut _utils.List<Expression> = new _utils.List<Expression>();
+    func_name: string = "";
+    arguments: _utils.List<mut Expression> = new _utils.List<mut Expression>();
     // Raw-captured trailing block `{ ... }` (only supported when the #fun's last
     // parameter is `unstructured_ast`): the text is the faithful source (e.g.
     // `{ a, b }`), emitted verbatim and delivered to the #fun as a string.
-    trailing_block_raw: mut Option<string> = new Option<string>.none();
-    trailing_definition: mut Option<Definition> = new Option<Definition>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    trailing_block_raw: Option<string> = new Option<string>.none();
+    trailing_definition: Option<mut Definition> = new Option<mut Definition>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IExpression {
         fun build_text(this: IExpression) -> string {
             _utils.trace_enter("Enter build_text");
@@ -647,24 +672,24 @@ enum Expression {
     identifier: IdentifierExpression;
     string_literal: StringLiteralExpression;
     bool_literal: BoolLiteralExpression;
-    parenthesized: ParenthesizedExpression;
-    binary: BinaryExpression;
-    unary: UnaryExpression;
-    member_access: MemberAccessExpression;
-    function_call: FunctionCallExpression;
-    function_call_arguments: FunctionCallArguments;
-    if_expr: IfExpression;
-    while_expr: WhileExpression;
-    code_block: CodeBlockExpression;
-    cast_expr: CastExpression;
-    new_expr: NewExpression;
-    lambda_expr: LambdaFunctionExpression;
-    spawn_async: SpawnAsyncExpression;
-    wait_expr: WaitExpression;
+    parenthesized: mut ParenthesizedExpression;
+    binary: mut BinaryExpression;
+    unary: mut UnaryExpression;
+    member_access: mut MemberAccessExpression;
+    function_call: mut FunctionCallExpression;
+    function_call_arguments: mut FunctionCallArguments;
+    if_expr: mut IfExpression;
+    while_expr: mut WhileExpression;
+    code_block: mut CodeBlockExpression;
+    cast_expr: mut CastExpression;
+    new_expr: mut NewExpression;
+    lambda_expr: mut LambdaFunctionExpression;
+    spawn_async: mut SpawnAsyncExpression;
+    wait_expr: mut WaitExpression;
     void_literal: VoidLiteralExpression;
-    meta_call: MetaCallExpression;
+    meta_call: mut MetaCallExpression;
     specializing_impl: SpecializingImplExpression;
-    try_bind: TryBindExpression;
+    try_bind: mut TryBindExpression;
     match_expr: MatchExpression;
 
     fun build_text(this) -> string {
@@ -741,8 +766,8 @@ interface IStatement {
 }
 
 class ExpressionStatement {
-    expression: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    expression: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -753,8 +778,8 @@ class ExpressionStatement {
 }
 
 class BlockExpressionStatement {
-    expression: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    expression: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -765,10 +790,10 @@ class BlockExpressionStatement {
 }
 
 class AssignmentStatement {
-    target: mut Option<Expression> = new Option<Expression>.none();
-    operator_value: mut AssignmentOperator = new AssignmentOperator.Assign();
-    value: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    target: Option<mut Expression> = new Option<mut Expression>.none();
+    operator_value: AssignmentOperator = new AssignmentOperator.Assign();
+    value: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -779,10 +804,10 @@ class AssignmentStatement {
 }
 
 class IfStatement {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    then_statement: mut Option<Statement> = new Option<Statement>.none();
-    else_statement: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    then_statement: Option<mut Statement> = new Option<mut Statement>.none();
+    else_statement: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -797,9 +822,9 @@ class IfStatement {
 }
 
 class WhileStatement {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -810,15 +835,15 @@ class WhileStatement {
 }
 
 class ForStatement {
-    variable_name: mut string = "";
-    variable_type: mut string = "";
+    variable_name: string = "";
+    variable_type: string = "";
     // The parsed loop-var type specifier (may carry 'mut', e.g. `let x : mut Foo`).
     // `is_mutable` mirrors `let mut x`; `type_spec.is_mutable` mirrors `let x : mut T`.
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    is_mutable: mut bool = false;
-    iterable: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    is_mutable: bool = false;
+    iterable: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -834,8 +859,8 @@ class ForStatement {
 }
 
 class ReturnStatement {
-    value: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -849,8 +874,8 @@ class ReturnStatement {
 }
 
 class BreakStatement {
-    value: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -864,7 +889,7 @@ class BreakStatement {
 }
 
 class ContinueStatement {
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -874,12 +899,12 @@ class ContinueStatement {
 }
 
 class LetDeclarationStatement {
-    is_mutable: mut bool = false;
-    variable_name: mut string = "";
-    variable_type: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    initializer: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    is_mutable: bool = false;
+    variable_name: string = "";
+    variable_type: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    initializer: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -898,9 +923,9 @@ class LetDeclarationStatement {
 // mut variable net) to a sink (input port / MultiInput). Legal only inside a
 // construct block.
 class ConnectStatement {
-    source: mut Option<Expression> = new Option<Expression>.none();
-    sink: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    source: Option<mut Expression> = new Option<mut Expression>.none();
+    sink: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -914,11 +939,11 @@ class ConnectStatement {
 // runtime errors (channel closed, panics) thrown across `wait` are caught by
 // the innermost enclosing try; the catch variable is `__builtin.RuntimeError`.
 class TryStatement {
-    try_block: mut Option<Statement> = new Option<Statement>.none();
-    catch_var_name: mut string = "";
-    catch_type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    catch_block: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    try_block: Option<mut Statement> = new Option<mut Statement>.none();
+    catch_var_name: string = "";
+    catch_type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    catch_block: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -933,8 +958,8 @@ class TryStatement {
 }
 
 class YieldStatement {
-    value: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -948,8 +973,8 @@ class YieldStatement {
 }
 
 class SignalStatement {
-    expression: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    expression: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -963,9 +988,9 @@ class SignalStatement {
 }
 
 class MetaElifBranch {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    body_statement: mut Option<Statement> = new Option<Statement>.none();
-    body_definitions: mut _utils.List<Definition> = new _utils.List<Definition>();
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    body_statement: Option<mut Statement> = new Option<mut Statement>.none();
+    body_definitions: _utils.List<mut Definition> = new _utils.List<mut Definition>();
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         if (this.body_statement.is_some()) {
@@ -987,11 +1012,11 @@ class MetaElifBranch {
 }
 
 class MetaIfStatement {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    then_statement: mut Option<Statement> = new Option<Statement>.none();
-    elif_branches: mut _utils.List<MetaElifBranch> = new _utils.List<MetaElifBranch>();
-    else_statement: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    then_statement: Option<mut Statement> = new Option<mut Statement>.none();
+    elif_branches: _utils.List<mut MetaElifBranch> = new _utils.List<mut MetaElifBranch>();
+    else_statement: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1017,9 +1042,9 @@ class MetaIfStatement {
 }
 
 class MetaWhileStatement {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1030,12 +1055,12 @@ class MetaWhileStatement {
 }
 
 class MetaForStatement {
-    variable_name: mut string = "";
-    variable_type: mut string = "";
-    is_mutable: mut bool = false;
-    iterable: mut Option<Expression> = new Option<Expression>.none();
-    body: mut Option<Statement> = new Option<Statement>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    variable_name: string = "";
+    variable_type: string = "";
+    is_mutable: bool = false;
+    iterable: Option<mut Expression> = new Option<mut Expression>.none();
+    body: Option<mut Statement> = new Option<mut Statement>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1055,8 +1080,8 @@ class MetaForStatement {
 }
 
 class MetaBreakStatement {
-    value: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    value: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1070,7 +1095,7 @@ class MetaBreakStatement {
 }
 
 class MetaContinueStatement {
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IStatement {
         fun build_text(this: IStatement) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1080,24 +1105,24 @@ class MetaContinueStatement {
 }
 
 enum Statement {
-    expression: ExpressionStatement;
-    block_expr: BlockExpressionStatement;
-    assignment: AssignmentStatement;
-    if_stmt: IfStatement;
-    while_stmt: WhileStatement;
-    for_stmt: ForStatement;
-    return_stmt: ReturnStatement;
-    break_stmt: BreakStatement;
+    expression: mut ExpressionStatement;
+    block_expr: mut BlockExpressionStatement;
+    assignment: mut AssignmentStatement;
+    if_stmt: mut IfStatement;
+    while_stmt: mut WhileStatement;
+    for_stmt: mut ForStatement;
+    return_stmt: mut ReturnStatement;
+    break_stmt: mut BreakStatement;
     continue_stmt: ContinueStatement;
-    let_decl: LetDeclarationStatement;
-    connect_stmt: ConnectStatement;
-    try_stmt: TryStatement;
-    yield_stmt: YieldStatement;
-    signal_stmt: SignalStatement;
-    meta_if_stmt: MetaIfStatement;
-    meta_while_stmt: MetaWhileStatement;
-    meta_for_stmt: MetaForStatement;
-    meta_break_stmt: MetaBreakStatement;
+    let_decl: mut LetDeclarationStatement;
+    connect_stmt: mut ConnectStatement;
+    try_stmt: mut TryStatement;
+    yield_stmt: mut YieldStatement;
+    signal_stmt: mut SignalStatement;
+    meta_if_stmt: mut MetaIfStatement;
+    meta_while_stmt: mut MetaWhileStatement;
+    meta_for_stmt: mut MetaForStatement;
+    meta_break_stmt: mut MetaBreakStatement;
     meta_continue_stmt: MetaContinueStatement;
 
     fun build_text(this) -> string {
@@ -1126,25 +1151,25 @@ enum Statement {
 }
 
 class TypeSpecifier {
-    name: mut string = "";
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    generic_args: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
-    is_mutable: mut bool = false;
-    is_not_mutable: mut bool = false;
-    is_auto_mutability: mut bool = false;
+    name: string = "";
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    generic_args: _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
+    is_mutable: bool = false;
+    is_not_mutable: bool = false;
+    is_auto_mutability: bool = false;
     // req5: a non-type (value) generic argument in type position, e.g. the `5` in
     // A<5>. Carried through parsing/resolve_generic_args to a synthetic BoundType.
-    is_value_arg: mut bool = false;
-    value_arg_text: mut string = "";
-    is_function_type: mut bool = false;
-    is_async_function_type: mut bool = false;
-    function_params: mut _utils.List<TypeSpecifier> = new _utils.List<TypeSpecifier>();
-    return_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    qualified_parts: mut _utils.List<string> = new _utils.List<string>();
+    is_value_arg: bool = false;
+    value_arg_text: string = "";
+    is_function_type: bool = false;
+    is_async_function_type: bool = false;
+    function_params: _utils.List<mut TypeSpecifier> = new _utils.List<mut TypeSpecifier>();
+    return_type: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    qualified_parts: _utils.List<string> = new _utils.List<string>();
     // Phase 5c (type-return splice): a type specifier may be a compile-time
     // #fun() call returning `type` (e.g. `let x: #int_by_bits(32) = ...`).
     // resolve_type_specifier JIT-executes it and substitutes the returned type.
-    meta_call: mut Option<MetaCallExpression> = new Option<MetaCallExpression>.none();
+    meta_call: Option<mut MetaCallExpression> = new Option<mut MetaCallExpression>.none();
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         if (this.meta_call.is_some()) {
@@ -1217,10 +1242,10 @@ class TypeSpecifier {
 // Deep-clone a TypeSpecifier (generic args / function params / return type
 // recurse; the meta_call reference is shared — it is not mutated). Used by the
 // array-type resolution to strip the brackets while keeping everything else.
-fun clone_type_spec(ts: TypeSpecifier) -> mut TypeSpecifier {
+fun clone_type_spec(ts: mut TypeSpecifier) -> mut TypeSpecifier {
     let c: mut TypeSpecifier = new TypeSpecifier();
     c.name = ts.name;
-    c.location = ts.location;
+    c.location = ts.location.mutable_copy();
     c.is_mutable = ts.is_mutable;
     c.is_not_mutable = ts.is_not_mutable;
     c.is_auto_mutability = ts.is_auto_mutability;
@@ -1244,18 +1269,18 @@ fun clone_type_spec(ts: TypeSpecifier) -> mut TypeSpecifier {
         fpi = fpi + 1;
     }
     if (ts.return_type.is_some()) {
-        c.return_type = new Option<TypeSpecifier>.some(clone_type_spec(ts.return_type.some));
+        c.return_type = new Option<mut TypeSpecifier>.some(clone_type_spec(ts.return_type.some));
     }
     c.meta_call = ts.meta_call;
     return c;
 }
 
 class Parameter {
-    name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    default_value: mut Option<Expression> = new Option<Expression>.none();
-    is_mutable: mut bool = false;
-    is_this: mut bool = false;
+    name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    default_value: Option<mut Expression> = new Option<mut Expression>.none();
+    is_mutable: bool = false;
+    is_this: bool = false;
 
     fun new(mut this, name: string) {
 
@@ -1277,12 +1302,12 @@ class Parameter {
 }
 
 class TemplateParameter {
-    name: mut string = "";
-    type_constraint: mut string = "";
+    name: string = "";
+    type_constraint: string = "";
     // req3+4: true for non-type (value) template params like `N: i32`. For such
     // params, type_constraint holds the value type name (e.g. "i32"); for type
     // params (`T: type`) type_constraint is "type".
-    is_value_param: mut bool = false;
+    is_value_param: bool = false;
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         if (string_length(this.type_constraint) > 0) {
@@ -1293,7 +1318,7 @@ class TemplateParameter {
 }
 
 class TemplateDeclaration {
-    parameters: mut _utils.List<TemplateParameter> = new _utils.List<TemplateParameter>();
+    parameters: _utils.List<TemplateParameter> = new _utils.List<TemplateParameter>();
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         let mut sb = new StringBuilder();
@@ -1314,8 +1339,8 @@ interface IDefinition {
 }
 
 class FunctionDefinition {
-    name: mut string = "";
-    parameters: mut _utils.List<Parameter> = new _utils.List<Parameter>();
+    name: string = "";
+    parameters: _utils.List<Parameter> = new _utils.List<Parameter>();
 
     fun new(mut this, name: string) {
 
@@ -1323,17 +1348,17 @@ class FunctionDefinition {
     }
 
 
-    return_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    body: mut Option<Expression> = new Option<Expression>.none();
-    is_extern: mut bool = false;
-    is_pure: mut bool = false;
-    is_not_pure: mut bool = false;
-    is_async: mut bool = false;
-    is_not_async: mut bool = false;
-    is_new: mut bool = false;
-    template_decl: mut Option<TemplateDeclaration> = new Option<TemplateDeclaration>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    return_type: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    body: Option<mut Expression> = new Option<mut Expression>.none();
+    is_extern: bool = false;
+    is_pure: bool = false;
+    is_not_pure: bool = false;
+    is_async: bool = false;
+    is_not_async: bool = false;
+    is_new: bool = false;
+    template_decl: Option<mut TemplateDeclaration> = new Option<mut TemplateDeclaration>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
@@ -1365,8 +1390,8 @@ class FunctionDefinition {
 }
 
 class ClassDefinition {
-    name: mut string = "";
-    members: mut _utils.List<Definition> = new _utils.List<Definition>();
+    name: string = "";
+    members: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
 
     fun new(mut this, name: string) {
 
@@ -1374,14 +1399,14 @@ class ClassDefinition {
     }
 
 
-    template_decl: mut Option<TemplateDeclaration> = new Option<TemplateDeclaration>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    template_decl: Option<mut TemplateDeclaration> = new Option<mut TemplateDeclaration>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     // fun-value closure class (synthesized from a lambda expression): its
     // metadata carries a .__FunVal interface entry whose slot 0 is __call,
     // making instances directly callable through the fun-value ABI.
-    is_funval: mut bool = false;
+    is_funval: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1404,8 +1429,8 @@ class ClassDefinition {
 }
 
 class EnumDefinition {
-    name: mut string = "";
-    members: mut _utils.List<Definition> = new _utils.List<Definition>();
+    name: string = "";
+    members: _utils.List<mut Definition> = new _utils.List<mut Definition>();
 
     fun new(mut this, name: string) {
 
@@ -1413,9 +1438,9 @@ class EnumDefinition {
     }
 
 
-    template_decl: mut Option<TemplateDeclaration> = new Option<TemplateDeclaration>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    template_decl: Option<mut TemplateDeclaration> = new Option<mut TemplateDeclaration>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
@@ -1439,8 +1464,8 @@ class EnumDefinition {
 }
 
 class InterfaceDefinition {
-    name: mut string = "";
-    members: mut _utils.List<Definition> = new _utils.List<Definition>();
+    name: string = "";
+    members: _utils.List<mut Definition> = new _utils.List<mut Definition>();
 
     fun new(mut this, name: string) {
 
@@ -1448,9 +1473,9 @@ class InterfaceDefinition {
     }
 
 
-    template_decl: mut Option<TemplateDeclaration> = new Option<TemplateDeclaration>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    template_decl: Option<mut TemplateDeclaration> = new Option<mut TemplateDeclaration>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
@@ -1474,11 +1499,11 @@ class InterfaceDefinition {
 }
 
 class InterfaceImplementation {
-    type_name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    functions: mut _utils.List<Definition> = new _utils.List<Definition>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    type_name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    functions: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
 
     fun new(mut this, type_name: string) {
 
@@ -1512,13 +1537,13 @@ class InterfaceImplementation {
 }
 
 class InterfaceForImplementation {
-    type_name: mut string = "";
-    for_type_name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    for_type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    functions: mut _utils.List<Definition> = new _utils.List<Definition>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    type_name: string = "";
+    for_type_name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    for_type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    functions: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
 
     fun new(mut this, type_name: string, for_type_name: string) {
 
@@ -1558,12 +1583,12 @@ class InterfaceForImplementation {
 // RTL-style module port declaration inside a class body:
 // `input x : T (= default)?;` / `output y : T (= default)?;`
 class PortDefinition {
-    is_input: mut bool = false;
-    name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    default_expr: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    is_input: bool = false;
+    name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    default_expr: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
 
     fun new(mut this, name: string) {
         this.name = name;
@@ -1587,9 +1612,9 @@ class PortDefinition {
 // legal. Top-level constructs run before any initial routine; class-level
 // constructs run at `new` before the instance's initial routines spawn.
 class ConstructDefinition {
-    body: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    body: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1601,16 +1626,16 @@ class ConstructDefinition {
 }
 
 class NamespaceDefinition {
-    name: mut string = "";
-    children: mut _utils.List<Definition> = new _utils.List<Definition>();
+    name: string = "";
+    children: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
 
     fun new(mut this, name: string) {
 
         this.name = name;
     }
 
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
@@ -1635,9 +1660,9 @@ class NamespaceDefinition {
 // #class pattern) so the pass loops' unit.definitions[i] <->
 // result.definitions[i] alignment is preserved.
 class UsingDefinition {
-    name: mut string = "";
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    name: string = "";
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     is_exported: bool = false;
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
@@ -1648,9 +1673,9 @@ class UsingDefinition {
 }
 
 class InitialRoutineDefinition {
-    body: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    body: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1662,11 +1687,11 @@ class InitialRoutineDefinition {
 }
 
 class TypeReferenceDefinition {
-    name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
+    name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
     is_exported: bool = false;
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
 
     fun new(mut this, name: string) {
 
@@ -1685,9 +1710,9 @@ class TypeReferenceDefinition {
 }
 
 class EnumMemberDefinition {
-    name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
 
     fun new(mut this, name: string) {
 
@@ -1707,17 +1732,17 @@ class EnumMemberDefinition {
 }
 
 class ClassFieldDefinition {
-    name: mut string = "";
-    mutability: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    initializer: mut Option<Expression> = new Option<Expression>.none();
+    name: string = "";
+    mutability: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    initializer: Option<mut Expression> = new Option<mut Expression>.none();
 
     fun new(mut this, name: string) {
 
         this.name = name;
     }
 
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
+    location: SourceLocation = new SourceLocation("", 0, 0);
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1731,18 +1756,18 @@ class ClassFieldDefinition {
 }
 
 class GlobalVariableDefinition {
-    name: mut string = "";
-    type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    initializer: mut Option<Expression> = new Option<Expression>.none();
-    is_mutable: mut bool = false;
+    name: string = "";
+    type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    initializer: Option<mut Expression> = new Option<mut Expression>.none();
+    is_mutable: bool = false;
 
     fun new(mut this, name: string) {
 
         this.name = name;
     }
 
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1758,12 +1783,12 @@ class GlobalVariableDefinition {
 }
 
 class MetaParameter {
-    name: mut string = "";
-    kind: mut string = "";
+    name: string = "";
+    kind: string = "";
     // M6-step2 4c: the declared STATIC type of an "object" param (e.g. List<i64>
     // in `(l: List<i64>)`) — the unit-B synthesis uses it as the real param type
     // (the kind alone, "object", is not a type name).
-    param_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
+    param_type: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         if (string_length(this.kind) > 0) {
@@ -1774,12 +1799,12 @@ class MetaParameter {
 }
 
 class MetaFunctionDefinition {
-    name: mut string = "";
-    parameters: mut _utils.List<MetaParameter> = new _utils.List<MetaParameter>();
-    return_type: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    body: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    name: string = "";
+    parameters: _utils.List<MetaParameter> = new _utils.List<MetaParameter>();
+    return_type: mut Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    body: mut Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
 
     fun new(mut this, name: string) {
         this.name = name;
@@ -1809,12 +1834,12 @@ class MetaFunctionDefinition {
 }
 
 class MetaIfDefinition {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    then_definitions: mut _utils.List<Definition> = new _utils.List<Definition>();
-    elif_branches: mut _utils.List<MetaElifBranch> = new _utils.List<MetaElifBranch>();
-    else_definitions: mut _utils.List<Definition> = new _utils.List<Definition>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    then_definitions: _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    elif_branches: _utils.List<mut MetaElifBranch> = new _utils.List<mut MetaElifBranch>();
+    else_definitions: _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1852,13 +1877,13 @@ class MetaIfDefinition {
 }
 
 class MetaForDefinition {
-    variable_name: mut string = "";
-    variable_type: mut string = "";
-    is_mutable: mut bool = false;
-    iterable: mut Option<Expression> = new Option<Expression>.none();
-    body: mut _utils.List<Definition> = new _utils.List<Definition>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    variable_name: string = "";
+    variable_type: string = "";
+    is_mutable: bool = false;
+    iterable: Option<mut Expression> = new Option<mut Expression>.none();
+    body: _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1884,10 +1909,10 @@ class MetaForDefinition {
 }
 
 class MetaWhileDefinition {
-    condition: mut Option<Expression> = new Option<Expression>.none();
-    body: mut _utils.List<Definition> = new _utils.List<Definition>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    condition: Option<mut Expression> = new Option<mut Expression>.none();
+    body: _utils.List<mut Definition> = new _utils.List<mut Definition>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1909,9 +1934,9 @@ class MetaWhileDefinition {
 }
 
 class MetaCallDefinition {
-    call: mut Option<Expression> = new Option<Expression>.none();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    call: Option<mut Expression> = new Option<mut Expression>.none();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1927,13 +1952,13 @@ class MetaCallDefinition {
 // activates that interface implementation on the specialized class/enum. `body`
 // is the block's statements (if/else expressions, impls, #error/#warn calls).
 class SpecializingDefinition {
-    target_type_spec: mut Option<TypeSpecifier> = new Option<TypeSpecifier>.none();
-    body: mut _utils.List<Expression> = new _utils.List<Expression>();
+    target_type_spec: Option<mut TypeSpecifier> = new Option<mut TypeSpecifier>.none();
+    body: _utils.List<mut Expression> = new _utils.List<mut Expression>();
     // The conditional impl blocks in SLOT order (nested or not); the callback's
     // `emperor.penguin_meta_activate_impl(<slot>)` maps to these 1:1.
-    impl_fragments: mut _utils.List<InterfaceImplementation> = new _utils.List<InterfaceImplementation>();
-    location: mut SourceLocation = new SourceLocation("", 0, 0);
-    source_file: mut string = "";
+    impl_fragments: _utils.List<mut InterfaceImplementation> = new _utils.List<mut InterfaceImplementation>();
+    location: SourceLocation = new SourceLocation("", 0, 0);
+    source_file: string = "";
     impl IDefinition {
         fun build_text(this: IDefinition) -> string {
             _utils.trace_enter("Enter build_text");
@@ -1944,28 +1969,28 @@ class SpecializingDefinition {
 }
 
     enum Definition {
-    function_def: FunctionDefinition;
-    class_def: ClassDefinition;
-    enum_def: EnumDefinition;
-    namespace_def: NamespaceDefinition;
-    using_def: UsingDefinition;
-    initial_routine: InitialRoutineDefinition;
-    interface_def: InterfaceDefinition;
-    impl_def: InterfaceImplementation;
-    impl_for_def: InterfaceForImplementation;
-    port_def: PortDefinition;
-    construct_def: ConstructDefinition;
-    type_ref_def: TypeReferenceDefinition;
+    function_def: mut FunctionDefinition;
+    class_def: mut ClassDefinition;
+    enum_def: mut EnumDefinition;
+    namespace_def: mut NamespaceDefinition;
+    using_def: mut UsingDefinition;
+    initial_routine: mut InitialRoutineDefinition;
+    interface_def: mut InterfaceDefinition;
+    impl_def: mut InterfaceImplementation;
+    impl_for_def: mut InterfaceForImplementation;
+    port_def: mut PortDefinition;
+    construct_def: mut ConstructDefinition;
+    type_ref_def: mut TypeReferenceDefinition;
     enum_member: EnumMemberDefinition;
     class_field: ClassFieldDefinition;
-    global_var: GlobalVariableDefinition;
-    meta_function_def: MetaFunctionDefinition;
-    meta_class_def: ClassDefinition;
-    meta_if_def: MetaIfDefinition;
-    meta_for_def: MetaForDefinition;
-    meta_while_def: MetaWhileDefinition;
-    meta_call_def: MetaCallDefinition;
-    specializing_def: SpecializingDefinition;
+    global_var: mut GlobalVariableDefinition;
+    meta_function_def: mut MetaFunctionDefinition;
+    meta_class_def: mut ClassDefinition;
+    meta_if_def: mut MetaIfDefinition;
+    meta_for_def: mut MetaForDefinition;
+    meta_while_def: mut MetaWhileDefinition;
+    meta_call_def: mut MetaCallDefinition;
+    specializing_def: mut SpecializingDefinition;
 
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
@@ -1996,7 +2021,7 @@ class SpecializingDefinition {
 }
 
 class CompilationUnit {
-    definitions: mut _utils.List<Definition> = new _utils.List<Definition>();
+    definitions: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
     fun build_text(this) -> string {
         _utils.trace_enter("Enter build_text");
         let mut sb = new StringBuilder();
