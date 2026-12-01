@@ -1040,6 +1040,14 @@ int gt_span_of_arena(GtArena* a, void* candidate, void** owner_out) {
 size_t gt_local_sweep(GtArena* a) {
     size_t freed = 0;
     for (unsigned cls = 0; cls < GT_NCLASS; cls++) {
+        /* The arena's active current span may be BRAND NEW: gt_retire_refill
+         * installs it and then fires a local cycle before the first slot is
+         * allocated (EMPEROR_GC_LOCAL=1). Recycling it as an empty span here
+         * would double-own it — the allocator keeps using it while the empty
+         * pool hands it to another class — which corrupts object memory.
+         * Keep it as current; a later retire moves it to dom_full for the
+         * normal empty-span sweep. */
+        GtSpan* cur = (GtSpan*)a->current[cls];
         GtSpan* lists[3];
         int nl = 0;
         if (a->dom_full[cls]) lists[nl++] = (GtSpan*)a->dom_full[cls];
@@ -1087,12 +1095,17 @@ size_t gt_local_sweep(GtArena* a) {
                 GtSpan* nx = s->next;
                 s->next = NULL;
                 if (s->live_count == 0) {
-                    _gt.n_wholesale++;
-                    GtSuper* su = s->super;
-                    memset(s, 0, sizeof(GtSpan));
-                    s->super = su;
-                    gt_pool_push(&_gt.empty, s);
-                    su->nempty++;
+                    if (s == cur) {
+                        /* The active span is never recycled (see cur). */
+                        a->current[cls] = s;
+                    } else {
+                        _gt.n_wholesale++;
+                        GtSuper* su = s->super;
+                        memset(s, 0, sizeof(GtSpan));
+                        s->super = su;
+                        gt_pool_push(&_gt.empty, s);
+                        su->nempty++;
+                    }
                 } else if (s->live_count >= s->nslots) {
                     gt_pool_push((GtSpan**)&a->dom_full[cls], s);
                 } else {

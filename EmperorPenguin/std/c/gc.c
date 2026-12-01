@@ -1298,7 +1298,14 @@ static void _emperor_gc_mark_object_raw(void* obj) {
  * and the global driver spins on the active count before starting. */
 static int _gc_local_mode = 0;      /* root-scan leaf dispatch flag */
 static GtArena* _gc_local_arena = NULL;
-static int _gc_local_active_count = 0;   /* global driver spins on this */
+static int _gc_local_active_count = 0;   /* active local cycles (0 or 1) */
+/* Local cycles are serialized: the worklist / marked array / arena / walk
+ * context below and gc_refresh_sorted's shared large-object index are
+ * process-wide singletons (only the ROOTS are per-thread). Two domains
+ * tripping their budget at once used to overwrite each other's state.
+ * The loser SKIPS this cycle instead of spinning (the allocation that
+ * tripped it just continues; the next refill retries). */
+static int _gc_local_running = 0;
 static GCHeader** _gc_local_wl = NULL;
 static size_t _gc_local_wl_top = 0, _gc_local_wl_cap = 0;
 static GCHeader** _gc_local_marked = NULL;  /* every marked header; cleared before return */
@@ -1384,14 +1391,18 @@ void gc_local_check(GtArena* a) {
 }
 
 int gc_collect_local(void) {
-    if (!_emperor_gc_region || !_gc_local_quota_spans) return 0;    GtArena* a = gt_arena_thread();
+    if (!_emperor_gc_region || !_gc_local_quota_spans) return 0;
+    GtArena* a = gt_arena_thread();
     if (!a) return 0;
     if (__atomic_load_n(&_emperor_gc_collecting, __ATOMIC_ACQUIRE)) return 0;
-    __atomic_add_fetch(&_gc_local_active_count, 1, __ATOMIC_ACQ_REL);
+    /* One local cycle at a time (see _gc_local_running). Never spin: a
+     * global STW arrival may be waiting on the active count. */
+    if (__atomic_exchange_n(&_gc_local_running, 1, __ATOMIC_ACQ_REL)) return 0;
     if (__atomic_load_n(&_emperor_gc_collecting, __ATOMIC_ACQUIRE)) {
-        __atomic_sub_fetch(&_gc_local_active_count, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
         return 0;   /* a global cycle started while we entered */
     }
+    __atomic_add_fetch(&_gc_local_active_count, 1, __ATOMIC_ACQ_REL);
     /* The large-object index may be STALE (allocations since the last
        global refresh sit in the pending-append list): a large object the
        resolver cannot see gets skipped by gc_local_leaf — and every span
@@ -1399,6 +1410,7 @@ int gc_collect_local(void) {
        SIGSEGV (StringBuilder's grown buffer). Refresh before marking. */
     if (!gc_refresh_sorted()) {
         __atomic_sub_fetch(&_gc_local_active_count, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
         return 0;   /* index rebuild failed: defer to the global cycle */
     }
     _gc_local_mode = 1;
@@ -1421,10 +1433,13 @@ int gc_collect_local(void) {
     gc_mark_frame_chain(_emperor_gc_frame_head);
     gc_scan_regions_mark_local(_emperor_gc_get_stack_pointer());
     gc_quarantine_mark(a, NULL);
-    /* Local cycle = collect-now semantics for THIS arena's ring (mirrors
-     * the explicit global cycle): the live entries were just marked, the
-     * cover hands over to the conservative stack scan below. */
-    gc_quarantine_drop(a, NULL);
+    /* Keep the ring instead of collect-now dropping it: a fresh object may
+     * still live only in a caller-saved register between its allocation and
+     * the store into a frame/stack slot, and the conservative stack scan
+     * cannot see that register. Dropping the cover here let the very next
+     * local cycle reclaim such an object (the LOCAL=1 `__FunVal` crash);
+     * the ring rotates naturally after GC_QUARANTINE_RING pushes, so the
+     * retention stays bounded. */
     /* THIS thread's main-stack cover (M4b): the anchor is the thread's
      * own scheduler slot (== _emperor_gc_stack_bottom on the main thread);
      * on a coroutine the live portion is [bottom, watermark) — the
@@ -1495,6 +1510,7 @@ int gc_collect_local(void) {
     _gc_local_mode = 0;
     _gc_local_arena = NULL;
     __atomic_sub_fetch(&_gc_local_active_count, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
     return _gc_local_failed ? 0 : 1;
 }
 
@@ -1626,12 +1642,21 @@ static void gc_scan_regions_mark_local(void* raw_co_sp) {
     int my = _emperor_sched_my_thread_index();
     for (size_t r = 0; r < _emperor_gc_scan_region_count; r++) {
         GCScanRegion* reg = &_emperor_gc_scan_regions[r];
-        if (reg->owner_thread != my) continue;
-        char* lo = reg->live_lo;
-        if (lo < reg->base) lo = reg->base;
         char* raw_lo = (char*)raw_co_sp;
         char* rend = reg->base + reg->bytes;
-        if (_on_co && raw_lo >= reg->base && raw_lo < rend && raw_lo < lo) {
+        /* Also cover the stack this thread is CURRENTLY RUNNING ON, even
+         * when its region was registered by the spawning thread: a stealable
+         * coroutine's region keeps the spawner's owner_thread while the
+         * coroutine executes here. Skipping it dropped the coroutine's live
+         * locals (lambda/funval objects), and the domain-local sweep then
+         * reclaimed them — the LOCAL=1 `__FunVal` lookup crash. Other
+         * threads' running stacks stay excluded (their SP is not in this
+         * thread's stack); only the current SP's region is added. */
+        int running_here = _on_co && raw_lo >= reg->base && raw_lo < rend;
+        if (reg->owner_thread != my && !running_here) continue;
+        char* lo = reg->live_lo;
+        if (lo < reg->base) lo = reg->base;
+        if (running_here && raw_lo < lo) {
             lo = raw_lo;
         }
         lo = (char*)((uintptr_t)lo & ~((uintptr_t)sizeof(void*) - 1));
@@ -1696,15 +1721,19 @@ extern void _emperor_sched_perf_gc_end(void);
 
 static void gc_collect_greentea(void) {
     if (_emperor_gc_disabled) { gc_lower_poll_gate(); return; }
-    if (!_emperor_gc_stack_bottom || _emperor_gc_collecting) return;
-    /* Two-tier M4: a local collection may be mid-flight on another domain
-     * (or this one) — its header.marked usage is exclusive with ours.
-     * Wait it out; this wait is part of the global STW arrival latency
-     * (plan §2.13). Local collections never allocate GC objects, so the
-     * wait is bounded. */
-    while (__atomic_load_n(&_gc_local_active_count, __ATOMIC_ACQUIRE))
+    if (!_emperor_gc_stack_bottom ||
+        __atomic_load_n(&_emperor_gc_collecting, __ATOMIC_ACQUIRE)) return;
+    /* Two-tier M4: serialize against local cycles with the SAME lock they
+     * take. While we hold it no new local cycle can start, and one already
+     * running drains first. The old wait-then-store order left a window:
+     * a local could pass its two flag checks and overlap our mark/sweep,
+     * whose gt_reset_marks then cleared its marks (or vice versa) — live
+     * objects got reclaimed and later calls hit null vtables. This wait is
+     * part of the global STW arrival latency (plan §2.13); local cycles
+     * never allocate GC objects, so it is bounded. */
+    while (__atomic_exchange_n(&_gc_local_running, 1, __ATOMIC_ACQ_REL))
         GC_YIELD();
-    _emperor_gc_collecting = 1;
+    __atomic_store_n(&_emperor_gc_collecting, 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&_emperor_gc_collect_count, 1, __ATOMIC_RELAXED);
     uint64_t _gc_st_t0 = 0;
     if (_gc_timing) { _gc_st_t0 = _gc_st_ns_now(); _gc_st_fulls++; }
@@ -1718,7 +1747,8 @@ static void gc_collect_greentea(void) {
      * objects resolve O(1) without it). Refresh failure retains
      * everything this cycle. */
     if (!gc_refresh_sorted()) {
-        _emperor_gc_collecting = 0;
+        __atomic_store_n(&_emperor_gc_collecting, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
         return;
     }
 
@@ -1777,7 +1807,8 @@ static void gc_collect_greentea(void) {
         _emperor_gc_mark_stack_top = 0;
         for (GCHeader* h = _emperor_gc_allocation_list; h; h = h->next) h->marked = 0;
         gt_reset_marks();
-        _emperor_gc_collecting = 0;
+        __atomic_store_n(&_emperor_gc_collecting, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
         return;
     }
 
@@ -1794,7 +1825,8 @@ static void gc_collect_greentea(void) {
     /* The unified dual-heap goal: one budget recalculated from the
      * COMBINED live/freed numbers of both heaps. */
     gc_update_unified_goal(freed);
-    _emperor_gc_collecting = 0;
+    __atomic_store_n(&_emperor_gc_collecting, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&_gc_local_running, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&_emperor_gc_want_collect, 0, __ATOMIC_RELAXED);
     /* Drop the poll gate (the env-derived bits stay) and re-arm the STW age
      * clock HERE rather than in the poll's fast path: the clock only means
