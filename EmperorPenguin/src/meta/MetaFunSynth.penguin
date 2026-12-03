@@ -1,0 +1,237 @@
+namespace emperor {
+
+// MetaFunSynth — the #fun -> plain-FunctionDefinition synthesis concern of
+// MetaEngine (batch R1 mechanical split of the old monolithic MetaEngine
+// .penguin: method bodies moved verbatim, only the `this.` receiver renamed
+// to the engine back-ref; zero behavior change). Covers parameter / return
+// type substitution (kind "type" -> emperor.BoundType, "ast" -> i64,
+// "unstructured_ast" -> string), namespace wrapping and the top-level bare
+// forwarder a namespaced #fun needs for the bare-name JIT lookup.
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+class MetaFunSynth {
+    // Back-reference to the owning engine (the src/llvm & src/bound pass-class
+    // collaborator pattern: `.none()`哑默认 + 构造函数 `.some(engine)` 赋值,
+    // 破除 MetaEngine <-> 本协作类的类环).
+    // interior: mutable back-link — synthesis reads engine state
+    // (all_meta_function_defs, with_user_sources) and reaches the body
+    // rewrite through it; the canonical pattern.
+    eng: !mut Option<mut MetaEngine> = new Option<mut MetaEngine>.none();
+
+    fun new(mut this, eng: mut MetaEngine) {
+        this.eng = new Option<mut MetaEngine>.some(eng);
+    }
+
+    // req3+4: synthesize a #fun into a plain FunctionDefinition (the same transform
+    // as the primary synth in compile_meta_function) and return its source text.
+    // Used to include OTHER #funs into unit B so a #fun body can call them.
+    fun synthesize_meta_function_text(mut this, mf: BoundMetaFunctionDefinition) -> string {
+        return this.synthesize_meta_function_def(mf).build_text();
+    }
+
+    // Build the plain FunctionDefinition synthesized from a #fun (parameter /
+    // return-type substitutions + meta-call rewrite). Shared by the primary
+    // unit-B synthesis and the "every other #fun" include below — the latter
+    // also needs the def itself to emit a matching top-level forwarder when
+    // the #fun is namespace-wrapped.
+    fun synthesize_meta_function_def(mut this, mf: BoundMetaFunctionDefinition) -> mut FunctionDefinition {
+        let eng: mut MetaEngine = this.eng.some;
+        let synth: mut FunctionDefinition = new FunctionDefinition(mf.name);
+        let pi: mut i64 = 0;
+        while (pi < cast<i64>(mf.parameters.size())) {
+            let mp: MetaParameter = mf.parameters.at(cast<u64>(pi)).some;
+            let p: mut Parameter = new Parameter(mp.name);
+            if (string_length(mp.kind) > 0) {
+                let ts: mut TypeSpecifier = new TypeSpecifier();
+                if (mp.kind == "type") {
+                    ts.name = "BoundType";
+                    ts.qualified_parts.push("emperor");
+                } else if (mp.kind == "ast") {
+                    ts.name = "i64";
+                } else if (mp.kind == "unstructured_ast") {
+                    ts.name = "string";
+                } else if (mp.param_type.is_some()) {
+                    // M6-step2 4c: use the DECLARED static type VERBATIM (i32 stays
+                    // i32 — kind "i64" is only the ABI hint; List<i64> for "object").
+                    // Copy name + qualified parts + generic args.
+                    ts.name = mp.param_type.some.name;
+                    let qi: mut i64 = 0;
+                    while (qi < cast<i64>(mp.param_type.some.qualified_parts.size())) {
+                        ts.qualified_parts.push(mp.param_type.some.qualified_parts.at(cast<u64>(qi)).some);
+                        qi = qi + 1;
+                    }
+                    let gi: mut i64 = 0;
+                    while (gi < cast<i64>(mp.param_type.some.generic_args.size())) {
+                        ts.generic_args.push(mp.param_type.some.generic_args.at(cast<u64>(gi)).some);
+                        gi = gi + 1;
+                    }
+                } else if (mp.kind == "object") {
+                    // No declared static type (e.g. a synthesized _template_X
+                    // param) — the body ignores params; type as i64.
+                    ts.name = "i64";
+                } else {
+                    ts.name = mp.kind;
+                }
+                p.type_spec = new Option<mut TypeSpecifier>.some(ts);
+            }
+            synth.parameters.push(p);
+            pi = pi + 1;
+        }
+        if (mf.return_type.is_some()) {
+            let rt: mut TypeSpecifier = mf.return_type.some;
+            if (rt.name == "type") {
+                let s: mut TypeSpecifier = new TypeSpecifier();
+                s.name = "BoundType";
+                s.qualified_parts.push("emperor");
+                synth.return_type = new Option<mut TypeSpecifier>.some(s);
+            } else if (rt.name == "ast") {
+                let s: mut TypeSpecifier = new TypeSpecifier();
+                s.name = "i64";
+                synth.return_type = new Option<mut TypeSpecifier>.some(s);
+            } else {
+                synth.return_type = mf.return_type;
+            }
+        } else {
+            synth.return_type = mf.return_type;
+        }
+        synth.body = mf.body;
+        if (synth.body.is_some()) {
+            synth.body = new Option<mut Expression>.some(eng.rewrite_meta_calls_in_expr(synth.body.some));
+        }
+        synth.location = mf.location.mutable_copy();
+        return synth;
+    }
+
+    // Wrap synthesized #fun text in its enclosing (possibly dotted) namespace
+    // so the body resolves sibling definitions and never collides with same-
+    // named #funs in other namespaces (C2). Splits dotted paths ("a.b") into
+    // nested `namespace a { namespace b { ... } }` blocks because the parser
+    // accepts one identifier per namespace clause.
+    fun wrap_in_namespace(this, ns: string, usings: _utils.List<string>, text: string) -> string {
+        if (string_length(ns) == 0) { return text; }
+        let parts: mut _utils.List<string> = new _utils.List<string>();
+        let pos: mut i64 = 0;
+        let len: i64 = string_length(ns);
+        while (pos < len) {
+            let dot: i64 = string_find_from(ns, ".", pos);
+            if (dot < 0) {
+                parts.push(string_substring(ns, pos, len - pos));
+                pos = len;
+            } else {
+                parts.push(string_substring(ns, pos, dot - pos));
+                pos = dot + 1;
+            }
+        }
+        let head: mut StringBuilder = new StringBuilder();
+        let pi: mut i64 = 0;
+        while (pi < cast<i64>(parts.size())) {
+            head.append("namespace ");
+            head.append(parts.at(cast<u64>(pi)).some);
+            head.append(" {\n");
+            pi = pi + 1;
+        }
+        let i: mut i64 = 0;
+        while (i < cast<i64>(usings.size())) {
+            head.append("    using ");
+            head.append(usings.at(cast<u64>(i)).some);
+            head.append(";\n");
+            i = i + 1;
+        }
+        head.append(text);
+        let ci: mut i64 = 0;
+        while (ci < cast<i64>(parts.size())) {
+            head.append("\n}");
+            ci = ci + 1;
+        }
+        return head.to_string();
+    }
+
+    // Emit a top-level forwarder named `entry_name` delegating to
+    // `<enclosing_ns>.<bmf.name>(<args>)`. Used for both:
+    //   1. the collision-free canonical JIT entry `__meta_entry_<sanitized full_name>`
+    //      (always emitted for every namespace-wrapped #fun), and
+    //   2. the bare-name forwarder `fun <bmf.name>` (emitted ONLY when no other
+    //      #fun shares the short name, so top-level trampolines like
+    //      `__specializing_Option_*` can still call unambiguous namespaced
+    //      #funs such as `std.json_deserializable_type` unqualified).
+    fun synthesize_forwarder(this, entry_name: string, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
+        let sb: mut StringBuilder = new StringBuilder();
+        sb.append("fun ");
+        sb.append(entry_name);
+        sb.append("(");
+        let pi: mut i64 = 0;
+        let argnames: mut StringBuilder = new StringBuilder();
+        while (pi < cast<i64>(synth.parameters.size())) {
+            let p: Parameter = synth.parameters.at(cast<u64>(pi)).some;
+            if (pi > 0) { sb.append(", "); argnames.append(", "); }
+            sb.append(p.name);
+            sb.append(": ");
+            if (p.type_spec.is_some()) {
+                sb.append(p.type_spec.some.build_text());
+            }
+            argnames.append(p.name);
+            pi = pi + 1;
+        }
+        sb.append(")");
+        let has_ret: bool = synth.return_type.is_some() && synth.return_type.some.name != "void";
+        if (has_ret) {
+            sb.append(" -> ");
+            sb.append(synth.return_type.some.build_text());
+        }
+        sb.append(" { ");
+        if (has_ret) { sb.append("return "); }
+        sb.append(bmf.enclosing_ns + "." + bmf.name + "(" + argnames.to_string() + "); }");
+        return sb.to_string();
+    }
+
+    fun synthesize_top_level_forwarder(this, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
+        return this.synthesize_forwarder(bmf.name, bmf, synth);
+    }
+
+    // Wrap EVERY namespaced #fun (not just under --meta-src) so two namespaces
+    // defining the same short name (`ns_a.helper` and `ns_b.helper`) never
+    // collide in unit B (C2). Compiler-synthesized trampolines (_template_*,
+    // __specializing_*, __unique_name_*) are written for top-level synthesis
+    // and are never wrapped.
+    fun should_wrap_meta_fun(this, bmf: BoundMetaFunctionDefinition) -> bool {
+        if (string_length(bmf.enclosing_ns) == 0) { return false; }
+        if (string_starts_with(bmf.name, "_template_")) { return false; }
+        if (string_starts_with(bmf.name, "__specializing_")) { return false; }
+        if (string_starts_with(bmf.name, "__unique_name_")) { return false; }
+        return true;
+    }
+
+    // Canonical collision-free LLVM/JIT symbol name for `bmf`. Namespaced
+    // #funs enter via their unique `__meta_entry_<sanitized full_name>`
+    // forwarder; top-level #funs and synthesized trampolines keep their bare
+    // sanitized name.
+    fun jit_entry_symbol(this, bmf: BoundMetaFunctionDefinition) -> string {
+        let eng: mut MetaEngine = this.eng.some;
+        if (this.should_wrap_meta_fun(bmf)) {
+            return "__meta_entry_" + eng.meta_sanitize(bmf.full_name);
+        }
+        return eng.meta_sanitize(bmf.name);
+    }
+
+    // True iff no OTHER registered #fun (with a different full_name) shares
+    // `bmf.name`. When true, it is safe to emit a bare top-level forwarder
+    // `fun <bmf.name>` in unit B for unqualified callers (e.g.
+    // `__specializing_Option_*` calling `json_deserializable_type`).
+    fun is_short_name_unique(this, bmf: BoundMetaFunctionDefinition) -> bool {
+        let eng: mut MetaEngine = this.eng.some;
+        let seen_other: mut bool = false;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(eng.all_meta_function_defs.size())) {
+            let mf: BoundMetaFunctionDefinition = eng.all_meta_function_defs.at(cast<u64>(i)).some;
+            if (mf.name == bmf.name && mf.full_name != bmf.full_name) {
+                seen_other = true;
+            }
+            i = i + 1;
+        }
+        return !seen_other;
+    }
+}
+
+}

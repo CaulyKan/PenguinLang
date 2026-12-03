@@ -165,6 +165,20 @@ class SemanticModel {
     // file list, forwarded to the engine at seed time so #funs can call
     // ordinary user functions.
     meta_user_inputs: _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    // R4: loaded .penguin-lib state forwarded to MetaEngine for unit B.
+    meta_lib_sources: _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    meta_lib_docs: _utils.List<string> = new _utils.List<string>();
+    meta_lib_instances: _utils.List<string> = new _utils.List<string>();
+    meta_lib_so_paths: _utils.List<string> = new _utils.List<string>();
+    meta_lib_names: _utils.List<string> = new _utils.List<string>();
+    // R5: native shared libraries (.so/.dll/sonames) passed via --meta-lib /
+    // meta-libs, plus auto-collected user `extern fun` declarations for unit B.
+    meta_native_libs: _utils.List<string> = new _utils.List<string>();
+    meta_user_externs: mut string = "";
+    meta_use_direct_libmeta: bool = true;
+    // R4: source filename -> originating .penguin-lib name for is_lib inputs
+    // (used by BuildScopesPass.bind_global_var_def to tag lib globals).
+    lib_file_owners: mut _utils.StrMap<string> = new _utils.StrMap<string>();
     // True for the MetaEngine's unit B compilation: definition-position
     // #fun-call splicing is skipped (user sources included via --meta-src may
     // carry their own # calls, which must not re-enter the meta engine inside

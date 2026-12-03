@@ -376,4 +376,31 @@ fun new_type_is_builtin_ownership(type_name: string) -> bool {
     return string_substring(type_name, n - m, m) == suffix;
 }
 
+// Extract the enclosing user-declared dotted namespace path from a BoundScope
+// (e.g. "ns_a" or "a.b"), skipping GlobalScope and per-file anonymous `_ns_*`
+// namespaces. Returns "" when outside any explicit named namespace (C2).
+fun scope_user_namespace_path(scope: mut BoundScope) -> string {
+    let parts: mut _utils.List<string> = new _utils.List<string>();
+    let cur: mut Option<mut BoundScope> = new Option<mut BoundScope>.some(scope);
+    while (cur.is_some()) {
+        let sc: mut BoundScope = cur.some;
+        if (sc.kind is ScopeKind.NamespaceScope) {
+            if (!string_starts_with(sc.name, "_ns_")) {
+                parts.push(sc.name);
+            }
+        }
+        cur = sc.parent;
+    }
+    let sb: mut StringBuilder = new StringBuilder();
+    let i: mut i64 = cast<i64>(parts.size()) - 1;
+    while (i >= 0) {
+        if (i < cast<i64>(parts.size()) - 1) {
+            sb.append(".");
+        }
+        sb.append(parts.at(cast<u64>(i)).some);
+        i = i - 1;
+    }
+    return sb.to_string();
+}
+
 }

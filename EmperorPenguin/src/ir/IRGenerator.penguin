@@ -487,7 +487,9 @@ class IRGenerator {
             }
         }
 
-        let gv: IRGlobalVariable = new IRGlobalVariable(global_name, ir_type, init_value);
+        let gv: mut IRGlobalVariable = new IRGlobalVariable(global_name, ir_type, init_value);
+        gv.is_lib_global = def.is_lib_global;
+        gv.source_lib_name = def.source_lib_name;
         module.add_global_variable(gv);
 
         // If the initializer is non-trivial (not a literal), emit a runtime init function
@@ -498,6 +500,9 @@ class IRGenerator {
                 let saved_builder: mut IRBuilder = this.builder;
                 this.builder = new IRBuilder(new IRFunction(init_name, "void", loc));
                 this.builder.func.display_name = "global_init";
+                if (def.is_lib_global) {
+                    this.builder.func.init_source_lib_name = def.source_lib_name;
+                }
                 this.reset_locals();
                 let val: IRValue = this.lower_expression(init_expr);
                 this.builder.emit_global_store(global_name, val, loc);

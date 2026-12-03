@@ -1,0 +1,436 @@
+namespace emperor {
+
+// MetaUnitBuilder — the "unit B input assembly + nested compile pipeline"
+// concern of MetaEngine (batch R1 mechanical split of the old monolithic
+// MetaEngine.penguin: method bodies moved verbatim, only engine-state
+// references renamed to the engine back-ref; zero behavior change). Builds
+// the unit-B source text (primary #fun + every other #fun), assembles the
+// SourceInput list (base sources / user --meta-src / externs / #classes) and
+// drives the nested EmperorPenguinCompiler -> IRGenerator -> LLVMEmitter ->
+// JIT-add/lookup/register pipeline.
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+
+// Batch 5 (whole-seed memo, redesign §7): the FIXED base source set of unit B
+// as exe-relative paths, in compile order. SHARED by MetaUnitBuilder
+// .base_meta_sources (the actual unit-B inputs) and the seed-fingerprint
+// computation in SemanticMetaSeed — one list, so the fingerprint can never
+// drift from what unit B actually compiles (a missing file here = a missing
+// fingerprint component = a stale seed).
+fun base_meta_source_rel_paths() -> mut _utils.List<string> {
+    let paths: mut _utils.List<string> = new _utils.List<string>();
+    paths.push("EmperorPenguin/std/penguin/core_builtin.penguin");
+    paths.push("EmperorPenguin/src/utils.penguin");
+    // #compiler() facade: ICompiler + CompilerContext, unit-B only (never in
+    // EmperorPenguinPass1.penguins), so its emperor.penguin_meta_* extern calls
+    // resolve against the <meta_externs> injected in compile_meta_function.
+    paths.push("EmperorPenguin/src/meta/meta_runtime.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundType.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundDefinition.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundSymbol.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundScope.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundExpression.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundStatement.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundTypeRegistry.penguin");
+    paths.push("EmperorPenguin/src/bound/BoundCompilationUnit.penguin");
+    paths.push("EmperorPenguin/src/ast/AST.penguin");
+    paths.push("EmperorPenguin/src/ast/Token.penguin");
+    paths.push("EmperorPenguin/src/ast/SourceLocation.penguin");
+    paths.push("EmperorPenguin/src/project/ErrorCode.penguin");
+    return paths;
+}
+
+// Index of the last '/' in a path (-1 when none) — basename extraction for
+// base_meta_sources' display names.
+fun base_meta_last_slash(rel: string) -> i64 {
+    let i: mut i64 = string_length(rel) - 1;
+    while (i >= 0) {
+        if (string_char_at(rel, i) == "/") { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+// Locate one of the compiler's own source files for unit B. The historical
+// read was cwd-relative, which only worked when the process ran from the
+// repo root (the Makefile bootstrap; the test runner also spawns compilers
+// with a repo-root cwd, masking this) — an editor-launched LSP server, or
+// any deployed compiler invoked from a foreign folder, failed unit B with
+// unresolved BoundType/Expression. Resolution order: cwd first (repo-root
+// invocations), then beside the executable and an upward walk from it
+// (deployed trees ship EmperorPenguin/ next to the binary). "" when not
+// found (unit B then reports the unresolved types as compile errors).
+fun read_compiler_source(rel: string) -> string {
+    if (_utils.file_exists(rel)) {
+        return _utils.file_read_text(rel);
+    }
+    let dir: mut string = compiler_exe_dir();
+    let hops: mut i64 = 0;
+    while (hops < 12) {
+        let cand: string = dir + "/" + rel;
+        if (_utils.file_exists(cand)) {
+            return _utils.file_read_text(cand);
+        }
+        let parent: string = get_parent_dir(dir);
+        if (parent == "" || parent == "." || parent == dir) { break; }
+        dir = parent;
+        hops = hops + 1;
+    }
+    return "";
+}
+
+class MetaUnitBuilder {
+    // Back-reference to the owning engine (the src/llvm & src/bound pass-class
+    // collaborator pattern: `.none()`哑默认 + 构造函数 `.some(engine)` 赋值,
+    // 破除 MetaEngine <-> 本协作类的类环).
+    // interior: mutable back-link — the pipeline reads engine config
+    // (verbose, host_coroutine, user_inputs) and WRITES the engine's JIT
+    // registries (compiled_names/compiled_ptrs, jit_ctx) through it; the
+    // canonical pattern.
+    eng: !mut Option<mut MetaEngine> = new Option<mut MetaEngine>.none();
+
+    fun new(mut this, eng: mut MetaEngine) {
+        this.eng = new Option<mut MetaEngine>.some(eng);
+    }
+
+    // Single source of truth (S3): generate `<meta_externs>` directly from
+    // MetaHostBridge.meta_host_table().
+    fun meta_extern_decls(this) -> string {
+        return meta_host_extern_decls();
+    }
+
+    // R4: true when a loaded .penguin-lib already ships `utils.penguin`
+    // verbatim (e.g. libemperorpenguin-std.penguin-lib), in which case
+    // base_meta_sources() yields utils.penguin so the lib's copy sits cleanly
+    // in the `is_lib = true` range.
+    fun has_lib_utils_source(this) -> bool {
+        let eng: mut MetaEngine = this.eng.some;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(eng.meta_lib_sources.size())) {
+            let fn: string = eng.meta_lib_sources.at(cast<u64>(i)).some.filename;
+            if (string_ends_with(fn, "utils.penguin")) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // Phase 6 v2: the "base sources" compiled into unit B so a #fun sees the real
+    // emperor types (BoundType etc.) and can call their methods directly. Verified
+    // self-contained (~4271 lines: core_builtin + utils + bound type layer + AST
+    // type layer + ErrorCode). Weak-dedup in penguin_jit means re-emitted defs
+    // resolve to the host's strong exports (emperor_BoundType_fields, …).
+    // --meta-src / meta-sources: user SourceInputs the host compilation
+    // lists EXPLICITLY for unit B (seeded by SemanticMetaRewrite) — what you
+    // list is what unit B gets. The listed files must be meta-safe by
+    // construction (no coroutine/topology constructs).
+    fun base_meta_sources(this) -> mut _utils.List<SourceInput> {
+        let result: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+        let skip_utils: bool = this.has_lib_utils_source();
+        let paths: mut _utils.List<string> = base_meta_source_rel_paths();
+        let i: mut i64 = 0;
+        while (i < cast<i64>(paths.size())) {
+            let rel: string = paths.at(cast<u64>(i)).some;
+            if (skip_utils && rel == "EmperorPenguin/src/utils.penguin") {
+                i = i + 1;
+                continue;
+            }
+            // The display name is the BASENAME (historical shape: bound files
+            // appear as "BoundType.penguin", ast files as "AST.penguin").
+            let slash: i64 = base_meta_last_slash(rel);
+            let display: mut string = rel;
+            if (slash >= 0) {
+                display = string_substring(rel, slash + 1, string_length(rel) - slash - 1);
+            }
+            result.push(new SourceInput(display, read_compiler_source(rel)));
+            i = i + 1;
+        }
+        return result;
+    }
+
+    // Emit one synthesized #fun into unit B (C2):
+    //   - Namespaced #funs are ALWAYS wrapped in their enclosing namespace,
+    //     plus a collision-free `__meta_entry_<sanitized full_name>` top-level
+    //     forwarder for JIT lookup/caller-stubs, plus a bare `<name>` forwarder
+    //     ONLY when `<name>` is unambiguous across all registered #funs (so
+    //     unwrapped trampolines like `__specializing_Option_*` can still call
+    //     unambiguous std #funs unqualified while colliding names like
+    //     `ns_a.helper` / `ns_b.helper` never emit duplicate top-level defs).
+    //   - Top-level #funs and synthesized trampolines emit directly at top level.
+    fun emit_meta_fun_unit_b_block(this, mf: BoundMetaFunctionDefinition, def: mut FunctionDefinition) -> string {
+        let eng: mut MetaEngine = this.eng.some;
+        let fs: mut MetaFunSynth = eng.fun_synth.some;
+        if (fs.should_wrap_meta_fun(mf)) {
+            let sb: mut StringBuilder = new StringBuilder();
+            sb.append(fs.wrap_in_namespace(mf.enclosing_ns, mf.file_usings, def.build_text()));
+            sb.append("\n");
+            sb.append(fs.synthesize_forwarder(fs.jit_entry_symbol(mf), mf, def));
+            if (fs.is_short_name_unique(mf)) {
+                sb.append("\n");
+                sb.append(fs.synthesize_top_level_forwarder(mf, def));
+            }
+            return sb.to_string();
+        }
+        return def.build_text();
+    }
+
+    // Build the unit-B source text: the primary #fun plus EVERY other
+    // registered #fun (deduped by full_name), so a #fun body can call its
+    // siblings while same-named #funs in distinct namespaces stay isolated.
+    fun build_unit_b_source(this, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
+        let eng: mut MetaEngine = this.eng.some;
+        let unit_b_source: mut string = "using emperor;\n" + this.emit_meta_fun_unit_b_block(bmf, synth);
+        let oi: mut i64 = 0;
+        while (oi < cast<i64>(eng.all_meta_function_defs.size())) {
+            let other: BoundMetaFunctionDefinition = eng.all_meta_function_defs.at(cast<u64>(oi)).some;
+            if (other.full_name != bmf.full_name) {
+                // Fold each sibling against its own defining file's define view
+                // so batch-registered siblings behave identically to primary compiles.
+                let saved_other_ovf: string = eng.option_view_file;
+                eng.option_view_file = other.location.filename;
+                let other_def: mut FunctionDefinition = eng.synthesize_meta_function_def(other);
+                eng.option_view_file = saved_other_ovf;
+                unit_b_source = unit_b_source + "\n" + this.emit_meta_fun_unit_b_block(other, other_def);
+            }
+            oi = oi + 1;
+        }
+        return unit_b_source;
+    }
+
+    // Assemble the full unit-B SourceInput list: the fixed base sources, the
+    // --meta-src user inputs (+ scheduler under coroutines), the <meta_externs>
+    // bridge decls, the <meta_classes> source, and the synthesized <unit_b>.
+    fun build_unit_b_inputs(this, bmf: BoundMetaFunctionDefinition, unit_b_source: string) -> mut _utils.List<SourceInput> {
+        let eng: mut MetaEngine = this.eng.some;
+        // Phase 6 v2: unit B sees the real emperor types (base_meta_sources:
+        // core_builtin + utils + bound type layer + AST type layer + ErrorCode),
+        // the token→ptr bridge extern, and the synthesized #fun.
+        let inputs: mut _utils.List<SourceInput> = this.base_meta_sources();
+        // R4: include io.penguin in unit B so #fun bodies and loaded libs
+        // referencing std.io.* compile cleanly (std_io_* live in the host C runtime).
+        let io_src: string = read_compiler_source("EmperorPenguin/std/penguin/io.penguin");
+        if (string_length(io_src) > 0) {
+            inputs.push(new SourceInput("io.penguin", io_src));
+        }
+        // R4: append loaded .penguin-lib sources in deps-first order using the
+        // exact same is_lib / is_lib_decl_slot protocol as main.penguin.
+        let lsi: mut i64 = 0;
+        while (lsi < cast<i64>(eng.meta_lib_sources.size())) {
+            let lsrc: SourceInput = eng.meta_lib_sources.at(cast<u64>(lsi)).some;
+            let is_decl_file: bool = string_length(lsrc.filename) > 10 && string_substring(lsrc.filename, 0, 10) == "<libdecls:";
+            if (eng.meta_use_direct_libmeta && is_decl_file) {
+                let slot_in: mut SourceInput = new SourceInput(lsrc.filename, "");
+                slot_in.is_lib = true;
+                slot_in.is_lib_decl_slot = true;
+                slot_in.lib_name = lsrc.lib_name;
+                inputs.push(slot_in);
+            } else {
+                let lib_in: mut SourceInput = new SourceInput(lsrc.filename, lsrc.source);
+                lib_in.is_lib = true;
+                lib_in.lib_name = lsrc.lib_name;
+                inputs.push(lib_in);
+            }
+            lsi = lsi + 1;
+        }
+        // --meta-src: append the explicitly listed user files (verbatim —
+        // they must be meta-safe by construction) so the #fun can call
+        // ordinary user functions.
+        if (eng.with_user_sources) {
+            // Included user sources may use scheduler types (_ChanList,
+            // Event): give unit B the same stdlib the host loaded.
+            if (eng.host_coroutine) {
+                inputs.push(new SourceInput("scheduler.penguin", read_compiler_source("EmperorPenguin/std/penguin/scheduler.penguin")));
+            }
+            let ui: mut i64 = 0;
+            while (ui < cast<i64>(eng.user_inputs.size())) {
+                let uin: SourceInput = eng.user_inputs.at(cast<u64>(ui)).some;
+                if (string_length(uin.source) > 0) {
+                    inputs.push(new SourceInput(uin.filename, uin.source));
+                }
+                ui = ui + 1;
+            }
+        }
+        inputs.push(new SourceInput("<meta_externs>", eng.meta_extern_decls()));
+        if (string_length(eng.meta_user_externs) > 0) {
+            inputs.push(new SourceInput("<meta_user_externs>", eng.meta_user_externs));
+        }
+        if (string_length(eng.meta_class_source) > 0) {
+            inputs.push(new SourceInput("<meta_classes>", eng.meta_class_source));
+        }
+        // NOTE: std/penguin/uniquename.penguin (#specializing-injected
+        // IUniqueMangleName impls) is deliberately NOT in the unit-B base
+        // sources. Including it (even only for __unique_name_* trampoline
+        // compiles) currently SEGFAULTS in the JIT'd trampoline execution —
+        // the injected impl's cross-module interaction with the live object is
+        // still broken (see the MetaMangleObjectListArg sentinel). Until that
+        // is fixed, object args on generic std types fail with a clean
+        // E_UNSUPPORTED at the gate instead of crashing.
+        inputs.push(new SourceInput("<unit_b>", unit_b_source));
+        return inputs;
+    }
+
+    // Compile unit B (parse -> bind -> IR -> LLVM IR), add the module to the
+    // JIT session, look up the function's canonical JIT entry symbol and store
+    // its pointer keyed by bmf.full_name (C2). Pushes an isolated host-context
+    // frame around the nested compile_sources and unconditionally pops it
+    // immediately after so unit A's host context is never clobbered on either
+    // success or error (C3).
+    fun compile_unit_b_and_register(mut this, bmf: BoundMetaFunctionDefinition, inputs: _utils.List<SourceInput>) -> bool {
+        let eng: mut MetaEngine = this.eng.some;
+        // ---- Step (c): compile unit B (parse -> bind) ----
+        let compiler: mut EmperorPenguinCompiler = new EmperorPenguinCompiler();
+        compiler.verbose = eng.verbose;
+        // Unit B is the compiler's own meta machinery: top-level helpers of the
+        // base sources (arg_as_bound_type etc.) are called by bare name from
+        // synthesized #funs — file namespaces would hide them.
+        compiler.top_level_in_global = true;
+        compiler.is_unit_b = true;
+        compiler.enable_coroutine = eng.host_coroutine;
+        // R4: pass loaded .penguin-lib shipped instances and libmeta docs to
+        // unit B's nested compiler so lib symbols declare-not-define cleanly.
+        let lii: mut i64 = 0;
+        while (lii < cast<i64>(eng.meta_lib_instances.size())) {
+            compiler.lib_instances.push(eng.meta_lib_instances.at(cast<u64>(lii)).some);
+            lii = lii + 1;
+        }
+        if (eng.meta_use_direct_libmeta) {
+            let mdi: mut i64 = 0;
+            while (mdi < cast<i64>(eng.meta_lib_docs.size())) {
+                compiler.prebuilt_lib_metas.push(eng.meta_lib_docs.at(cast<u64>(mdi)).some);
+                mdi = mdi + 1;
+            }
+        }
+        // C3: isolate unit B's nested SemanticModel.seed_meta_engine onto its
+        // own stack frame and ALWAYS pop immediately after compile_sources,
+        // before any error return.
+        push_empty_host_context();
+        let unit_b: mut BoundCompilationUnit = compiler.compile_sources(inputs);
+        pop_host_context();
+
+        if (unit_b.has_errors()) {
+            __builtin.eprintln("MetaEngine ERROR: unit B compilation failed for '" + bmf.full_name + "':");
+            let ei: mut i64 = 0;
+            while (ei < cast<i64>(unit_b.errors.size())) {
+                let err: SemanticError = unit_b.errors.at(cast<u64>(ei)).some;
+                __builtin.eprintln("  " + err.message);
+                ei = ei + 1;
+            }
+            return false;
+        }
+
+        // ---- Step (d): IR generation and LLVM IR emission ----
+        let generator: mut IRGenerator = new IRGenerator();
+        generator.verbose = eng.verbose;
+        let module: IRModule = generator.generate(unit_b);
+
+        let emitter: mut LLVMEmitter = new LLVMEmitter();
+        emitter.verbose = eng.verbose;
+        // R4: unit B JIT mode — emit `external global` for lib globals, suppress
+        // `@main`, and emit `@__penguin_lib_init_<lib>` / `@__penguin_local_init_<tag>`.
+        eng.jit_module_seq = eng.jit_module_seq + 1;
+        let module_tag: string = sanitize_jit_ident(bmf.full_name) + "_" + cast<string>(eng.jit_module_seq);
+        emitter.is_jit_module = true;
+        emitter.jit_module_tag = module_tag;
+        let llvm_ir: string = emitter.lower(module, unit_b);
+
+        // Debug output: write the emitted LLVM IR to /tmp/unit_b.ll when
+        // verbose >= 2 so we can inspect what the JIT receives.
+        if (eng.verbose >= 2) {
+            _utils.file_write_text("/tmp/unit_b.ll", llvm_ir);
+        }
+
+        // ---- Step (e): JIT compile the module and look up the function ----
+        eng.init();
+        let module_name: string = "unit_b_" + eng.meta_sanitize(bmf.full_name);
+        let add_result: i32 = __builtin.penguin_jit_add_module(eng.jit_ctx, module_name, llvm_ir);
+        if (add_result != 0) {
+            let err: string = __builtin.penguin_jit_get_error();
+            __builtin.eprintln("MetaEngine ERROR: penguin_jit_add_module('" + module_name + "') failed: " + err);
+            return false;
+        }
+
+        // R4: run per-lib and local idempotent global initializers + GC root
+        // registrations once per session (deps-first for libs; libs already
+        // resident in the host process were pre-marked initialized by MetaSession).
+        let sess: mut MetaSession = eng.session.some;
+        let il: mut i64 = 0;
+        while (il < cast<i64>(eng.meta_lib_names.size())) {
+            let lname: string = eng.meta_lib_names.at(cast<u64>(il)).some;
+            if (!sess.is_lib_initialized(lname)) {
+                let emitted_for_lib: mut bool = false;
+                let ei2: mut i64 = 0;
+                while (ei2 < cast<i64>(emitter.emitted_jit_lib_inits.size())) {
+                    if (emitter.emitted_jit_lib_inits.at(cast<u64>(ei2)).some == lname) {
+                        emitted_for_lib = true;
+                    }
+                    ei2 = ei2 + 1;
+                }
+                if (emitted_for_lib) {
+                    let lib_init_sym: string = "__penguin_lib_init_" + sanitize_jit_ident(lname);
+                    let lib_init_ptr: u64 = __builtin.penguin_jit_lookup(eng.jit_ctx, lib_init_sym);
+                    if (lib_init_ptr != 0) {
+                        let _ = __builtin.penguin_jit_call_i64_0(lib_init_ptr);
+                        if (eng.verbose >= 1) {
+                            __builtin.eprintln("[MetaEngine] Initialized .penguin-lib globals: " + lname + " (" + lib_init_sym + ")");
+                        }
+                    }
+                }
+                sess.mark_lib_initialized(lname);
+            }
+            il = il + 1;
+        }
+        if (emitter.emitted_jit_local_init && !sess.local_globals_initialized) {
+            let local_init_sym: string = "__penguin_local_init_" + module_tag;
+            let local_init_ptr: u64 = __builtin.penguin_jit_lookup(eng.jit_ctx, local_init_sym);
+            if (local_init_ptr != 0) {
+                let _ = __builtin.penguin_jit_call_i64_0(local_init_ptr);
+                if (eng.verbose >= 1) {
+                    __builtin.eprintln("[MetaEngine] Initialized local unit-B globals (" + local_init_sym + ")");
+                }
+            }
+            sess.local_globals_initialized = true;
+        }
+
+        let entry_sym: string = eng.jit_entry_symbol(bmf);
+        let fn_ptr: u64 = __builtin.penguin_jit_lookup(eng.jit_ctx, entry_sym);
+        if (fn_ptr == 0) {
+            let err: string = __builtin.penguin_jit_get_error();
+            __builtin.eprintln("MetaEngine ERROR: penguin_jit_lookup('" + entry_sym + "') failed: " + err);
+            return false;
+        }
+
+        // Key compiled pointer registry by canonical full_name (C2).
+        eng.compiled_names.push(bmf.full_name);
+        eng.compiled_ptrs.push(fn_ptr);
+
+        if (eng.verbose >= 1) {
+            __builtin.eprintln("[MetaEngine] JIT compiled '" + bmf.full_name + "' (" + entry_sym + ") -> ptr " + cast<string>(fn_ptr));
+        }
+
+        // R6-1 (P1): batch-register every sibling #fun synthesized into this
+        // same unit-B module so subsequent #fun calls in the same session reuse
+        // the already-materialized JIT entry without rebuilding unit B.
+        let sbi: mut i64 = 0;
+        while (sbi < cast<i64>(eng.all_meta_function_defs.size())) {
+            let other: BoundMetaFunctionDefinition = eng.all_meta_function_defs.at(cast<u64>(sbi)).some;
+            if (other.full_name != bmf.full_name && eng.find_ptr(other.full_name) == 0) {
+                let other_sym: string = eng.jit_entry_symbol(other);
+                let other_ptr: u64 = __builtin.penguin_jit_lookup(eng.jit_ctx, other_sym);
+                if (other_ptr != 0) {
+                    eng.compiled_names.push(other.full_name);
+                    eng.compiled_ptrs.push(other_ptr);
+                    if (eng.verbose >= 1) {
+                        __builtin.eprintln("[MetaEngine] JIT batch-registered sibling '" + other.full_name + "' (" + other_sym + ") -> ptr " + cast<string>(other_ptr));
+                    }
+                }
+            }
+            sbi = sbi + 1;
+        }
+        return true;
+    }
+}
+
+}

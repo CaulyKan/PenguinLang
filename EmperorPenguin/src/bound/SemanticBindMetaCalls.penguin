@@ -43,7 +43,7 @@ class BindMetaCallsPass {
         // and not a handled intrinsic has no splice and no lowering —
         // reporting beats the silent no-op a plain BoundMetaCallExpression
         // would get downstream.
-        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function(expr.func_name);
+        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function_in_scope(expr.func_name, scope);
         if (bmf_opt.is_none()) {
             // Unit A only: unit B's rewrite_meta_call_dispatch documents
             // "unknown -> passthrough" for its own meta-land reasons.
@@ -82,20 +82,16 @@ class BindMetaCallsPass {
             return new Option<mut BoundExpression>.none();
         }
         let args: _utils.List<i64> = args_opt.some;
+        // A function-typed return (`-> fun<...>`) cannot cross the meta
+        // boundary; reject before invoking the JIT caller-stub.
+        if (bmf.return_type.is_some() && bmf.return_type.some.is_function_type) {
+            this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + bmf.name + "' returns a function type; function values cannot be spliced into runtime code; call it inside another #fun instead", expr.location);
+            return new Option<mut BoundExpression>.none();
+        }
         let result_i64: mut i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args);
         let ret_kind: mut string = "";
         if (bmf.return_type.is_some()) {
             ret_kind = bmf.return_type.some.name;
-        }
-        // A function-typed return (`-> fun<...>` parses with is_function_type
-        // and an EMPTY name, so the reference-return guard below never fires
-        // for it — the value would fall through to the integer-literal splice
-        // and emit the fun object's compile-time address as a number. Treat it
-        // exactly like a reference return: fun values cannot cross the meta
-        // boundary.
-        if (bmf.return_type.is_some() && bmf.return_type.some.is_function_type) {
-            this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + bmf.name + "' returns a function type; function values cannot be spliced into runtime code; call it inside another #fun instead", expr.location);
-            return new Option<mut BoundExpression>.none();
         }
         if (ret_kind == "ast") {
             let node_opt: Option<mut Expression> = this.model.some.meta_engine.get_ast_expression(cast<u64>(result_i64));
@@ -106,10 +102,11 @@ class BindMetaCallsPass {
             return new Option<mut BoundExpression>.none();
         }
         if (ret_kind == "string") {
-            // Phase 5: the caller-stub stored the #fun's returned string into the
-            // host global active_string_result (returning i64 0). Splice it as a
-            // string literal. (Simple strings only — no quote/escape handling.)
-            let s: string = penguin_meta_get_string_result();
+            // C1: caller-stub registered the returned string in MetaRegistry
+            // and returned its unique 1-based handle directly.
+            let s_opt: Option<string> = this.model.some.meta_engine.get_string_value(cast<u64>(result_i64));
+            let s: mut string = "";
+            if (s_opt.is_some()) { s = s_opt.some; }
             let bt: mut BoundType = this.model.some.type_registry.resolve_type("string").some;
             let lit: mut BoundLiteralExpression = new BoundLiteralExpression("\"" + s + "\"", bt, new LiteralKind.StringLiteral());
             return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
@@ -129,11 +126,11 @@ class BindMetaCallsPass {
             return new Option<mut BoundExpression>.some(new BoundExpression.literal(lit));
         }
         if (ret_kind == "double" || ret_kind == "f64" || ret_kind == "float" || ret_kind == "f32") {
-            // M6: the caller-stub stored the #fun's returned double into the host
-            // global active_double_result (returning i64 0). Splice it as a double
-            // (f64) literal. Format via cast<string> (VM: DoubleValue.ToString,
-            // native: %g) — the value text is a valid LLVM double constant.
-            let d: f64 = penguin_meta_get_double_result();
+            // C1: caller-stub registered the returned double in MetaRegistry
+            // and returned its unique 1-based handle directly.
+            let d_opt: Option<f64> = this.model.some.meta_engine.get_double_value(cast<u64>(result_i64));
+            let d: mut f64 = 0.0;
+            if (d_opt.is_some()) { d = d_opt.some; }
             let bt: mut BoundType = this.model.some.type_registry.resolve_type("double").some;
             let text: string = cast<string>(d);
             let lit: mut BoundLiteralExpression = new BoundLiteralExpression(text, bt, new LiteralKind.FloatLiteral());
@@ -165,7 +162,7 @@ class BindMetaCallsPass {
         if (let call := d.call.some) {
             if (call is Expression.meta_call) {
                 let mc: mut MetaCallExpression = call.meta_call;
-                let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function(mc.func_name);
+                let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function_in_ns(mc.func_name, this.model.some.meta_rewriter.current_rewrite_ns);
                 if (let bmf := bmf_opt.some) {
                     this.model.some.meta_rewriter.seed_meta_engine();
                     let args_opt: Option<_utils.List<i64>> = this.bind_meta_args(mc, bmf, this.model.some.global_scope);
@@ -640,15 +637,106 @@ class BindMetaCallsPass {
     }
 
 
-    fun find_meta_function(this, name: string) -> Option<BoundMetaFunctionDefinition> {
+    // C2: exact lookup by canonical full_name (`"ns_a.helper"` or `"helper"`).
+    fun find_meta_function_by_full_name(this, full_name: string) -> Option<BoundMetaFunctionDefinition> {
         let i: mut i64 = 0;
         while (i < cast<i64>(this.model.some.meta_function_defs.size())) {
-            if (this.model.some.meta_function_defs.at(cast<u64>(i)).some.name == name) {
-                return new Option<BoundMetaFunctionDefinition>.some(this.model.some.meta_function_defs.at(cast<u64>(i)).some);
+            let mf: BoundMetaFunctionDefinition = this.model.some.meta_function_defs.at(cast<u64>(i)).some;
+            if (mf.full_name == full_name) {
+                return new Option<BoundMetaFunctionDefinition>.some(mf);
             }
             i = i + 1;
         }
         return new Option<BoundMetaFunctionDefinition>.none();
+    }
+
+    // C2: namespace-aware #fun lookup given an enclosing dotted namespace path
+    // (used during pre-pass def splicing before BoundScopes exist):
+    //   1. Exact qualified match when `name` contains '.'
+    //   2. Enclosing namespace prefixes from deepest to shallowest (`a.b` -> `a`)
+    //   3. Top-level exact match (`full_name == name`)
+    //   4. Bare short-name fallback (`bmf.name == name`)
+    fun find_meta_function_in_ns(this, name: string, ns: string) -> Option<BoundMetaFunctionDefinition> {
+        if (string_find(name, ".") >= 0) {
+            let exact: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(name);
+            if (exact.is_some()) { return exact; }
+        }
+        let cur_ns: mut string = ns;
+        while (string_length(cur_ns) > 0) {
+            let cand: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(cur_ns + "." + name);
+            if (cand.is_some()) { return cand; }
+            // Strip last `.segment` to walk up enclosing namespaces.
+            let last_dot: mut i64 = -1;
+            let p: mut i64 = string_find(cur_ns, ".");
+            while (p >= 0) {
+                last_dot = p;
+                p = string_find_from(cur_ns, ".", p + 1);
+            }
+            if (last_dot < 0) {
+                cur_ns = "";
+            } else {
+                cur_ns = string_substring(cur_ns, 0, last_dot);
+            }
+        }
+        let top: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(name);
+        if (top.is_some()) { return top; }
+        let i: mut i64 = 0;
+        while (i < cast<i64>(this.model.some.meta_function_defs.size())) {
+            let mf: BoundMetaFunctionDefinition = this.model.some.meta_function_defs.at(cast<u64>(i)).some;
+            if (mf.name == name) {
+                return new Option<BoundMetaFunctionDefinition>.some(mf);
+            }
+            i = i + 1;
+        }
+        return new Option<BoundMetaFunctionDefinition>.none();
+    }
+
+    // C2: namespace- and `using`-aware #fun lookup from a BoundScope:
+    //   1. Exact qualified match when `name` contains '.'
+    //   2. Enclosing user namespace prefixes from deepest to shallowest
+    //   3. `using` imported namespaces on `scope` and its ancestors
+    //   4. Top-level exact match (`full_name == name`)
+    //   5. Bare short-name fallback (`bmf.name == name`)
+    fun find_meta_function_in_scope(this, name: string, scope: mut BoundScope) -> Option<BoundMetaFunctionDefinition> {
+        if (string_find(name, ".") >= 0) {
+            let exact: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(name);
+            if (exact.is_some()) { return exact; }
+        }
+        let ns_path: string = scope_user_namespace_path(scope);
+        let cur_ns: mut string = ns_path;
+        while (string_length(cur_ns) > 0) {
+            let cand: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(cur_ns + "." + name);
+            if (cand.is_some()) { return cand; }
+            let last_dot: mut i64 = -1;
+            let p: mut i64 = string_find(cur_ns, ".");
+            while (p >= 0) {
+                last_dot = p;
+                p = string_find_from(cur_ns, ".", p + 1);
+            }
+            if (last_dot < 0) {
+                cur_ns = "";
+            } else {
+                cur_ns = string_substring(cur_ns, 0, last_dot);
+            }
+        }
+        // Check `using` imports on scope and ancestors.
+        let s: mut Option<mut BoundScope> = new Option<mut BoundScope>.some(scope);
+        while (s.is_some()) {
+            let sc: mut BoundScope = s.some;
+            let ii: mut i64 = 0;
+            while (ii < cast<i64>(sc.imported_namespaces.size())) {
+                let imp_ns: string = sc.imported_namespaces.at(cast<u64>(ii)).some;
+                let imp_cand: Option<BoundMetaFunctionDefinition> = this.find_meta_function_by_full_name(imp_ns + "." + name);
+                if (imp_cand.is_some()) { return imp_cand; }
+                ii = ii + 1;
+            }
+            s = sc.parent;
+        }
+        return this.find_meta_function_in_ns(name, "");
+    }
+
+    fun find_meta_function(this, name: string) -> Option<BoundMetaFunctionDefinition> {
+        return this.find_meta_function_in_ns(name, "");
     }
 
 
@@ -688,7 +776,7 @@ class BindMetaCallsPass {
         if (ts.meta_call.is_none()) { return new Option<mut BoundTypeArg>.none(); }
         if (!meta_runtime_available()) { return new Option<mut BoundTypeArg>.none(); }
         let mc: mut MetaCallExpression = ts.meta_call.some;
-        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function(mc.func_name);
+        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.find_meta_function_in_scope(mc.func_name, scope);
         if (bmf_opt.is_none()) { return new Option<mut BoundTypeArg>.none(); }
         let bmf: BoundMetaFunctionDefinition = bmf_opt.some;
         // Discriminate by the DECLARED return type: `type` -> the req2 type path
@@ -824,8 +912,10 @@ class BindMetaCallsPass {
             }
             let un_args: mut _utils.List<i64> = new _utils.List<i64>();
             un_args.push(result);
-            let _un_ignored: i64 = this.model.some.meta_engine.call_meta_function_stub(un_bmf.some, un_args);
-            let unique_name: string = penguin_meta_get_string_result();
+            let un_handle: i64 = this.model.some.meta_engine.call_meta_function_stub(un_bmf.some, un_args);
+            let un_opt: Option<string> = this.model.some.meta_engine.get_string_value(cast<u64>(un_handle));
+            let unique_name: mut string = "";
+            if (un_opt.is_some()) { unique_name = un_opt.some; }
             if (string_length(unique_name) == 0) {
                 this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "object template argument '#" + mc.func_name + "()' returns '" + ret_name + "': its IUniqueMangleName impl is not callable from the meta runtime (only stdlib class-body impls, e.g. StringBuilder, can name object args)", mc.location);
                 return new Option<mut BoundTypeArg>.some(make_int_value_arg(result));
@@ -979,11 +1069,17 @@ class BindMetaCallsPass {
             }
             ai = ai + 1;
         }
-        // Side-channel: the real BoundTypeArgs for the responder.
-        penguin_meta_set_specialize_args(type_name, args);
-        // JIT-call _template_X (lazily compiled; body calls penguin_meta_specialize).
-        let _ignored: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf_opt.some, tokens);
-        let bt: mut BoundType = penguin_meta_get_type_result();
+        // Push specialize frame onto the stack (C1: nested specialize safe).
+        penguin_meta_push_specialize_args(type_name, args);
+        // JIT-call _template_X (lazily compiled; body calls penguin_meta_specialize
+        // and the caller-stub returns a 1-based MetaRegistry type handle).
+        let type_handle: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf_opt.some, tokens);
+        penguin_meta_pop_specialize_args();
+        let bt_opt: Option<mut BoundType> = this.model.some.meta_engine.get_registered_type(type_handle);
+        if (bt_opt.is_none()) {
+            return new Option<mut BoundType>.none();
+        }
+        let bt: mut BoundType = bt_opt.some;
         if (bt.type_definition.is_none() && (bt.kind is TypeKind.PrimitiveKind) && (bt.primitive is PrimitiveType.VoidType)) {
             return new Option<mut BoundType>.none();
         }

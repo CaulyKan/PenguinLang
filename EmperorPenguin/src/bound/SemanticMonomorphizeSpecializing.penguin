@@ -124,12 +124,18 @@ class MonoSpecializing {
             args.push(arg_val);
             ai = ai + 1;
         }
-        owner.model.some.meta_engine.specializing_active_slots = new _utils.List<i64>();
+        // C1: save/restore specializing_active_slots around the callback so a
+        // nested specialization triggered inside the callback cannot clobber
+        // the outer callback's activated slots.
+        let saved_slots: mut _utils.List<i64> = owner.model.some.meta_engine.specializing_active_slots;
+        let active_slots: mut _utils.List<i64> = new _utils.List<i64>();
+        owner.model.some.meta_engine.specializing_active_slots = active_slots;
         owner.model.some.meta_engine.call_meta_function_stub(block.bmf, args);
+        owner.model.some.meta_engine.specializing_active_slots = saved_slots;
         // Inject every activated impl slot.
         let si: mut i64 = 0;
-        while (si < cast<i64>(owner.model.some.meta_engine.specializing_active_slots.size())) {
-            let slot: i64 = owner.model.some.meta_engine.specializing_active_slots.at(cast<u64>(si)).some;
+        while (si < cast<i64>(active_slots.size())) {
+            let slot: i64 = active_slots.at(cast<u64>(si)).some;
             if (slot >= 0 && slot < cast<i64>(block.impl_fragments.size())) {
                 let frag: mut Definition = block.impl_fragments.at(cast<u64>(slot)).some;
                 if (frag is Definition.impl_def) {

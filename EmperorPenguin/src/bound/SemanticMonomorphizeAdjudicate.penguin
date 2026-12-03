@@ -257,6 +257,12 @@ class MonoAdjudicate {
             if (owner.model.some.build_scopes_pass.is_shipped_instance(resolved_def)) {
                 if (owner.specialize.specialization_template_is_lib_sourced(resolved_def, result)) {
                     owner.model.some.build_scopes_pass.mark_lib_export(resolved_def);
+                } else if (owner.model.some.is_unit_b) {
+                    // R4: unit B compiles base_meta_sources() locally (not
+                    // is_lib_source). When a loaded compiler lib (e.g.
+                    // libemperorpenguin) also ships a specialization of a base
+                    // template, compile it locally in unit B instead of
+                    // reporting E_DUPLICATE_SYMBOL.
                 } else {
                     owner.model.some.report_error(new ErrorCode.E_DUPLICATE_SYMBOL(),
                         "specialization '" + owner.specialize.spec_full_name(resolved_def) + "' collides with an instance shipped by a loaded .penguin-lib, but its template is not provided by that lib (the lib metadata lists the instance without shipping the template source); redefining it is not supported",

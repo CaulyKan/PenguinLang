@@ -1,0 +1,155 @@
+namespace emperor {
+
+// MetaTypes — pure data types shared by the meta modules (batch R2: unified
+// MetaValue enum + MetaRegistry 1-based handle table replacing the old
+// parallel string/double/object/AST registries and global return channels).
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+
+// Unified compile-time value model (S5 / C1). Every meta value crossing the
+// host <-> JIT boundary (type/string/double/object/AST/definition/group) is
+// stored as a single MetaValue entry in MetaRegistry under a 1-based handle.
+enum MetaValue {
+    int_val: i64;
+    bool_val: bool;
+    double_val: f64;
+    string_val: string;
+    type_val: mut BoundType;
+    ast_val: mut Expression;
+    def_val: mut Definition;
+    def_group_val: _utils.List<mut Definition>;
+    object_val: __builtin.IReferenceType;
+    none_val;
+}
+
+// Unified 1-based handle registry (S5 / C1). Storing every live reference
+// (BoundType, string, Expression, Definition, IReferenceType) inside a single
+// List<MetaValue> keeps all registered objects GC-traced precisely without
+// pins, and lets caller-stubs return a unique handle (i64) directly instead of
+// writing to shared module-level return globals (re-entrancy safe).
+class MetaRegistry {
+    values: mut _utils.List<MetaValue> = new _utils.List<MetaValue>();
+
+    fun register(mut this, val: MetaValue) -> i64 {
+        this.values.push(val);
+        return cast<i64>(this.values.size());
+    }
+
+    fun get(this, handle: i64) -> MetaValue {
+        if (handle >= 1) {
+            if (handle <= cast<i64>(this.values.size())) {
+                return this.values.at(cast<u64>(handle - 1)).some;
+            }
+        }
+        return new MetaValue.none_val();
+    }
+
+    fun register_string(mut this, val: string) -> i64 {
+        return this.register(new MetaValue.string_val(val));
+    }
+
+    fun get_string(this, handle: i64) -> Option<string> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.string_val) {
+            return new Option<string>.some(mv.string_val);
+        }
+        return new Option<string>.none();
+    }
+
+    fun register_double(mut this, val: f64) -> i64 {
+        return this.register(new MetaValue.double_val(val));
+    }
+
+    fun get_double(this, handle: i64) -> Option<f64> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.double_val) {
+            return new Option<f64>.some(mv.double_val);
+        }
+        return new Option<f64>.none();
+    }
+
+    fun register_type(mut this, bt: mut BoundType) -> i64 {
+        return this.register(new MetaValue.type_val(bt));
+    }
+
+    fun get_type(this, handle: i64) -> mut Option<mut BoundType> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.type_val) {
+            return new Option<mut BoundType>.some(mv.type_val);
+        }
+        return new Option<mut BoundType>.none();
+    }
+
+    fun register_object(mut this, obj: __builtin.IReferenceType) -> i64 {
+        return this.register(new MetaValue.object_val(obj));
+    }
+
+    fun get_object(this, handle: i64) -> __builtin.IReferenceType {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.object_val) {
+            return mv.object_val;
+        }
+        // Unreachable after throw (sjlj jump); the trailing return only
+        // satisfies control-flow validation.
+        __builtin.__throw_runtime_error("MetaEngine: invalid object handle " + cast<string>(handle), 1);
+        return this.values.at(cast<u64>(0)).some.object_val;
+    }
+
+    fun register_ast_expression(mut this, expr: mut Expression) -> i64 {
+        return this.register(new MetaValue.ast_val(expr));
+    }
+
+    fun get_ast_expression(this, handle: i64) -> mut Option<mut Expression> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.ast_val) {
+            return new Option<mut Expression>.some(mv.ast_val);
+        }
+        return new Option<mut Expression>.none();
+    }
+
+    fun register_ast_definition(mut this, def: mut Definition) -> i64 {
+        return this.register(new MetaValue.def_val(def));
+    }
+
+    fun get_ast_definition(this, handle: i64) -> mut Option<mut Definition> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.def_val) {
+            return new Option<mut Definition>.some(mv.def_val);
+        }
+        // A multi-definition group used where a single definition is expected
+        // resolves to its FIRST element (matching historical AstToken rules).
+        if (mv is MetaValue.def_group_val) {
+            if (cast<i64>(mv.def_group_val.size()) >= 1) {
+                return new Option<mut Definition>.some(mv.def_group_val.at(cast<u64>(0)).some);
+            }
+        }
+        return new Option<mut Definition>.none();
+    }
+
+    fun register_ast_definition_group(mut this, defs: _utils.List<mut Definition>) -> i64 {
+        let copy: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+        let i: mut i64 = 0;
+        while (i < cast<i64>(defs.size())) {
+            copy.push(defs.at(cast<u64>(i)).some);
+            i = i + 1;
+        }
+        return this.register(new MetaValue.def_group_val(copy));
+    }
+
+    fun get_ast_definition_list(this, handle: i64) -> Option<_utils.List<mut Definition>> {
+        let mv: MetaValue = this.get(handle);
+        if (mv is MetaValue.def_group_val) {
+            return new Option<_utils.List<mut Definition>>.some(mv.def_group_val);
+        }
+        if (mv is MetaValue.def_val) {
+            let single: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
+            single.push(mv.def_val);
+            return new Option<_utils.List<mut Definition>>.some(single);
+        }
+        return new Option<_utils.List<mut Definition>>.none();
+    }
+}
+
+}

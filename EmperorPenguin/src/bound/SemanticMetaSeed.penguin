@@ -1,0 +1,471 @@
+// Meta seeding — the whole-seed fingerprint + MetaEngine seed/cache concern,
+// split out of SemanticMetaRewrite.penguin in batch R1 (meta-engine refactor;
+// bodies moved verbatim, zero behavior change). MetaRewriter.seed_meta_engine
+// stays as the entry point (a thin forwarder onto MetaSeeder below) so the
+// call sites (run_prepass, SemanticBindMetaCalls, SemanticMonomorphizeSpecializing)
+// are unchanged.
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+namespace emperor {
+
+// ── Batch 5: seed fingerprint machinery (redesign §7) ─────────────────────
+//
+// MetaSeedFp: two independent djb2-family chains (x33 and x129, both masked
+// to 30 bits) folded over every fingerprint component. The composite key
+// "fp<h1>-<h2>" carries ~60 bits — a false HIT (identical key for different
+// seeds = a stale seed = a wrong compile) needs a simultaneous collision in
+// BOTH chains. PenguinLang has no closures, so the accumulator is a class.
+
+// h1/h2 follow the receiver (Auto): updated only inside the mut-this
+// fold/section methods through plain assignments; the accumulator is held
+// in a mut local by compute_meta_seed_fingerprint, and key() only reads.
+class MetaSeedFp {
+    h1: i64 = 5381;
+    h2: i64 = 97;
+    // Batch 5 debug: verbose >= 2 prints the running key per section so a
+    // false MISS between two compilations of the same inputs is attributable
+    // to its component (flip -vv on both runs and diff the section keys).
+    trace_on: bool = false;
+    fun section(mut this, tag: string) {
+        if (this.trace_on) {
+            __builtin.eprintln("[MetaSeedFp] " + tag + " -> " + this.key());
+        }
+    }
+    // Fold one component into both chains. Callers pass a distinct tag per
+    // component group (length-prefixed by fold_part where a part could
+    // contain the "|" separator) so adjacent components cannot concatenate
+    // into equal strings.
+    fun fold(mut this, s: string) {
+        let v1: mut i64 = this.h1;
+        let n: i64 = string_length(s);
+        let i: mut i64 = 0;
+        while (i < n) {
+            v1 = ((__builtin.lshift(v1, 5) + v1 + string_char_code_at(s, i)) & 1073741823);
+            i = i + 1;
+        }
+        this.h1 = v1;
+        let v2: mut i64 = this.h2;
+        let j: mut i64 = 0;
+        while (j < n) {
+            v2 = ((__builtin.lshift(v2, 7) + v2 + string_char_code_at(s, j)) & 1073741823);
+            j = j + 1;
+        }
+        this.h2 = v2;
+    }
+    // Length-prefixed part fold: "len:part" — unambiguous concatenation.
+    // Debug: with trace_on, every folded part is echoed (truncated) so a
+    // component divergence between two compilations is attributable to the
+    // exact part.
+    fun fold_part(mut this, s: string) {
+        this.fold(cast<string>(string_length(s)) + ":" + s);
+    }
+    fun key(this) -> string {
+        return "fp" + cast<string>(this.h1) + "-" + cast<string>(this.h2);
+    }
+}
+
+// The seed-relevant text of one #fun: everything compile_meta_function's
+// synthesis consumes from the BoundMetaFunctionDefinition — name, namespace
+// wrap inputs (enclosing_ns + file usings + defining file, which selects the
+// define view at synthesis time), parameter kinds + declared static types,
+// return type, and the RAW body (meta calls intact: their #defined folds are
+// covered separately by the define-store components, so the raw text is the
+// order-independent part).
+fun meta_fun_seed_text(bmf: BoundMetaFunctionDefinition) -> string {
+    let sb: mut StringBuilder = new StringBuilder();
+    sb.append(cast<string>(string_length(bmf.name)));
+    sb.append(":");
+    sb.append(bmf.name);
+    sb.append("|ns:");
+    sb.append(cast<string>(string_length(bmf.enclosing_ns)));
+    sb.append(":");
+    sb.append(bmf.enclosing_ns);
+    sb.append("|usings:");
+    sb.append(cast<string>(bmf.file_usings.size()));
+    let ui: mut i64 = 0;
+    while (ui < cast<i64>(bmf.file_usings.size())) {
+        let u: string = bmf.file_usings.at(cast<u64>(ui)).some;
+        sb.append(cast<string>(string_length(u)));
+        sb.append(":");
+        sb.append(u);
+        ui = ui + 1;
+    }
+    sb.append("|file:");
+    let fname: string = bmf.location.filename;
+    sb.append(cast<string>(string_length(fname)));
+    sb.append(":");
+    sb.append(fname);
+    sb.append("|params:");
+    sb.append(cast<string>(bmf.parameters.size()));
+    let pi: mut i64 = 0;
+    while (pi < cast<i64>(bmf.parameters.size())) {
+        let mp: MetaParameter = bmf.parameters.at(cast<u64>(pi)).some;
+        sb.append(cast<string>(string_length(mp.name)));
+        sb.append(":");
+        sb.append(mp.name);
+        sb.append("/");
+        sb.append(cast<string>(string_length(mp.kind)));
+        sb.append(":");
+        sb.append(mp.kind);
+        sb.append("/");
+        if (mp.param_type.is_some()) {
+            let pt: string = mp.param_type.some.build_text();
+            sb.append(cast<string>(string_length(pt)));
+            sb.append(":");
+            sb.append(pt);
+        } else {
+            sb.append("0:-");
+        }
+        pi = pi + 1;
+    }
+    sb.append("|ret:");
+    if (bmf.return_type.is_some()) {
+        let rt: string = bmf.return_type.some.build_text();
+        sb.append(cast<string>(string_length(rt)));
+        sb.append(":");
+        sb.append(rt);
+    } else {
+        sb.append("0:-");
+    }
+    sb.append("|body:");
+    if (bmf.body.is_some()) {
+        let bt: string = bmf.body.some.build_text();
+        sb.append(cast<string>(string_length(bt)));
+        sb.append(":");
+        sb.append(bt);
+    } else {
+        sb.append("0:-");
+    }
+    return sb.to_string();
+}
+
+// MetaSeeder — the seed/fingerprint collaborator of MetaRewriter (batch R1
+// split): owns compute_meta_seed_fingerprint, seed_meta_engine,
+// seed_fresh_meta_engine and adopt_cached_meta_engine.
+class MetaSeeder {
+    // Back-reference to the owning rewriter (the src/llvm & src/bound
+    // pass-class collaborator pattern: `.none()`哑默认 + 构造函数
+    // `.some(owner)` 赋值, 破除 MetaRewriter <-> 本协作类的类环; wired in
+    // MetaRewriter.new).
+    // interior: mutable back-link — seeding WRITES the model's meta_engine
+    // and its fields through it; the canonical pattern.
+    owner: !mut Option<mut MetaRewriter> = new Option<mut MetaRewriter>.none();
+
+    fun new(mut this, owner: mut MetaRewriter) {
+        this.owner = new Option<mut MetaRewriter>.some(owner);
+    }
+
+    // ── Batch 5: the whole-seed fingerprint (redesign §7) ─────────────────
+    //
+    // hash(全部种子源文本 ⊕ 全部 #fun 文本 ⊕ 全部 #class build_text ⊕
+    // --meta-src 集 ⊕ host_coroutine flag ⊕ extern 声明面) plus the
+    // define-store state (seed-time CLI seeds + every collected #define raw
+    // text) — the seventh component the spec's "指纹必须保守完整" demands:
+    // defines feed #defined folds inside #fun bodies at unit-B synthesis
+    // time, so a define change with an unchanged #fun set MUST still swap
+    // the seed. Any single component change ⇒ different key ⇒ memo MISS ⇒
+    // fresh unit B. A missing component would be a stale-seed bug (wrong
+    // compile), so when in doubt: fold it in.
+    fun compute_meta_seed_fingerprint(this) -> string {
+        let m: mut SemanticModel = this.owner.some.model.some;
+        let fp: mut MetaSeedFp = new MetaSeedFp();
+        fp.fold("MSFP-V1");
+        // (1) the fixed base source set — same shared path list unit B
+        // compiles (base_meta_source_rel_paths; one list, no drift).
+        fp.trace_on = m.verbose >= 2;
+        let paths: mut _utils.List<string> = base_meta_source_rel_paths();
+        fp.fold("base:");
+        fp.section("base");
+        fp.fold_part(cast<string>(paths.size()));
+        let bi: mut i64 = 0;
+        while (bi < cast<i64>(paths.size())) {
+            let rel: string = paths.at(cast<u64>(bi)).some;
+            fp.fold_part(rel);
+            fp.fold_part(read_compiler_source(rel));
+            bi = bi + 1;
+        }
+        // (2) conditional stdlib member of unit B: io.penguin (always included
+        // when readable in R4) + scheduler.penguin when --meta-src + coro.
+        fp.fold("io:");
+        fp.fold_part(read_compiler_source("EmperorPenguin/std/penguin/io.penguin"));
+        let with_user: bool = cast<i64>(m.meta_user_inputs.size()) > 0;
+        let coro: bool = m.enable_coroutine;
+        if (with_user && coro) {
+            fp.fold("sched:");
+            fp.fold_part(read_compiler_source("EmperorPenguin/std/penguin/scheduler.penguin"));
+        }
+        fp.section("sched");
+        // (3) every #fun text — the JIT set (meta_function_defs) AND the
+        // isolated template set (template_meta_function_defs: host-invoked
+        // gates route through the same engine; a _template_X body change
+        // must swap the seed too). Lazy per-static-type unique-name
+        // trampolines are name-derived (deterministic from the type
+        // spelling) and are name-keyed in the engine — no component needed.
+        fp.fold("funs:");
+        fp.fold_part(cast<string>(m.meta_function_defs.size()));
+        let fi: mut i64 = 0;
+        while (fi < cast<i64>(m.meta_function_defs.size())) {
+            fp.fold_part(meta_fun_seed_text(m.meta_function_defs.at(cast<u64>(fi)).some));
+            fi = fi + 1;
+        }
+        fp.fold("tfuns:");
+        fp.fold_part(cast<string>(m.template_meta_function_defs.size()));
+        let ti: mut i64 = 0;
+        while (ti < cast<i64>(m.template_meta_function_defs.size())) {
+            fp.fold_part(meta_fun_seed_text(m.template_meta_function_defs.at(cast<u64>(ti)).some));
+            ti = ti + 1;
+        }
+        fp.section("funs");
+        // (4) every #class build_text (the <meta_classes> unit-B input).
+        fp.fold("classes:");
+        fp.fold_part(cast<string>(m.meta_class_defs.size()));
+        let ci: mut i64 = 0;
+        while (ci < cast<i64>(m.meta_class_defs.size())) {
+            fp.fold_part(m.meta_class_defs.at(cast<u64>(ci)).some.build_text());
+            ci = ci + 1;
+        }
+        fp.section("classes");
+        // (5) the --meta-src set (verbatim user inputs, filename + content —
+        // the flag itself derives from the list being non-empty).
+        fp.fold("usersrc:");
+        if (with_user) { fp.fold_part("1"); } else { fp.fold_part("0"); }
+        fp.fold_part(cast<string>(m.meta_user_inputs.size()));
+        let ui: mut i64 = 0;
+        while (ui < cast<i64>(m.meta_user_inputs.size())) {
+            fp.fold_part(m.meta_user_inputs.at(cast<u64>(ui)).some.filename);
+            fp.fold_part(m.meta_user_inputs.at(cast<u64>(ui)).some.source);
+            ui = ui + 1;
+        }
+        fp.section("usersrc");
+        // (6) host_coroutine flag (forwarded to the unit-B compiler) and the
+        // extern declaration face (meta_extern_decls — the host-callback
+        // surface unit B compiles against; constant within one binary, folded
+        // anyway so a rebuilt compiler with a changed face cannot share keys).
+        fp.fold("coro:");
+        if (coro) { fp.fold_part("1"); } else { fp.fold_part("0"); }
+        fp.fold("externs:");
+        fp.fold_part(m.meta_engine.meta_extern_decls());
+        fp.section("externs");
+        // (7) define-store state: the seed-time store (CLI --define seeds,
+        // materialized per input file at compile_sources time) + every
+        // collected #define raw text (code defines land in the store only
+        // after seeding — their raw text is the conservative proxy).
+        fp.fold("store:");
+        fp.fold_part(cast<string>(m.meta_option_files.size()));
+        let si: mut i64 = 0;
+        while (si < cast<i64>(m.meta_option_files.size())) {
+            fp.fold_part(m.meta_option_files.at(cast<u64>(si)).some);
+            fp.fold_part(m.meta_option_keys.at(cast<u64>(si)).some);
+            if (si < cast<i64>(m.meta_option_values.size())) {
+                fp.fold_part(m.meta_option_values.at(cast<u64>(si)).some);
+            }
+            si = si + 1;
+        }
+        fp.section("store");
+        fp.fold("defines:");
+        fp.fold_part(cast<string>(m.meta_define_texts.size()));
+        let di: mut i64 = 0;
+        while (di < cast<i64>(m.meta_define_texts.size())) {
+            fp.fold_part(m.meta_define_texts.at(cast<u64>(di)).some);
+            di = di + 1;
+        }
+        fp.section("defines");
+        // (8) R4: loaded .penguin-lib state — name, .so path + file size,
+        // direct-vs-text mode, libmeta docs, verbatim sources, and shipped
+        // instances so rebuilding any .penguin-lib invalidates cached sessions.
+        fp.fold("metalibs:");
+        if (m.meta_use_direct_libmeta) { fp.fold_part("direct"); } else { fp.fold_part("text"); }
+        fp.fold_part(cast<string>(m.meta_lib_names.size()));
+        let mli: mut i64 = 0;
+        while (mli < cast<i64>(m.meta_lib_names.size())) {
+            fp.fold_part(m.meta_lib_names.at(cast<u64>(mli)).some);
+            if (mli < cast<i64>(m.meta_lib_so_paths.size())) {
+                let sp: string = m.meta_lib_so_paths.at(cast<u64>(mli)).some;
+                fp.fold_part(sp);
+                fp.fold_part(cast<string>(_utils.file_size(sp)));
+            }
+            mli = mli + 1;
+        }
+        fp.fold_part(cast<string>(m.meta_lib_docs.size()));
+        let mldi: mut i64 = 0;
+        while (mldi < cast<i64>(m.meta_lib_docs.size())) {
+            fp.fold_part(m.meta_lib_docs.at(cast<u64>(mldi)).some);
+            mldi = mldi + 1;
+        }
+        fp.fold_part(cast<string>(m.meta_lib_sources.size()));
+        let mlsi: mut i64 = 0;
+        while (mlsi < cast<i64>(m.meta_lib_sources.size())) {
+            let mlsrc: SourceInput = m.meta_lib_sources.at(cast<u64>(mlsi)).some;
+            fp.fold_part(mlsrc.filename);
+            fp.fold_part(mlsrc.lib_name);
+            fp.fold_part(mlsrc.source);
+            mlsi = mlsi + 1;
+        }
+        fp.fold_part(cast<string>(m.meta_lib_instances.size()));
+        let mlii: mut i64 = 0;
+        while (mlii < cast<i64>(m.meta_lib_instances.size())) {
+            fp.fold_part(m.meta_lib_instances.at(cast<u64>(mlii)).some);
+            mlii = mlii + 1;
+        }
+        fp.section("metalibs");
+        // (9) R5: native shared libraries (--meta-lib / meta-libs) + auto-
+        // collected user `extern fun` declarations (<meta_user_externs>).
+        fp.fold("nativelibs:");
+        fp.fold_part(cast<string>(m.meta_native_libs.size()));
+        let nli: mut i64 = 0;
+        while (nli < cast<i64>(m.meta_native_libs.size())) {
+            let np: string = m.meta_native_libs.at(cast<u64>(nli)).some;
+            fp.fold_part(np);
+            if (_utils.file_exists(np)) {
+                fp.fold_part(cast<string>(_utils.file_size(np)));
+            } else {
+                fp.fold_part("-1");
+            }
+            nli = nli + 1;
+        }
+        fp.section("nativelibs");
+        fp.fold("userexterns:");
+        fp.fold_part(m.meta_user_externs);
+        fp.section("userexterns");
+        return fp.key();
+    }
+
+    // Seed the JIT meta engine (the model's `meta_engine` field) once: wire the
+    // verbose flag, host type registry, global scope, AST definitions fallback,
+    // the full #fun set, the collected #class source, and register the engine in
+    // the module-global active_meta slot (plus the owner/active model back-refs).
+    //
+    // Batch 5 (redesign §7) — whole-seed memo: a NON-unit-B model first
+    // computes the conservative seed fingerprint (every unit-B input; see
+    // compute_meta_seed_fingerprint). A cache HIT adopts the cached engine
+    // WHOLE — JIT session, compiled #funs, caller-stubs — so no unit B
+    // pipeline runs; every per-model live reference is re-pointed at the
+    // current model first (the recon's dangling-risk list: owner_model,
+    // host_type_registry, global_scope, ast_definitions — without these the
+    // JIT'd bridges would resolve tokens against a dead model's objects).
+    // A MISS seeds fresh (the historical path) and caches the engine.
+    // Unit B's own nested model seeds plainly: its engine is short-lived and
+    // must never interact with the process cache.
+    fun seed_meta_engine(mut this) {
+        let m: mut SemanticModel = this.owner.some.model.some;
+        if (m.meta_engine_seeded) { return; }
+        m.meta_engine_seeded = true;
+        if (!m.is_unit_b) {
+            let fp: string = this.compute_meta_seed_fingerprint();
+            let cached: Option<MetaEngine> = meta_engine_cache_lookup(fp);
+            if (cached.is_some()) {
+                this.adopt_cached_meta_engine(cast<mut MetaEngine>(cached.some));
+                if (m.verbose >= 1) {
+                    __builtin.eprintln("[MetaEngine] seed memo HIT (" + fp + "): reusing whole seed (JIT session + compiled #funs), no unit B recompile");
+                }
+                m.trace("meta engine seeded from whole-seed memo (fingerprint " + fp + ")");
+                return;
+            }
+            this.seed_fresh_meta_engine();
+            meta_engine_cache_store(fp, m.meta_engine);
+            if (m.verbose >= 1) {
+                __builtin.eprintln("[MetaEngine] seed memo MISS (" + fp + "): fresh seed, engine cached");
+            }
+            return;
+        }
+        this.seed_fresh_meta_engine();
+    }
+
+    // The historical seed path (batch 5: extracted verbatim from the old
+    // seed_meta_engine body) — wires a FRESH engine from the model's state.
+    fun seed_fresh_meta_engine(mut this) {
+        let m: mut SemanticModel = this.owner.some.model.some;
+        m.meta_engine.verbose = m.verbose;
+        m.meta_engine.with_user_sources = cast<i64>(m.meta_user_inputs.size()) > 0;
+        m.meta_engine.user_inputs = m.meta_user_inputs;
+        m.meta_engine.host_coroutine = m.enable_coroutine;
+        m.meta_engine.meta_lib_sources = m.meta_lib_sources;
+        m.meta_engine.meta_lib_docs = m.meta_lib_docs;
+        m.meta_engine.meta_lib_instances = m.meta_lib_instances;
+        m.meta_engine.meta_lib_so_paths = m.meta_lib_so_paths;
+        m.meta_engine.meta_lib_names = m.meta_lib_names;
+        m.meta_engine.meta_native_libs = m.meta_native_libs;
+        m.meta_engine.meta_user_externs = m.meta_user_externs;
+        m.meta_engine.meta_use_direct_libmeta = m.meta_use_direct_libmeta;
+        m.meta_engine.host_type_registry = m.type_registry;
+        // Phase 6: give MetaEngine access to the global scope so it can resolve
+        // user-defined types (BoundTypeRegistry only knows primitives). It's a
+        // reference, populated by pass_build_scopes before reflection runs.
+        m.meta_engine.global_scope = new Option<mut BoundScope>.some(m.global_scope);
+        // R3b: AST definitions fallback — for reflection at def-splice time
+        // (before types are bound in global_scope).
+        m.meta_engine.ast_definitions = new Option<_utils.List<mut Definition>>.some(m.ast_definitions);
+        // req3+4: give the MetaEngine the full #fun set so a JIT-compiled #fun
+        // can synthesize the other #funs it calls into its unit B.
+        for (let mf in m.meta_function_defs) {
+            m.meta_engine.all_meta_function_defs.push(mf);
+        }
+        // Phase 6 v2: feed collected `#class` definitions (build_text) into unit B
+        // as the <meta_classes> source input, so #funs can use them.
+        let class_src: mut StringBuilder = new StringBuilder();
+        for (let mcd in m.meta_class_defs) {
+            class_src.append(mcd.build_text());
+            class_src.append("\n");
+        }
+        m.meta_engine.meta_class_source = class_src.to_string();
+        // C3: publish engine + model onto the host context stack top frame.
+        m.meta_engine.owner_model = new Option<mut SemanticModel>.some(m);
+        set_host_context(m.meta_engine, m);
+        m.trace("meta engine seeded: " + cast<string>(m.meta_function_defs.size()) + " meta function(s), " + cast<string>(m.template_meta_function_defs.size()) + " template function(s)");
+    }
+
+    // Batch 5: adopt a memo-hit engine for the CURRENT model. The fingerprint
+    // guarantees the reused unit-B inputs are identical, but every reference
+    // that points BACK into a model must be re-pointed here — the cached
+    // engine's previous owner may be gone (dangling owner_model /
+    // host_type_registry / global_scope / ast_definitions would resolve tokens
+    // against dead objects, and `t == #typeof(i32)` pointer identity would
+    // compare BoundType objects from a stale registry). The JIT-set member
+    // list is refreshed with the CURRENT model's bmf objects (texts identical
+    // by fingerprint — refreshing avoids pinning the previous model's AST),
+    // and per-compile transients are defensively reset.
+    fun adopt_cached_meta_engine(mut this, eng: mut MetaEngine) {
+        let m: mut SemanticModel = this.owner.some.model.some;
+        eng.verbose = m.verbose;
+        eng.with_user_sources = cast<i64>(m.meta_user_inputs.size()) > 0;
+        eng.user_inputs = m.meta_user_inputs;
+        eng.host_coroutine = m.enable_coroutine;
+        eng.meta_lib_sources = m.meta_lib_sources;
+        eng.meta_lib_docs = m.meta_lib_docs;
+        eng.meta_lib_instances = m.meta_lib_instances;
+        eng.meta_lib_so_paths = m.meta_lib_so_paths;
+        eng.meta_lib_names = m.meta_lib_names;
+        eng.meta_native_libs = m.meta_native_libs;
+        eng.meta_user_externs = m.meta_user_externs;
+        eng.meta_use_direct_libmeta = m.meta_use_direct_libmeta;
+        eng.host_type_registry = m.type_registry;
+        eng.global_scope = new Option<mut BoundScope>.some(m.global_scope);
+        eng.ast_definitions = new Option<_utils.List<mut Definition>>.some(m.ast_definitions);
+        eng.all_meta_function_defs = new _utils.List<BoundMetaFunctionDefinition>();
+        for (let mf in m.meta_function_defs) {
+            eng.all_meta_function_defs.push(mf);
+        }
+        let class_src: mut StringBuilder = new StringBuilder();
+        for (let mcd in m.meta_class_defs) {
+            class_src.append(mcd.build_text());
+            class_src.append("\n");
+        }
+        eng.meta_class_source = class_src.to_string();
+        // Per-compile transients: clear so a previous compile's leftovers
+        // can't leak into this one (push/pop pairing should have emptied
+        // them already; this is the defensive belt).
+        eng.current_scope_class_name = "";
+        while (cast<i64>(eng.compiling_meta_names.size()) > 0) { eng.compiling_meta_names.pop(); }
+        eng.specializing_active_slots = new _utils.List<i64>();
+        eng.option_view_file = "";
+        // Hand the engine to the model and publish it onto the host context
+        // stack top frame (C3).
+        m.meta_engine = eng;
+        eng.owner_model = new Option<mut SemanticModel>.some(m);
+        set_host_context(eng, m);
+    }
+}
+
+}

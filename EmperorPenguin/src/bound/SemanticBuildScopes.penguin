@@ -13,6 +13,11 @@ class BuildScopesPass {
     // interior: mutable model back-link — immut-this helpers read it
     // to reach the model's mutable state (the canonical back-link pattern).
     model: !mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
+    // R4 (unit B --libmeta=text overlap): true while binding defs from a
+    // `<libdecls:...>` pseudo-file in unit B so symbols already registered from
+    // base_meta_sources() are skipped (emitting an inert placeholder to keep
+    // unit.definitions[i] <-> result.definitions[i] index alignment).
+    skip_existing_in_scope: bool = false;
 
     fun new(mut this, model: mut SemanticModel) {
         this.model = new Option<mut SemanticModel>.some(model);
@@ -37,7 +42,16 @@ class BuildScopesPass {
             } else {
                 top_level_def_scope(def, result.global_scope)
             };
+            let in_lib_range: bool = def_index >= this.model.some.lib_def_start && def_index < this.model.some.lib_def_start + this.model.some.lib_def_count;
+            let saved_skip: bool = this.skip_existing_in_scope;
+            if (in_lib_range && this.model.some.is_unit_b) {
+                let dfile: string = ast_def_filename(def);
+                if (string_length(dfile) > 10 && string_substring(dfile, 0, 10) == "<libdecls:") {
+                    this.skip_existing_in_scope = true;
+                }
+            }
             let bound: Option<mut BoundDefinition> = this.bind_definition(def, bind_scope);
+            this.skip_existing_in_scope = saved_skip;
             if (let b := bound.some) {
                 // Dyn-lib: defs declared in a loaded .penguin-lib's embedded source
                 // are emitted as declarations (extern) linked to the lib, never
@@ -45,7 +59,7 @@ class BuildScopesPass {
                 // the first lib_def_count defs are lib defs — marked by index
                 // (GC-safe). Non-generic lib defs marked here; shipped generic
                 // instances are marked during pass_monomorphize.
-                if (def_index >= this.model.some.lib_def_start && def_index < this.model.some.lib_def_start + this.model.some.lib_def_count) {
+                if (in_lib_range) {
                     this.mark_lib_export(b);
                 }
                 result.definitions.push(b);
@@ -255,6 +269,9 @@ class BuildScopesPass {
                     fmf.is_lib_source = true;
                 }
             }
+        } else if (b is BoundDefinition.global_var_def) {
+            let gv: mut BoundGlobalVariableDefinition = b.global_var_def;
+            gv.is_lib_global = true;
         } else if (b is BoundDefinition.namespace_def) {
             let ns: mut BoundNamespaceDefinition = b.namespace_def;
             for (let child in ns.children) {
@@ -265,6 +282,38 @@ class BuildScopesPass {
 
     fun bind_definition(mut this, def: mut Definition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_definition");
+        if (this.skip_existing_in_scope) {
+            let dup_name: mut string = "";
+            if (def is Definition.function_def) { dup_name = def.function_def.name; }
+            else if (def is Definition.class_def) { dup_name = def.class_def.name; }
+            else if (def is Definition.enum_def) { dup_name = def.enum_def.name; }
+            else if (def is Definition.interface_def) { dup_name = def.interface_def.name; }
+            else if (def is Definition.type_ref_def) { dup_name = def.type_ref_def.name; }
+            else if (def is Definition.global_var) { dup_name = def.global_var.name; }
+            if (string_length(dup_name) > 0 && scope.lookup_symbol_local(dup_name).is_some()) {
+                let placeholder: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition("__lib_dup_skip", "__lib_dup_skip");
+                return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder));
+            }
+            if (def is Definition.impl_for_def) {
+                if (let fts := def.impl_for_def.for_type_spec.some) {
+                    let existing: Option<mut BoundSymbol> = scope.lookup_symbol_local(fts.name);
+                    if (existing.is_some() && existing.some is BoundSymbol.type_sym) {
+                        let bt: mut BoundType = existing.some.type_sym.bound_type;
+                        if (bt.type_definition.is_some()) {
+                            let td: mut BoundDefinition = bt.type_definition.some;
+                            let is_base: mut bool = false;
+                            if (td is BoundDefinition.class_def) { is_base = !td.class_def.is_lib_export; }
+                            if (td is BoundDefinition.enum_def) { is_base = !td.enum_def.is_lib_export; }
+                            if (td is BoundDefinition.interface_def) { is_base = !td.interface_def.is_lib_export; }
+                            if (is_base) {
+                                let placeholder2: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition("__lib_dup_skip", "__lib_dup_skip");
+                                return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(placeholder2));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (def is Definition.function_def) {
             return this.bind_function_def(def.function_def, scope);
         }
@@ -406,7 +455,7 @@ class BuildScopesPass {
         // Synthesize the callback #fun name (unique per block).
         let block_index: i64 = cast<i64>(this.model.some.specializing_blocks.size());
         let cb_name: string = "__specializing_" + ts.name + "_" + cast<string>(block_index);
-        let bmf: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(cb_name, scope.full_name + "." + cb_name);
+        let bmf: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(cb_name, cb_name);
         // Params mirror the target's template params (positional). Type params →
         // kind "type"; value params → their meta kind (i64/bool/string).
         if (let td := tmpl_decl.some) {
@@ -669,20 +718,39 @@ class BuildScopesPass {
 
     fun bind_meta_function_def(mut this, def: mut MetaFunctionDefinition, scope: mut BoundScope) -> mut Option<mut BoundDefinition> {
         _utils.trace_enter("Enter bind_meta_function_def");
-        let full_name: string = scope.full_name + "." + def.name;
-        let result: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(def.name, full_name);
+        let ns_path: string = scope_user_namespace_path(scope);
+        let canonical_full: mut string = def.name;
+        if (string_length(ns_path) > 0) {
+            canonical_full = ns_path + "." + def.name;
+        }
+        let result: mut BoundMetaFunctionDefinition = new BoundMetaFunctionDefinition(def.name, canonical_full);
+        result.enclosing_ns = ns_path;
         for (let param in def.parameters) {
             result.parameters.push(param);
         }
         result.return_type = def.return_type;
         result.body = def.body;
         result.location = def.location.mutable_copy();
-        let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol(def.name, full_name);
+        let sym: mut BoundFunctionSymbol = new BoundFunctionSymbol(def.name, scope.full_name + "." + def.name);
         sym.is_meta = true;
         sym.location = def.location.mutable_copy();
         result.symbol = new Option<mut BoundFunctionSymbol>.some(sym);
-        scope.add_symbol(new BoundSymbol.function_sym(sym));
-        this.model.some.meta_function_defs.push(result);
+        // R4: in unit B, all #funs are synthesized into `<unit_b>` as regular
+        // functions with real parameter signatures. Registering the 0-param
+        // `is_meta` placeholder from verbatim lib sources (e.g. json.penguin,
+        // argparse.penguin) into the namespace scope would shadow the real
+        // synthesized functions in `<unit_b>`.
+        if (!this.model.some.is_unit_b) {
+            scope.add_symbol(new BoundSymbol.function_sym(sym));
+        }
+        // C2: avoid duplicating #funs already collected during run_prepass
+        // (which carry full file_usings); only register newly spliced #funs.
+        if (this.model.some.bind_meta_calls_pass.find_meta_function_by_full_name(canonical_full).is_none()) {
+            this.model.some.meta_function_defs.push(result);
+            if (this.model.some.meta_engine_seeded) {
+                this.model.some.meta_engine.all_meta_function_defs.push(result);
+            }
+        }
         return new Option<mut BoundDefinition>.some(new BoundDefinition.meta_function_def(result));
     }
 
@@ -1765,6 +1833,16 @@ class BuildScopesPass {
         result.is_mutable = def.is_mutable;
         result.scope = new Option<mut BoundScope>.some(scope);
         result.ast_source = new Option<mut Definition>.some(new Definition.global_var(def));
+        // R4: tag globals parsed from loaded .penguin-lib sources (verbatim or
+        // --libmeta=text) with their originating lib name for unit-B unified
+        // global addressing (`external global`) and per-lib initialization.
+        if (string_length(def.source_file) > 0) {
+            let opt_lib: Option<string> = this.model.some.lib_file_owners.get_opt(def.source_file);
+            if (opt_lib.is_some()) {
+                result.is_lib_global = true;
+                result.source_lib_name = opt_lib.some;
+            }
+        }
         let var_sym: mut BoundVariableSymbol = new BoundVariableSymbol();
         var_sym.name = def.name;
         var_sym.full_name = full_name;

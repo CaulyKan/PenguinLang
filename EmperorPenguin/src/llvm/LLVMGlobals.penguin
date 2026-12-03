@@ -156,7 +156,12 @@ class LLVMGlobals {
                 if (string_length(vc) > 0) { llvm_type = vc; }
             }
             let global_name: string = "@" + sanitize_name(gv.name);
-            if (gv.initializer_value == "null" && llvm_type == "ptr") {
+            // R4: in a unit-B JIT module, globals owned by a loaded .penguin-lib
+            // MUST be declared `external global` (never defined) so ORC JIT
+            // binds directly to the .so's (or host exe's) single memory address.
+            if (em.is_jit_module && gv.is_lib_global) {
+                em.sb.append(global_name + " = external global " + llvm_type + "\n");
+            } else if (gv.initializer_value == "null" && llvm_type == "ptr") {
                 em.sb.append(global_name + " = global " + llvm_type + " null\n");
             } else if (em.types.is_int_type(gv.ir_type)) {
                 em.sb.append(global_name + " = global " + llvm_type + " " + gv.initializer_value + "\n");
@@ -388,8 +393,10 @@ class LLVMGlobals {
             target.append("declare i32 @_emperor_check_class(ptr, ptr)\n");
         target.append("declare ptr @_emperor_ICopy_copy(ptr)\n");
         }
-        if (em.plan.has_main) {
-            target.append("declare void @_emperor_gc_init(ptr)\n");
+        if (em.plan.has_main || em.plan.needs_jit_gc_roots) {
+            if (em.plan.has_main) {
+                target.append("declare void @_emperor_gc_init(ptr)\n");
+            }
             target.append("declare void @_emperor_gc_add_root(ptr)\n");
             // The std container's extern (__builtin._gc_scan_add) may already
             // have emitted this declaration — emitting it twice is a redefinition.
@@ -404,8 +411,10 @@ class LLVMGlobals {
             if (!scan_add_declared) {
                 target.append("declare void @_emperor_gc_scan_add(i64, i64)\n");
             }
-            target.append("declare void @_emperor_args_init(i32, ptr)\n");
-            target.append("declare void @_emperor_boost_stack()\n");
+            if (em.plan.has_main) {
+                target.append("declare void @_emperor_args_init(i32, ptr)\n");
+                target.append("declare void @_emperor_boost_stack()\n");
+            }
         }
         if (em.plan.needs_memset) {
             target.append("declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)\n");

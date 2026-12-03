@@ -1,0 +1,159 @@
+namespace emperor {
+
+// MetaSession — the JIT session-management concern of MetaEngine (batch R1
+// mechanical split of the old monolithic MetaEngine.penguin: method bodies
+// moved verbatim, only the `this.` receiver renamed to the engine back-ref;
+// zero behavior change). The execution-session STATE (jit_ctx,
+// compiled_names/compiled_ptrs, the stub registries, compiling_meta_names)
+// stays on MetaEngine until R2 unifies it here.
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+class MetaSession {
+    // Back-reference to the owning engine (the src/llvm & src/bound pass-class
+    // collaborator pattern: `.none()`哑默认 + 构造函数 `.some(engine)` 赋值,
+    // 破除 MetaEngine <-> 本协作类的类环).
+    // interior: mutable back-link — init/shutdown mutate the engine's jit_ctx
+    // scalar and find_ptr reads its lists through it; the canonical pattern.
+    eng: !mut Option<mut MetaEngine> = new Option<mut MetaEngine>.none();
+    // R4: .so paths already loaded into this JIT session (dedup across init
+    // calls), lib names whose global initializer has already run or must be
+    // skipped (already loaded in host process), and whether local unit-B
+    // globals have been initialized + GC-rooted.
+    loaded_so_paths: mut _utils.List<string> = new _utils.List<string>();
+    initialized_libs: mut _utils.List<string> = new _utils.List<string>();
+    local_globals_initialized: mut bool = false;
+
+    fun new(mut this, eng: mut MetaEngine) {
+        this.eng = new Option<mut MetaEngine>.some(eng);
+    }
+
+    fun is_so_loaded(this, path: string) -> bool {
+        let i: mut i64 = 0;
+        while (i < cast<i64>(this.loaded_so_paths.size())) {
+            if (this.loaded_so_paths.at(cast<u64>(i)).some == path) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fun is_lib_initialized(this, lib_name: string) -> bool {
+        let i: mut i64 = 0;
+        while (i < cast<i64>(this.initialized_libs.size())) {
+            if (this.initialized_libs.at(cast<u64>(i)).some == lib_name) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fun mark_lib_initialized(mut this, lib_name: string) {
+        if (string_length(lib_name) == 0) { return; }
+        if (!this.is_lib_initialized(lib_name)) {
+            this.initialized_libs.push(lib_name);
+        }
+    }
+
+    // R4: load all configured .penguin-lib .so files into the JIT session in
+    // deps-first order. Libraries already loaded in the host process (rc == 1,
+    // e.g. libemperorpenguin / libemperorpenguin-std) are recorded as already
+    // initialized so unit B never re-initializes host compiler globals.
+    fun load_meta_libs(mut this) {
+        let eng: mut MetaEngine = this.eng.some;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(eng.meta_lib_so_paths.size())) {
+            let so_path: string = eng.meta_lib_so_paths.at(cast<u64>(i)).some;
+            let lib_name: mut string = "";
+            if (i < cast<i64>(eng.meta_lib_names.size())) {
+                lib_name = eng.meta_lib_names.at(cast<u64>(i)).some;
+            }
+            if (!this.is_so_loaded(so_path)) {
+                let rc: i32 = __builtin.penguin_jit_load_library(eng.jit_ctx, so_path);
+                if (rc < 0) {
+                    let err: string = __builtin.penguin_jit_get_error();
+                    __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_load_library('" + so_path + "') failed: " + err, 1);
+                }
+                this.loaded_so_paths.push(so_path);
+                if (rc == 1) {
+                    this.mark_lib_initialized(lib_name);
+                    if (eng.verbose >= 1) {
+                        __builtin.eprintln("[MetaSession] Library already loaded in host (skipping init): " + so_path);
+                    }
+                } else {
+                    if (eng.verbose >= 1) {
+                        __builtin.eprintln("[MetaSession] Loaded .penguin-lib into JIT: " + so_path);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        // R5: load native shared libraries (.so / .dll / sonames) passed via
+        // --meta-lib / meta-libs into the JITDylib.
+        let ni: mut i64 = 0;
+        while (ni < cast<i64>(eng.meta_native_libs.size())) {
+            let native_path: string = eng.meta_native_libs.at(cast<u64>(ni)).some;
+            if (!this.is_so_loaded(native_path)) {
+                let nrc: i32 = __builtin.penguin_jit_load_library(eng.jit_ctx, native_path);
+                if (nrc < 0) {
+                    let nerr: string = __builtin.penguin_jit_get_error();
+                    __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_load_library('" + native_path + "') failed: " + nerr, 1);
+                }
+                this.loaded_so_paths.push(native_path);
+                if (eng.verbose >= 1) {
+                    __builtin.eprintln("[MetaSession] Loaded native meta-lib into JIT: " + native_path);
+                }
+            }
+            ni = ni + 1;
+        }
+    }
+
+    // Initialise the JIT session (lazy, first call to init).
+    // THROWS (catchable, sjlj) if JIT creation fails — never exit(1): the
+    // LSP server embeds this compiler and must survive documents that use
+    // #fun meta (its recompile() catches, publishes the failure as a
+    // diagnostic, and keeps the last error-free unit). Uncaught — the CLI —
+    // still ends in a nonzero error exit with the message on stderr.
+    fun init(mut this) {
+        let eng: mut MetaEngine = this.eng.some;
+        if (eng.jit_ctx == 0) {
+            eng.jit_ctx = __builtin.penguin_jit_create();
+            if (eng.jit_ctx == 0) {
+                let err: string = __builtin.penguin_jit_get_error();
+                __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_create failed: " + err, 1);
+            }
+        }
+        this.load_meta_libs();
+    }
+
+    // Destroy the JIT session and release all LLJIT resources.
+    fun shutdown(mut this) {
+        let eng: mut MetaEngine = this.eng.some;
+        if (eng.jit_ctx != 0) {
+            __builtin.penguin_jit_destroy(eng.jit_ctx);
+            eng.jit_ctx = 0;
+        }
+        this.loaded_so_paths = new _utils.List<string>();
+        this.initialized_libs = new _utils.List<string>();
+        this.local_globals_initialized = false;
+    }
+
+    // Internal: look up a compiled function pointer by name.
+    // Returns 0 if not found (caller should compile first).
+    fun find_ptr(this, name: string) -> u64 {
+        let eng: mut MetaEngine = this.eng.some;
+        let i: mut i64 = 0;
+        while (i < cast<i64>(eng.compiled_names.size())) {
+            if (eng.compiled_names.at(cast<u64>(i)).some == name) {
+                return eng.compiled_ptrs.at(cast<u64>(i)).some;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+}

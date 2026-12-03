@@ -13,6 +13,10 @@ export class SourceInput {
     // the prebuilt defs there (keeping the def order — and the emitted .ll —
     // identical to the text path).
     is_lib_decl_slot: bool = false;
+    // R4: name of the .penguin-lib that contributed this source input ("" when
+    // not from a lib). Used by BuildScopesPass to tag globals parsed from lib
+    // sources with their originating lib for unit-B unified global addressing.
+    lib_name: string = "";
     // Batch 4.1 (incremental session, SLOW lane): pre-parsed AST defs from a
     // previous compilation in the same session. When present, compile_sources
     // SKIPS lexing+parsing this input and splices the cached defs verbatim.
@@ -75,6 +79,15 @@ export class EmperorPenguinCompiler {
     // (main.penguin reads the listed files; seed_meta_engine hands them to
     // the MetaEngine for unit B inclusion).
     meta_user_inputs: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    // R4: loaded .penguin-lib state forwarded into unit B (MetaEngine /
+    // MetaUnitBuilder / MetaSession) so #fun bodies can call loaded libs.
+    meta_lib_sources: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    meta_lib_docs: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_instances: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_so_paths: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_names: mut _utils.List<string> = new _utils.List<string>();
+    meta_native_libs: mut _utils.List<string> = new _utils.List<string>();
+    meta_use_direct_libmeta: bool = true;
     // Set on the MetaEngine's unit B compilation (see SemanticModel.is_unit_b).
     is_unit_b: bool = false;
     // Batch 3.1: --dump-index — after compile_sources, index_summary holds
@@ -228,6 +241,34 @@ export class EmperorPenguinCompiler {
         // Dyn-lib routing data (index-based lib-source boundary + shipped names).
         model.lib_def_start = this.lib_def_start;
         model.lib_def_count = this.lib_def_count;
+        // R4: map each lib source filename -> originating lib name so
+        // BuildScopesPass can tag globals parsed from lib sources (verbatim or
+        // --libmeta=text) with their source_lib_name.
+        {
+            let lfi: mut i64 = 0;
+            while (lfi < cast<i64>(inputs.size())) {
+                let lin: SourceInput = inputs.at(cast<u64>(lfi)).some;
+                if (lin.is_lib && string_length(lin.filename) > 0) {
+                    let lname: mut string = lin.lib_name;
+                    if (string_length(lname) == 0 && string_length(lin.filename) > 10 && string_substring(lin.filename, 0, 10) == "<libdecls:") {
+                        let tail_len: i64 = string_length(lin.filename) - 10;
+                        if (tail_len > 1 && string_char_at(lin.filename, string_length(lin.filename) - 1) == ">") {
+                            lname = string_substring(lin.filename, 10, tail_len - 1);
+                        }
+                    }
+                    model.lib_file_owners.set(lin.filename, lname);
+                }
+                lfi = lfi + 1;
+            }
+        }
+        // R4: forward loaded .penguin-lib state into the SemanticModel for unit B.
+        model.meta_lib_sources = this.meta_lib_sources;
+        model.meta_lib_docs = this.meta_lib_docs;
+        model.meta_lib_instances = this.meta_lib_instances;
+        model.meta_lib_so_paths = this.meta_lib_so_paths;
+        model.meta_lib_names = this.meta_lib_names;
+        model.meta_native_libs = this.meta_native_libs;
+        model.meta_use_direct_libmeta = this.meta_use_direct_libmeta;
         let lii: mut i64 = 0;
         while (lii < cast<i64>(this.lib_instances.size())) {
             model.lib_instances.push(this.lib_instances.at(cast<u64>(lii)).some);

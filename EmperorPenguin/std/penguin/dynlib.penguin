@@ -2040,7 +2040,9 @@ fun load_lib_recursive(lib_path: string, exe_dir: string, state: mut LibLoadStat
     let fi2: mut i64 = 0;
     while (fi2 < cast<i64>(meta.files.size())) {
         let lf: LibFile = meta.files.at(cast<u64>(fi2)).some;
-        state.sources.push(new SourceInput(lf.name, lf.text));
+        let src_in: mut SourceInput = new SourceInput(lf.name, lf.text);
+        src_in.lib_name = meta.name;
+        state.sources.push(src_in);
         fi2 = fi2 + 1;
     }
     state.so_paths.push(lib_path);
@@ -2171,10 +2173,48 @@ class LibMetaInjector {
     // function symbols by full name (implementation-method lookup for vtables)
     fn_names: mut _utils.List<string> = new _utils.List<string>();
     fn_syms: mut _utils.List<mut BoundFunctionSymbol> = new _utils.List<mut BoundFunctionSymbol>();
+    // R4: lib name of the document currently being injected (stamped onto
+    // injected BoundGlobalVariableDefinition.source_lib_name).
+    current_lib_name: mut string = "";
 
     fun new(mut this, model: mut SemanticModel, result: mut BoundCompilationUnit) {
         this.model = model;
         this.result = result;
+    }
+
+    // R4 (unit B overlap): true when `dotted` (e.g. "emperor.SourceLocation")
+    // already resolves in result.global_scope to a non-lib-export type (i.e. a
+    // type compiled locally from base_meta_sources()). Used to skip duplicate
+    // `implfor` entries from a loaded compiler lib (libemperorpenguin).
+    fun is_base_source_type(this, dotted: string) -> bool {
+        if (string_length(dotted) == 0) { return false; }
+        let cur: mut BoundScope = this.result.global_scope;
+        let rest: mut string = dotted;
+        while (true) {
+            let dot: i64 = string_find(rest, ".");
+            if (dot < 0) {
+                let sym_opt: Option<mut BoundSymbol> = cur.lookup_symbol_local(rest);
+                if (sym_opt.is_none()) { return false; }
+                let sym: mut BoundSymbol = sym_opt.some;
+                if (!(sym is BoundSymbol.type_sym)) { return false; }
+                let bt: mut BoundType = sym.type_sym.bound_type;
+                if (bt.type_definition.is_none()) { return false; }
+                let td: mut BoundDefinition = bt.type_definition.some;
+                if (td is BoundDefinition.class_def) { return !td.class_def.is_lib_export; }
+                if (td is BoundDefinition.enum_def) { return !td.enum_def.is_lib_export; }
+                if (td is BoundDefinition.interface_def) { return !td.interface_def.is_lib_export; }
+                return false;
+            }
+            let seg: string = string_substring(rest, 0, dot);
+            let ns_opt: Option<mut BoundSymbol> = cur.lookup_symbol_local(seg);
+            if (ns_opt.is_none()) { return false; }
+            let ns_sym: mut BoundSymbol = ns_opt.some;
+            if (!(ns_sym is BoundSymbol.namespace_sym)) { return false; }
+            if (ns_sym.namespace_sym.namespace_scope.is_none()) { return false; }
+            cur = ns_sym.namespace_sym.namespace_scope.some;
+            rest = string_substring(rest, dot + 1, string_length(rest) - dot - 1);
+        }
+        return false;
     }
 
     fun note_fn(this, sym: mut BoundFunctionSymbol) {
@@ -2253,6 +2293,15 @@ class LibMetaInjector {
         let name: mut string = "";
         if (let nv2 := j.get("name").some) { name = nv2.as_string(); }
         let scope: mut BoundScope = this.ns_scope(ns);
+        // R4 (unit B overlap): when compiling unit B with a compiler lib
+        // (e.g. libemperorpenguin.penguin-lib), skip any libmeta symbol that
+        // is ALREADY registered in the target scope from base_meta_sources(),
+        // while still injecting non-overlapping exports (e.g. demangle_name).
+        if (this.model.is_unit_b && kind != "implfor" && string_length(name) > 0) {
+            if (scope.lookup_symbol_local(name).is_some()) {
+                return new Option<mut BoundDefinition>.none();
+            }
+        }
         if (kind == "fun") {
             let f: mut BoundFunctionDefinition = this.make_fun_skeleton(name, this.full_of(ns, name), j);
             scope.add_symbol(new BoundSymbol.function_sym(f.symbol.some));
@@ -2321,6 +2370,8 @@ class LibMetaInjector {
             let gv: mut BoundGlobalVariableDefinition = new BoundGlobalVariableDefinition();
             gv.name = name;
             gv.full_name = full4;
+            gv.is_lib_global = true;
+            gv.source_lib_name = this.current_lib_name;
             let gs: mut BoundVariableSymbol = new BoundVariableSymbol();
             gs.name = name;
             gs.full_name = full4;
@@ -2332,6 +2383,15 @@ class LibMetaInjector {
             return new Option<mut BoundDefinition>.some(new BoundDefinition.global_var_def(gv));
         }
         if (kind == "implfor") {
+            if (this.model.is_unit_b) {
+                if (let fv := j.get("for").some) {
+                    if (let fb := fv.get("b").some) {
+                        if (this.is_base_source_type(fb.as_string())) {
+                            return new Option<mut BoundDefinition>.none();
+                        }
+                    }
+                }
+            }
             let imp: mut BoundInterfaceForImplementation = new BoundInterfaceForImplementation();
             return new Option<mut BoundDefinition>.some(new BoundDefinition.impl_for_def(imp));
         }
@@ -2877,6 +2937,8 @@ class LibMetaInjector {
             __builtin.eprintln("[EmperorPenguin Dynlib] libmeta direct: metadata parse failed");
             return out;
         }
+        this.current_lib_name = "";
+        if (let lnv := doc.get("name").some) { this.current_lib_name = lnv.as_string(); }
         if (let sv := doc.get("symbols").some) {
             if (sv.is_array()) {
                 let symbols: std.Vector<std.JsonValue> = sv.as_array();

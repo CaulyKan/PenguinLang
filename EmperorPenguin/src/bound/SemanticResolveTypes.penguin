@@ -928,27 +928,26 @@ class ResolveTypesPass {
             return new Option<mut BoundType>.none();
         }
         let mc: mut MetaCallExpression = type_spec.meta_call.some;
-        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.model.some.bind_meta_calls_pass.find_meta_function(mc.func_name);
+        let bmf_opt: Option<BoundMetaFunctionDefinition> = this.model.some.bind_meta_calls_pass.find_meta_function_in_scope(mc.func_name, scope);
         if (bmf_opt.is_none()) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta type call '#" + mc.func_name + "' is not a #fun", mc.location);
             return new Option<mut BoundType>.none();
         }
         let bmf: BoundMetaFunctionDefinition = bmf_opt.some;
-        // meta_engine is a `mut` field seeded once in bind(); its JIT methods
-        // mutate the engine, not the (immutable) SemanticModel `this`. Args are
-        // evaluated directly (literal/type/ast) instead of via the mut-this
-        // bind_expression path, so this stays callable from immutable type resolution.
         let args_opt: Option<_utils.List<i64>> = this.eval_meta_type_call_args(mc, bmf, scope);
         if (args_opt.is_none()) {
             return new Option<mut BoundType>.none();
         }
         let args: _utils.List<i64> = args_opt.some;
-        // Phase 5: `#fun -> type` returns a real BoundType; the caller-stub stored
-        // it into the host global active_type_result (returning i64 0 to the
-        // arity-0 trampoline). Read it back here. (The host can't recover a non-i64
-        // reference from the trampoline return, hence the global return channel.)
-        let _ignored: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args);
-        let bt: mut BoundType = penguin_meta_get_type_result();
+        // C1: `#fun -> type` caller-stub registers the returned BoundType in
+        // MetaRegistry and returns its unique 1-based handle directly.
+        let type_handle: i64 = this.model.some.meta_engine.call_meta_function_stub(bmf, args);
+        let bt_opt: Option<mut BoundType> = this.model.some.meta_engine.get_registered_type(type_handle);
+        if (bt_opt.is_none()) {
+            this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + mc.func_name + "' did not return a known type", mc.location);
+            return new Option<mut BoundType>.none();
+        }
+        let bt: mut BoundType = bt_opt.some;
         if (bt.type_definition.is_none() && (bt.kind is TypeKind.PrimitiveKind) && (bt.primitive is PrimitiveType.VoidType)) {
             this.model.some.report_error(new ErrorCode.E_UNSUPPORTED(), "meta '#" + mc.func_name + "' did not return a known type", mc.location);
             return new Option<mut BoundType>.none();

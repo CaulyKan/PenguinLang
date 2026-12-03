@@ -65,6 +65,7 @@ namespace __builtin {
     extern fun penguin_jit_lookup(ctx: u64, name: string) -> u64;
     extern fun penguin_jit_destroy(ctx: u64);
     extern fun penguin_jit_get_error() -> string;
+    extern fun penguin_jit_load_library(ctx: u64, path: string) -> i32;
 
     // JIT trampolines — call a JIT-compiled function pointer with various
     // argument/return-type signatures (backed by libpenguin_jit)

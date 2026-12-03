@@ -89,6 +89,7 @@ echo   --enable-std / --disable-std          auto-load libemperorpenguin-std.pen
 echo   --libmeta=text^|direct                libmeta ingestion mode (default: direct) >&2
 echo   --define A=B                          seed the compile-time option store >&2
 echo   --meta-src ^<file^>                    explicit unit-B meta sources (repeatable) >&2
+echo   --meta-lib ^<path^|soname^>              compile-time-only .penguin-lib or native .so/.dll for #fun JIT (never linked) >&2
 echo. >&2
 echo ENVIRONMENT >&2
 echo   EMPEROR_EMITTER  emitter binary (alternative to --emitter) >&2
@@ -144,6 +145,10 @@ if "!A:~0,10!"=="-llvm-win="  ( call :set_llvmwin "!A:~10!" & shift & goto parse
 if "!A:~0,11!"=="--llvm-win=" ( call :set_llvmwin "!A:~11!" & shift & goto parse_full )
 if /i "%~1"=="--lib" ( call :add_lib "%~2" & set "EM_ARGS=!EM_ARGS! --lib !LP_Q!" & shift & shift & goto parse_full )
 if /i "%~1"=="-lib"  ( shift & goto parse_full_relib )
+if /i "%~1"=="--meta-lib" ( call :add_meta_lib "%~2" & shift & shift & goto parse_full )
+if /i "%~1"=="-meta-lib"  ( call :add_meta_lib "%~2" & shift & shift & goto parse_full )
+if "!A:~0,11!"=="--meta-lib=" ( call :add_meta_lib "!A:~11!" & shift & goto parse_full )
+if "!A:~0,10!"=="-meta-lib="  ( call :add_meta_lib "!A:~10!" & shift & goto parse_full )
 if /i "%~1"=="--release"    ( set "RELEASE=1" & shift & goto parse_full )
 if /i "%~1"=="-release"     ( set "RELEASE=1" & shift & goto parse_full )
 if /i "%~1"=="--emitter"    ( set "OPT_EMITTER=%~2" & shift & shift & goto parse_full )
@@ -167,6 +172,13 @@ set "LP=%~1"
 call :abs_path LP
 set "LP_Q="!LP!""
 set "LIBS=!LIBS! !LP_Q!"
+goto :eof
+
+:add_meta_lib
+rem R5: compile-time-only library for #fun JIT — forwarded ONLY to emitter, NEVER to LIBS
+set "MLP=%~1"
+if exist "!MLP!" call :abs_path MLP
+set "EM_ARGS=!EM_ARGS! --meta-lib "!MLP!""
 goto :eof
 
 :set_llvmwin

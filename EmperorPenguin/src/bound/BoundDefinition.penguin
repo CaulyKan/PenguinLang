@@ -413,6 +413,12 @@ export class BoundGlobalVariableDefinition {
     is_mutable: bool = false;
     scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
     ast_source: Option<mut Definition> = new Option<mut Definition>.none();
+    // R4: true when this global originates from a loaded .penguin-lib
+    // (either injected via libmeta or parsed from a lib source file);
+    // source_lib_name holds that lib's name for per-lib unit-B init & unified
+    // `external global` addressing.
+    is_lib_global: bool = false;
+    source_lib_name: string = "";
 }
 
 class BoundMetaFunctionDefinition {

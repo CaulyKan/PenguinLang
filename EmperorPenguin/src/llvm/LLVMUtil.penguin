@@ -52,6 +52,30 @@ namespace emperor {
         return sb2.to_string();
     }
 
+    // R4: sanitize an arbitrary library/module tag into a strict unquoted LLVM
+    // identifier (`[A-Za-z0-9_]`) — replaces hyphens (e.g.
+    // `libemperorpenguin-std`), dots, slashes, etc. with `_`. Shared between
+    // LLVMEmitter.emit_jit_inits and MetaUnitBuilder.compile_unit_b_and_register.
+    fun sanitize_jit_ident(name: string) -> string {
+        let sb2: mut StringBuilder = new StringBuilder();
+        let len: i64 = string_length(name);
+        let i: mut i64 = 0;
+        while (i < len) {
+            let code: i64 = string_char_code_at(name, i);
+            let ok: bool = (code >= 48 && code <= 57)
+                || (code >= 65 && code <= 90)
+                || (code >= 97 && code <= 122)
+                || code == 95;
+            if (ok) {
+                sb2.append(string_char_at(name, i));
+            } else {
+                sb2.append("_");
+            }
+            i = i + 1;
+        }
+        return sb2.to_string();
+    }
+
     fun is_wider_int(a: string, b: string) -> bool {
         if (_utils.verbose_level >= 3) { _utils.trace_enter("Enter is_wider_int(a=" + cast<string>(a) + ", b=" + cast<string>(b) + ")");
  }

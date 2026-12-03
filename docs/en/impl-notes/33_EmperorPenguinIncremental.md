@@ -58,7 +58,7 @@ The **CLI defines fingerprint** (`--define K=V` set, hashed) is invalidation key
 
 ### CLI flags
 
-- `--incremental` — route the compilation through an `IncrementalSession` (per-file snapshots + parse cache). Behaviorally identical to the plain full compile; not supported together with `--meta-src` (the plain full compile runs instead, with a notice on stderr).
+- `--incremental` — route the compilation through an `IncrementalSession` (per-file snapshots + parse cache). Behaviorally identical to the plain full compile; not supported together with `--meta-src` or `--meta-lib` (the plain full compile runs instead, with a notice on stderr).
 - `--edit=<file>=<replacement>` — with `--incremental`: after the first compile, replace `<file>`'s text with `<replacement>`'s content and re-compile the session. Repeatable; edits apply in order. This is how the test suite drives two-compile transactions from one invocation.
 
 ## LSP Integration: LspCompileActor

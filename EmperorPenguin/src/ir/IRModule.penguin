@@ -4,6 +4,11 @@ class IRGlobalVariable {
     name: !mut string = "";
     ir_type: !mut string = "";
     initializer_value: !mut string = "";
+    // R4: true when this global originates from a loaded .penguin-lib;
+    // source_lib_name identifies which lib owns it for unit-B `external global`
+    // addressing and per-lib initialization.
+    is_lib_global: mut bool = false;
+    source_lib_name: mut string = "";
 
     fun new(mut this, name: string, ir_type: string, initializer_value: string) {
         this.name = name;

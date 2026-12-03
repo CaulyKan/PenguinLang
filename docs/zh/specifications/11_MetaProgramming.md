@@ -167,9 +167,18 @@ class foo {
 
 specializing 块内的 `#error("...")` 对该实例化中止编译。门控可以是 `#fun` 调用（JIT 求值）；单态化器读回激活的 impl 槽并注入。
 
-## 额外元源
+## 额外元源与元编程动态库
 
 `#fun` 可以调用用户代码，前提是该文件被列为元源：`--meta-src file.penguin`（或工程文件中的 `meta-sources=[...]`）。元源逐字编译进单元 B，是编译期可见的唯一用户代码（显式清单、无重入）。
+
+### 在 `#fun` 中调用 `.penguin-lib` 与原生动态库
+
+- **常规 `--lib` / 自动标准库**：通过 `--lib`、`.penguins` 中的 `lib = [...]` 或 `--enable-std`（自动加载标准库）引入的 `.penguin-lib` 在 `#fun` 内**自动可见**，支持调用其中的导出函数、类、方法、泛型和全局变量。
+- **仅编译期可见的库（`--meta-lib` / `meta-libs`）**：通过 `--meta-lib <路径或 soname>`（可重复）或在 `.penguins` 中配置 `meta-libs = [...]`，可以只将库加载进单元 B，**不链接进最终可执行文件**：
+  - `.penguin-lib` 路径会按依赖链加载进单元 B，且永远不会进入最终二进制的链接列表。
+  - 原生共享库（`.so`、`.dll`、`.dylib` 或 `libm.so.6` 等系统 soname）会通过 `dlopen` / `LoadLibrary` 加载进元编程 JIT 会话；找不到或加载失败时编译会直接报错退出。
+- **自动收集 `extern fun` 声明**：用户源文件中的 `extern fun` 声明（顶层或命名空间内）会自动收集进单元 B（`<meta_user_externs>`）。裸顶层 `extern fun` 沿用标准 C 调用约定（`string` 参数自动传递 `const char*` 载荷，`string` 返回值通过 `_emperor_string_adopt_cstring` 拷贝为 GC 字符串），命名空间内的声明按 `<ns>_<name>` 映射。
+- **LSP 进程说明**：在 POSIX 平台上，`dlopen` 会在进程生命周期内按路径/soname 缓存已加载的共享库。在常驻运行的 LSP 服务器进程中，原地重编 `.penguin-lib` 或原生 `.so` 后仍会解析到旧映像，需重启 LSP 进程生效。
 
 ## 未实现
 

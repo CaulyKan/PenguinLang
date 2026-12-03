@@ -199,6 +199,7 @@ fun project_source_inputs(plan: LspCompilePlan, own_path: string, own_text: stri
                 let src: emperor.SourceInput = st.sources.at(cast<u64>(si)).some;
                 let lib_input: mut emperor.SourceInput = new emperor.SourceInput(src.filename, src.source);
                 lib_input.is_lib = true;
+                lib_input.lib_name = src.lib_name;
                 inputs.push(lib_input);
                 si = si + 1;
             }

@@ -74,6 +74,10 @@ class EmitPlan {
     needs_funval_alloc: bool = false;
     has_boxing: bool = false;
     has_main: bool = false;
+    // R4: unit B JIT module has global variables or init functions and needs
+    // `_emperor_gc_add_root` / `_emperor_gc_scan_add` declarations even though
+    // it never emits `@main`.
+    needs_jit_gc_roots: bool = false;
     // Set by the layout builder (a non-value class layout exists) and by
     // the NEW sweep (heap allocation of a reference class).
     has_iref_class: bool = false;
@@ -160,8 +164,13 @@ class EmitPlan {
         // 4. Function signature table for all functions BEFORE any body
         //    emission (moved from emit_functions' head; pure table fill).
         em.precompute_function_signatures(module);
-        // 5. Module-level: main synthesized / scheduler loop needed.
-        if (cast<i64>(module.entry_functions.size()) > 0 || cast<i64>(module.init_functions.size()) > 0) {
+        // 5. Module-level: main synthesized / scheduler loop needed (or unit B
+        //    JIT global-init GC root runtime declarations).
+        if (em.is_jit_module) {
+            if (cast<i64>(module.global_variables.size()) > 0 || cast<i64>(module.init_functions.size()) > 0) {
+                this.needs_jit_gc_roots = true;
+            }
+        } else if (cast<i64>(module.entry_functions.size()) > 0 || cast<i64>(module.init_functions.size()) > 0) {
             this.has_main = true;
             if (em.suspend_mode) {
                 this.needs_sched_run = true;

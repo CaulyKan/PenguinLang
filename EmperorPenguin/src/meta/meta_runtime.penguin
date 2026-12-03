@@ -4,7 +4,7 @@ namespace emperor {
 // Compiled only into unit B (base_meta_sources), never the host binary. Each
 // method is implemented by CompilerContext (a thin forwarder) and backed by an
 // `emperor.penguin_meta_*` host responder declared in <meta_externs> and defined
-// in MetaHost.penguin.
+// in MetaHostBridge.penguin.
 //
 // Semantics:
 //   * `ast` results are opaque i64 tokens this round (D5'); get_ast(token)

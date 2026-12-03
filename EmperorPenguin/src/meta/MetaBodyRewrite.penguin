@@ -1,0 +1,585 @@
+namespace emperor {
+
+// MetaBodyRewrite — the "#fun body meta-call rewrite" concern of MetaEngine
+// (batch R1 mechanical split of the old monolithic MetaEngine.penguin: method
+// bodies moved verbatim, only engine-state references renamed to the engine
+// back-ref; zero behavior change). Pre-walks a #fun's AST rewriting meta
+// calls (#defined/#define/#error/#typeof/#compiler/plain calls to sibling
+// #funs) into plain unit-B-resolvable expressions, plus the string-literal
+// quote/unescape helpers the dispatch folds need.
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+class MetaBodyRewrite {
+    // Back-reference to the owning engine (the src/llvm & src/bound pass-class
+    // collaborator pattern: `.none()`哑默认 + 构造函数 `.some(engine)` 赋值,
+    // 破除 MetaEngine <-> 本协作类的类环).
+    // interior: mutable back-link — the dispatch reads the engine's #fun set
+    // and its option/type bridges through it; the canonical pattern.
+    eng: !mut Option<mut MetaEngine> = new Option<mut MetaEngine>.none();
+
+    fun new(mut this, eng: mut MetaEngine) {
+        this.eng = new Option<mut MetaEngine>.some(eng);
+    }
+
+    fun strip_string_quotes(this, quoted: string) -> string {
+        if (string_length(quoted) >= 2) { return string_substring(quoted, 1, string_length(quoted) - 2); }
+        return "";
+    }
+
+    // Resolve backslash escapes in a raw string-literal value. PenguinLang stores
+    // string_literal.value verbatim (with escapes intact), so a #create_expression
+    // / #create_definition fragment that embeds a string literal (e.g.
+    // "println(\"hi\")") would otherwise reach the Lexer as println(\"hi\") and
+    // fail to tokenize. Handles \" \\ \n \t; unknown escapes pass through.
+    fun unescape_meta_string(this, s: string) -> string {
+        let out: mut StringBuilder = new StringBuilder();
+        let n: i64 = string_length(s);
+        let i: mut i64 = 0;
+        while (i < n) {
+            let ch: string = string_char_at(s, i);
+            if (ch == "\\") {
+                if (i + 1 < n) {
+                    let nx: string = string_char_at(s, i + 1);
+                    if (nx == "\"") { out.append("\""); }
+                    else if (nx == "\\") { out.append("\\"); }
+                    else if (nx == "n") { out.append("\n"); }
+                    else if (nx == "t") { out.append("\t"); }
+                    else { out.append(ch); out.append(nx); }
+                    i = i + 2;
+                } else {
+                    out.append(ch);
+                    i = i + 1;
+                }
+            } else {
+                out.append(ch);
+                i = i + 1;
+            }
+        }
+        return out.to_string();
+    }
+
+    // -----------------------------------------------------------------
+    // rewrite_meta_calls_in_expr (C6: exhaustive over all 23 AST Expression
+    // variants — see AST.penguin `enum Expression`).
+    //
+    // Pre-walk an Expression AST, replacing meta calls (#defined/#define/
+    // #error/#warn/#info/#typeof/#compiler/sibling #fun calls) and bare
+    // `compiler()` calls with unit-B-resolvable expressions. Every container
+    // expression variant is rebuilt with its child expressions/statements
+    // recursively rewritten; pure leaves (constant, string_literal,
+    // bool_literal, void_literal, specializing_impl) pass through unchanged.
+    // -----------------------------------------------------------------
+    fun rewrite_meta_calls_in_expr(mut this, expr: mut Expression) -> mut Expression {
+        let eng: mut MetaEngine = this.eng.some;
+        if (expr is Expression.meta_call) { return this.rewrite_meta_call_dispatch(expr.meta_call); }
+        if (expr is Expression.identifier) {
+            let id: IdentifierExpression = expr.identifier;
+            if (cast<i64>(id.value_generic_args.size()) == 0) {
+                return expr;
+            }
+            let r: mut IdentifierExpression = new IdentifierExpression(id.name);
+            let gi: mut i64 = 0;
+            while (gi < cast<i64>(id.generic_args.size())) {
+                r.generic_args.push(id.generic_args.at(cast<u64>(gi)).some);
+                gi = gi + 1;
+            }
+            let vi: mut i64 = 0;
+            while (vi < cast<i64>(id.value_generic_args.size())) {
+                r.value_generic_args.push(this.rewrite_meta_calls_in_expr(id.value_generic_args.at(cast<u64>(vi)).some));
+                vi = vi + 1;
+            }
+            return new Expression.identifier(r);
+        }
+        if (expr is Expression.parenthesized) {
+            let e: mut ParenthesizedExpression = expr.parenthesized;
+            let r: mut ParenthesizedExpression = new ParenthesizedExpression();
+            if (e.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(e.inner.some)); }
+            return new Expression.parenthesized(r);
+        }
+        if (expr is Expression.binary) {
+            let b: mut BinaryExpression = expr.binary;
+            let r: mut BinaryExpression = new BinaryExpression();
+            let oi: mut i64 = 0;
+            while (oi < cast<i64>(b.operators.size())) { r.operators.push(b.operators.at(cast<u64>(oi)).some); oi = oi + 1; }
+            let ai: mut i64 = 0;
+            while (ai < cast<i64>(b.operands.size())) { r.operands.push(this.rewrite_meta_calls_in_expr(b.operands.at(cast<u64>(ai)).some)); ai = ai + 1; }
+            return new Expression.binary(r);
+        }
+        if (expr is Expression.unary) {
+            let u: mut UnaryExpression = expr.unary;
+            let r: mut UnaryExpression = new UnaryExpression();
+            r.operator_value = u.operator_value;
+            if (u.operand.is_some()) { r.operand = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(u.operand.some)); }
+            return new Expression.unary(r);
+        }
+        if (expr is Expression.member_access) {
+            let m: mut MemberAccessExpression = expr.member_access;
+            let r: mut MemberAccessExpression = new MemberAccessExpression();
+            if (m.base_expr.is_some()) { r.base_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(m.base_expr.some)); }
+            r.member_name = m.member_name;
+            let gi: mut i64 = 0;
+            while (gi < cast<i64>(m.generic_args.size())) { r.generic_args.push(m.generic_args.at(cast<u64>(gi)).some); gi = gi + 1; }
+            let vi: mut i64 = 0;
+            while (vi < cast<i64>(m.value_generic_args.size())) { r.value_generic_args.push(this.rewrite_meta_calls_in_expr(m.value_generic_args.at(cast<u64>(vi)).some)); vi = vi + 1; }
+            return new Expression.member_access(r);
+        }
+        if (expr is Expression.function_call_arguments) {
+            let fca: mut FunctionCallArguments = expr.function_call_arguments;
+            let r: mut FunctionCallArguments = new FunctionCallArguments();
+            let ii: mut i64 = 0;
+            while (ii < cast<i64>(fca.items.size())) {
+                r.items.push(this.rewrite_meta_calls_in_expr(fca.items.at(cast<u64>(ii)).some));
+                ii = ii + 1;
+            }
+            return new Expression.function_call_arguments(r);
+        }
+        if (expr is Expression.function_call) {
+            let f: mut FunctionCallExpression = expr.function_call;
+            // compiler() — the bare form (no `#`) used in #fun bodies -> the real
+            // proxy object. `compiler().member(args)` parses as
+            // function_call(callee=member_access(base=function_call(compiler)));
+            // the recursion below rewrites the inner function_call(compiler) to
+            // new_expr, so the outer member_access becomes a plain method call on
+            // the unit-B CompilerContext class. (#compiler() with `#` is handled
+            // in rewrite_meta_call_dispatch.)
+            if (f.callee.is_some()) {
+                let callee: mut Expression = f.callee.some;
+                if (callee is Expression.identifier) {
+                    if (callee.identifier.name == "compiler") {
+                        if (cast<i64>(f.arguments.size()) == 0) {
+                            // Honor user shadowing: a user-defined `#fun compiler`
+                            // is synthesized into unit B under that name — don't
+                            // rewrite it to the builtin proxy.
+                            let shadowed: mut bool = false;
+                            let si: mut i64 = 0;
+                            while (si < cast<i64>(eng.all_meta_function_defs.size())) {
+                                if (eng.all_meta_function_defs.at(cast<u64>(si)).some.name == "compiler") { shadowed = true; }
+                                si = si + 1;
+                            }
+                            if (!shadowed) {
+                                let ne: mut NewExpression = new NewExpression();
+                                ne.type_name = "emperor.CompilerContext";
+                                return new Expression.new_expr(ne);
+                            }
+                        }
+                    }
+                }
+            }
+            let r: mut FunctionCallExpression = new FunctionCallExpression();
+            if (f.callee.is_some()) { r.callee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(f.callee.some)); }
+            let ai: mut i64 = 0;
+            while (ai < cast<i64>(f.arguments.size())) { r.arguments.push(this.rewrite_meta_calls_in_expr(f.arguments.at(cast<u64>(ai)).some)); ai = ai + 1; }
+            return new Expression.function_call(r);
+        }
+        if (expr is Expression.if_expr) {
+            let ie: mut IfExpression = expr.if_expr;
+            let r: mut IfExpression = new IfExpression();
+            if (ie.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.condition.some)); }
+            if (ie.then_block.is_some()) { r.then_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.then_block.some)); }
+            if (ie.else_block.is_some()) { r.else_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.else_block.some)); }
+            return new Expression.if_expr(r);
+        }
+        if (expr is Expression.while_expr) {
+            let we: mut WhileExpression = expr.while_expr;
+            let r: mut WhileExpression = new WhileExpression();
+            if (we.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.condition.some)); }
+            if (we.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.body.some)); }
+            return new Expression.while_expr(r);
+        }
+        if (expr is Expression.code_block) {
+            let cb: mut CodeBlockExpression = expr.code_block;
+            let r: mut CodeBlockExpression = new CodeBlockExpression();
+            let si: mut i64 = 0;
+            while (si < cast<i64>(cb.statements.size())) { r.statements.push(this.rewrite_meta_calls_in_stmt(cb.statements.at(cast<u64>(si)).some)); si = si + 1; }
+            if (cb.trailing_expr.is_some()) { r.trailing_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cb.trailing_expr.some)); }
+            return new Expression.code_block(r);
+        }
+        if (expr is Expression.cast_expr) {
+            let ce: mut CastExpression = expr.cast_expr;
+            let r: mut CastExpression = new CastExpression();
+            r.type_name = ce.type_name;
+            if (ce.target_type.is_some()) { r.target_type = new Option<mut TypeSpecifier>.some(ce.target_type.some); }
+            r.location = ce.location.mutable_copy();
+            if (ce.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ce.inner.some)); }
+            return new Expression.cast_expr(r);
+        }
+        if (expr is Expression.new_expr) {
+            let ne: mut NewExpression = expr.new_expr;
+            let r: mut NewExpression = new NewExpression();
+            r.type_name = ne.type_name;
+            let gi: mut i64 = 0;
+            while (gi < cast<i64>(ne.generic_args.size())) { r.generic_args.push(ne.generic_args.at(cast<u64>(gi)).some); gi = gi + 1; }
+            let ai: mut i64 = 0;
+            while (ai < cast<i64>(ne.arguments.size())) { r.arguments.push(this.rewrite_meta_calls_in_expr(ne.arguments.at(cast<u64>(ai)).some)); ai = ai + 1; }
+            return new Expression.new_expr(r);
+        }
+        if (expr is Expression.lambda_expr) {
+            let le: mut LambdaFunctionExpression = expr.lambda_expr;
+            let r: mut LambdaFunctionExpression = new LambdaFunctionExpression();
+            let pi: mut i64 = 0;
+            while (pi < cast<i64>(le.parameters.size())) { r.parameters.push(le.parameters.at(cast<u64>(pi)).some); pi = pi + 1; }
+            if (le.return_type.is_some()) { r.return_type = new Option<mut TypeSpecifier>.some(le.return_type.some); }
+            r.is_async = le.is_async;
+            if (le.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(le.body.some)); }
+            return new Expression.lambda_expr(r);
+        }
+        if (expr is Expression.spawn_async) {
+            let sa: mut SpawnAsyncExpression = expr.spawn_async;
+            let r: mut SpawnAsyncExpression = new SpawnAsyncExpression();
+            if (sa.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(sa.expression.some)); }
+            return new Expression.spawn_async(r);
+        }
+        if (expr is Expression.wait_expr) {
+            let we: mut WaitExpression = expr.wait_expr;
+            let r: mut WaitExpression = new WaitExpression();
+            if (we.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.expression.some)); }
+            return new Expression.wait_expr(r);
+        }
+        if (expr is Expression.try_bind) {
+            let tb: mut TryBindExpression = expr.try_bind;
+            let r: mut TryBindExpression = new TryBindExpression();
+            r.variable_name = tb.variable_name;
+            if (tb.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(tb.type_spec.some); }
+            if (tb.rhs.is_some()) { r.rhs = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(tb.rhs.some)); }
+            r.location = tb.location.mutable_copy();
+            return new Expression.try_bind(r);
+        }
+        if (expr is Expression.match_expr) {
+            let me: MatchExpression = expr.match_expr;
+            let r: mut MatchExpression = new MatchExpression();
+            r.location = me.location.mutable_copy();
+            if (me.scrutinee.is_some()) { r.scrutinee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(me.scrutinee.some)); }
+            let ai: mut i64 = 0;
+            while (ai < cast<i64>(me.arms.size())) {
+                let arm: MatchArm = me.arms.at(cast<u64>(ai)).some;
+                let ra: mut MatchArm = new MatchArm();
+                ra.pattern = arm.pattern;
+                if (arm.guard.is_some()) { ra.guard = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.guard.some)); }
+                if (arm.body.is_some()) { ra.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.body.some)); }
+                ra.location = arm.location.mutable_copy();
+                r.arms.push(ra);
+                ai = ai + 1;
+            }
+            return new Expression.match_expr(r);
+        }
+        // Exhaustive leaf variants (no child expressions):
+        // constant, string_literal, bool_literal, void_literal, specializing_impl.
+        return expr;
+    }
+
+    // -----------------------------------------------------------------
+    // rewrite_meta_call_dispatch
+    //
+    // Dispatch a MetaCallExpression by func_name. Handles:
+    //   #defined(K)         -> BoolLiteral(true|false)
+    //   #option(K)          -> RETIRED (batch 2.3) — passthrough, unit-A error
+    //   #define(K,V)        -> set_option(K,V); VoidLiteral (side effect)
+    //   #typeof / #compiler / unknown -> passthrough (unchanged)
+    // -----------------------------------------------------------------
+    fun rewrite_meta_call_dispatch(mut this, mc: mut MetaCallExpression) -> mut Expression {
+        let eng: mut MetaEngine = this.eng.some;
+        // req3+4: a meta call to another user #fun, inside a #fun body — rewrite it
+        // to a plain function call so it resolves to the synthesized regular
+        // function in unit B (every user #fun is synthesized into unit B). This
+        // lets a value-template #fun call other #funs (#test(N) -> test(N)).
+        let umi: mut i64 = 0;
+        while (umi < cast<i64>(eng.all_meta_function_defs.size())) {
+            if (eng.all_meta_function_defs.at(cast<u64>(umi)).some.name == mc.func_name) {
+                let id: mut IdentifierExpression = new IdentifierExpression(mc.func_name);
+                let fc: mut FunctionCallExpression = new FunctionCallExpression();
+                fc.callee = new Option<mut Expression>.some(new Expression.identifier(id));
+                let ai: mut i64 = 0;
+                while (ai < cast<i64>(mc.arguments.size())) {
+                    fc.arguments.push(this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(ai)).some));
+                    ai = ai + 1;
+                }
+                return new Expression.function_call(fc);
+            }
+            umi = umi + 1;
+        }
+        if (mc.func_name == "defined") {
+            if (cast<i64>(mc.arguments.size()) >= 1) {
+                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                if (arg is Expression.string_literal) {
+                    let key: string = this.strip_string_quotes(arg.string_literal.value);
+                    let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
+                    if (eng.has_option(key)) { bl.value = "true"; } else { bl.value = "false"; }
+                    return new Expression.bool_literal(bl);
+                }
+            }
+            return new Expression.meta_call(mc);
+        }
+        // #option(K) — RETIRED (batch 2.3, redesign §3): the global option
+        // table is gone, replaced by the file-scoped #define store + bare-name
+        // condition reads. No unit-B fold here: the meta call passes through
+        // unchanged and the unit-A bind reports the unknown # call.
+        if (mc.func_name == "define") {
+            if (cast<i64>(mc.arguments.size()) >= 2) {
+                let arg_k: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                let arg_v: mut Expression = mc.arguments.at(cast<u64>(1)).some;
+                if (arg_k is Expression.string_literal) {
+                    if (arg_v is Expression.string_literal) {
+                        let key: string = this.strip_string_quotes(arg_k.string_literal.value);
+                        let val: string = this.strip_string_quotes(arg_v.string_literal.value);
+                        eng.set_option(key, val);
+                        let vl: mut VoidLiteralExpression = new VoidLiteralExpression();
+                        vl.value = "";
+                        return new Expression.void_literal(vl);
+                    }
+                }
+            }
+            return new Expression.meta_call(mc);
+        }
+        // R1: #error(msg) / #warn(msg) / #info(msg) — rewrite to a host-callback
+        // call that routes to the active SemanticModel's report_error/warning/info.
+        if (mc.func_name == "error" || mc.func_name == "warn" || mc.func_name == "info") {
+            if (cast<i64>(mc.arguments.size()) >= 1) {
+                let host_name: string = "penguin_meta_" + mc.func_name;
+                let rewritten_arg: mut Expression = this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(0)).some);
+                let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
+                let ma: mut MemberAccessExpression = new MemberAccessExpression();
+                ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
+                ma.member_name = host_name;
+                let fc: mut FunctionCallExpression = new FunctionCallExpression();
+                fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
+                fc.arguments.push(rewritten_arg);
+                return new Expression.function_call(fc);
+            }
+            return new Expression.meta_call(mc);
+        }
+        // #typeof(T) — Phase 6 v2: resolve T to a compile-time token, then emit a
+        // call to the token→pointer bridge __builtin.penguin_meta_get_type so the
+        // #fun receives the LIVE BoundType pointer (not an opaque token). This makes
+        // `t == #typeof(i32)` a reference comparison between two interned pointers.
+        // (Reflection itself is now real-reuse: t.fields()/methods()/variants() are
+        // direct method calls on the real emperor.BoundType — no per-op host callback.)
+        if (mc.func_name == "typeof") {
+            if (cast<i64>(mc.arguments.size()) >= 1) {
+                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
+                if (arg is Expression.identifier) {
+                    let type_name: string = arg.identifier.name;
+                    let bt_opt: Option<mut BoundType> = eng.resolve_type_by_name(type_name);
+                    if (bt_opt.is_some()) {
+                        let token: u64 = eng.get_or_assign_type_token(type_name);
+                        // emperor.penguin_meta_get_type(<token>)  -> BoundType
+                        let token_ce: mut ConstantExpression = new ConstantExpression(cast<string>(cast<i64>(token)));
+                        let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
+                        let ma: mut MemberAccessExpression = new MemberAccessExpression();
+                        ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
+                        ma.member_name = "penguin_meta_get_type";
+                        let fc: mut FunctionCallExpression = new FunctionCallExpression();
+                        fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
+                        fc.arguments.push(new Expression.constant(token_ce));
+                        return new Expression.function_call(fc);
+                    }
+                    if (eng.verbose >= 1) { __builtin.eprintln("[MetaEngine] #typeof: type '" + type_name + "' not resolved; passthrough"); }
+                }
+            }
+            return new Expression.meta_call(mc);
+        }
+        // #compiler() — return a real CompilerContext proxy. Unit B compiles
+        // meta_runtime.penguin (base_meta_sources), so `compiler().member(args)`
+        // becomes member_access(base=new emperor.CompilerContext(), member), which
+        // binds as a method call on the class; each method forwards to an
+        // emperor.penguin_meta_* host responder. `let c = compiler()` works
+        // (stateless instance). Must stay after the user-#fun probe loop above so a
+        // user-defined `#fun compiler` still shadows the builtin.
+        if (mc.func_name == "compiler") {
+            if (cast<i64>(mc.arguments.size()) == 0) {
+                let ne: mut NewExpression = new NewExpression();
+                ne.type_name = "emperor.CompilerContext";
+                return new Expression.new_expr(ne);
+            }
+            return new Expression.meta_call(mc);  // arity != 0: leave for the unit-A diagnostic
+        }
+        // unknown -> passthrough with recursively rewritten arguments (C6)
+        let rm: mut MetaCallExpression = new MetaCallExpression();
+        rm.func_name = mc.func_name;
+        let mai: mut i64 = 0;
+        while (mai < cast<i64>(mc.arguments.size())) {
+            rm.arguments.push(this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(mai)).some));
+            mai = mai + 1;
+        }
+        rm.trailing_block_raw = mc.trailing_block_raw;
+        rm.trailing_definition = mc.trailing_definition;
+        rm.location = mc.location.mutable_copy();
+        return new Expression.meta_call(rm);
+    }
+
+    // -----------------------------------------------------------------
+    // rewrite_meta_calls_in_stmt (C6: exhaustive over all 19 AST Statement
+    // variants — see AST.penguin `enum Statement`).
+    //
+    // Pre-walk a Statement AST, rewriting every Expression- and Statement-
+    // bearing sub-node including meta control statements (#if/#while/#for/
+    // #break). Pure leaf statements (continue_stmt, meta_continue_stmt) pass
+    // through unchanged.
+    // -----------------------------------------------------------------
+    fun rewrite_meta_calls_in_stmt(mut this, stmt: mut Statement) -> mut Statement {
+        if (stmt is Statement.expression) {
+            let es: mut ExpressionStatement = stmt.expression;
+            let r: mut ExpressionStatement = new ExpressionStatement();
+            if (es.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(es.expression.some)); }
+            r.location = es.location.mutable_copy();
+            return new Statement.expression(r);
+        }
+        if (stmt is Statement.block_expr) {
+            let bs: mut BlockExpressionStatement = stmt.block_expr;
+            let r: mut BlockExpressionStatement = new BlockExpressionStatement();
+            if (bs.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.expression.some)); }
+            r.location = bs.location.mutable_copy();
+            return new Statement.block_expr(r);
+        }
+        if (stmt is Statement.assignment) {
+            let as: mut AssignmentStatement = stmt.assignment;
+            let r: mut AssignmentStatement = new AssignmentStatement();
+            if (as.target.is_some()) { r.target = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.target.some)); }
+            r.operator_value = as.operator_value;
+            if (as.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.value.some)); }
+            r.location = as.location.mutable_copy();
+            return new Statement.assignment(r);
+        }
+        if (stmt is Statement.if_stmt) {
+            let ifs: mut IfStatement = stmt.if_stmt;
+            let r: mut IfStatement = new IfStatement();
+            r.location = ifs.location.mutable_copy();
+            if (ifs.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ifs.condition.some)); }
+            if (ifs.then_statement.is_some()) { r.then_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.then_statement.some)); }
+            if (ifs.else_statement.is_some()) { r.else_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.else_statement.some)); }
+            return new Statement.if_stmt(r);
+        }
+        if (stmt is Statement.while_stmt) {
+            let ws: mut WhileStatement = stmt.while_stmt;
+            let r: mut WhileStatement = new WhileStatement();
+            r.location = ws.location.mutable_copy();
+            if (ws.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ws.condition.some)); }
+            if (ws.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ws.body.some)); }
+            return new Statement.while_stmt(r);
+        }
+        if (stmt is Statement.for_stmt) {
+            let fs: mut ForStatement = stmt.for_stmt;
+            let r: mut ForStatement = new ForStatement();
+            r.variable_name = fs.variable_name;
+            r.variable_type = fs.variable_type;
+            if (fs.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(fs.type_spec.some); }
+            r.is_mutable = fs.is_mutable;
+            r.location = fs.location.mutable_copy();
+            if (fs.iterable.is_some()) { r.iterable = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(fs.iterable.some)); }
+            if (fs.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(fs.body.some)); }
+            return new Statement.for_stmt(r);
+        }
+        if (stmt is Statement.return_stmt) {
+            let rs: mut ReturnStatement = stmt.return_stmt;
+            let r: mut ReturnStatement = new ReturnStatement();
+            r.location = rs.location.mutable_copy();
+            if (rs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(rs.value.some)); }
+            return new Statement.return_stmt(r);
+        }
+        if (stmt is Statement.break_stmt) {
+            let bs: mut BreakStatement = stmt.break_stmt;
+            let r: mut BreakStatement = new BreakStatement();
+            r.location = bs.location.mutable_copy();
+            if (bs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.value.some)); }
+            return new Statement.break_stmt(r);
+        }
+        if (stmt is Statement.let_decl) {
+            let ld: mut LetDeclarationStatement = stmt.let_decl;
+            let r: mut LetDeclarationStatement = new LetDeclarationStatement();
+            r.is_mutable = ld.is_mutable;
+            r.variable_name = ld.variable_name;
+            r.variable_type = ld.variable_type;
+            if (ld.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(ld.type_spec.some); }
+            r.location = ld.location.mutable_copy();
+            if (ld.initializer.is_some()) { r.initializer = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ld.initializer.some)); }
+            return new Statement.let_decl(r);
+        }
+        if (stmt is Statement.connect_stmt) {
+            let cs: mut ConnectStatement = stmt.connect_stmt;
+            let r: mut ConnectStatement = new ConnectStatement();
+            r.location = cs.location.mutable_copy();
+            if (cs.source.is_some()) { r.source = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.source.some)); }
+            if (cs.sink.is_some()) { r.sink = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.sink.some)); }
+            return new Statement.connect_stmt(r);
+        }
+        if (stmt is Statement.try_stmt) {
+            let ts: mut TryStatement = stmt.try_stmt;
+            let r: mut TryStatement = new TryStatement();
+            r.location = ts.location.mutable_copy();
+            r.catch_var_name = ts.catch_var_name;
+            if (ts.catch_type_spec.is_some()) { r.catch_type_spec = new Option<mut TypeSpecifier>.some(ts.catch_type_spec.some); }
+            if (ts.try_block.is_some()) { r.try_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.try_block.some)); }
+            if (ts.catch_block.is_some()) { r.catch_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.catch_block.some)); }
+            return new Statement.try_stmt(r);
+        }
+        if (stmt is Statement.yield_stmt) {
+            let ys: mut YieldStatement = stmt.yield_stmt;
+            let r: mut YieldStatement = new YieldStatement();
+            r.location = ys.location.mutable_copy();
+            if (ys.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ys.value.some)); }
+            return new Statement.yield_stmt(r);
+        }
+        if (stmt is Statement.signal_stmt) {
+            let ss: mut SignalStatement = stmt.signal_stmt;
+            let r: mut SignalStatement = new SignalStatement();
+            r.location = ss.location.mutable_copy();
+            if (ss.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ss.expression.some)); }
+            return new Statement.signal_stmt(r);
+        }
+        if (stmt is Statement.meta_if_stmt) {
+            let mis: mut MetaIfStatement = stmt.meta_if_stmt;
+            let r: mut MetaIfStatement = new MetaIfStatement();
+            r.location = mis.location.mutable_copy();
+            if (mis.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(mis.condition.some)); }
+            if (mis.then_statement.is_some()) { r.then_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(mis.then_statement.some)); }
+            let bi: mut i64 = 0;
+            while (bi < cast<i64>(mis.elif_branches.size())) {
+                let br: mut MetaElifBranch = mis.elif_branches.at(cast<u64>(bi)).some;
+                let rb: mut MetaElifBranch = new MetaElifBranch();
+                if (br.condition.is_some()) { rb.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(br.condition.some)); }
+                if (br.body_statement.is_some()) { rb.body_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(br.body_statement.some)); }
+                let di: mut i64 = 0;
+                while (di < cast<i64>(br.body_definitions.size())) {
+                    rb.body_definitions.push(br.body_definitions.at(cast<u64>(di)).some);
+                    di = di + 1;
+                }
+                r.elif_branches.push(rb);
+                bi = bi + 1;
+            }
+            if (mis.else_statement.is_some()) { r.else_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(mis.else_statement.some)); }
+            return new Statement.meta_if_stmt(r);
+        }
+        if (stmt is Statement.meta_while_stmt) {
+            let mws: mut MetaWhileStatement = stmt.meta_while_stmt;
+            let r: mut MetaWhileStatement = new MetaWhileStatement();
+            r.location = mws.location.mutable_copy();
+            if (mws.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(mws.condition.some)); }
+            if (mws.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(mws.body.some)); }
+            return new Statement.meta_while_stmt(r);
+        }
+        if (stmt is Statement.meta_for_stmt) {
+            let mfs: mut MetaForStatement = stmt.meta_for_stmt;
+            let r: mut MetaForStatement = new MetaForStatement();
+            r.variable_name = mfs.variable_name;
+            r.variable_type = mfs.variable_type;
+            r.is_mutable = mfs.is_mutable;
+            r.location = mfs.location.mutable_copy();
+            if (mfs.iterable.is_some()) { r.iterable = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(mfs.iterable.some)); }
+            if (mfs.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(mfs.body.some)); }
+            return new Statement.meta_for_stmt(r);
+        }
+        if (stmt is Statement.meta_break_stmt) {
+            let mbs: mut MetaBreakStatement = stmt.meta_break_stmt;
+            let r: mut MetaBreakStatement = new MetaBreakStatement();
+            r.location = mbs.location.mutable_copy();
+            if (mbs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(mbs.value.some)); }
+            return new Statement.meta_break_stmt(r);
+        }
+        // Exhaustive leaf statement variants (no child expressions/statements):
+        // continue_stmt, meta_continue_stmt.
+        return stmt;
+    }
+}
+
+}

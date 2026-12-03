@@ -29,6 +29,10 @@ class IRFunction {
     // extern — so the LLVMEmitter must NOT route it through the _emperor_*
     // extern_map (its symbol is the plain mangled name, matching the lib's def).
     is_lib_export_decl: mut bool = false;
+    // R4: for global `<init>` functions, the originating .penguin-lib name
+    // ("" for local/user globals). Used by LLVMEmitter in JIT mode to group
+    // `<init>` calls into `@__penguin_lib_init_<lib>` vs `@__penguin_local_init_<tag>`.
+    init_source_lib_name: mut string = "";
     location: !mut SourceLocation = new SourceLocation("", 0, 0);
     // Names already allocated in this function. PenguinLang reuses source variable
     // names across sibling scopes (e.g. two `let x` in different if-branches of the

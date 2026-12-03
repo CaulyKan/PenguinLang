@@ -1,0 +1,37 @@
+// Fixture for MetaUserSrcGlobalsGc.md (C4 / F8 sentinel):
+// Defines globals with both a string literal initializer and a runtime
+// function-call / reference-object initializer, plus a helper that reads them
+// before and after GC pressure + __builtin.gc_collect().
+namespace meta_globals_fx {
+
+class MetaHolder {
+    text: string = "";
+    fun new(mut this, t: string) {
+        this.text = t;
+    }
+}
+
+fun make_meta_holder() -> mut MetaHolder {
+    return new MetaHolder("boxed-" + "ok");
+}
+
+let meta_tag: string = "meta-ok";
+let meta_holder: mut MetaHolder = make_meta_holder();
+
+fun churn_gc() {
+    let i: mut i64 = 0;
+    while (i < 256) {
+        let _tmp = new MetaHolder("garbage-" + cast<string>(i));
+        i = i + 1;
+    }
+    __builtin.gc_collect();
+}
+
+fun read_meta_globals() -> string {
+    let before: string = meta_tag + ":" + meta_holder.text;
+    churn_gc();
+    let after: string = meta_tag + ":" + meta_holder.text;
+    return before + "|" + after;
+}
+
+}

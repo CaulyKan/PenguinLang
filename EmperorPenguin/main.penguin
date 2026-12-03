@@ -73,6 +73,7 @@ initial {
         __builtin.eprintln("  --lib <file.penguin-lib>                   consume a dyn-lib (repeatable; deps resolved recursively)");
         __builtin.eprintln("  --libmeta=text|direct                      libmeta ingestion mode (default: direct)");
         __builtin.eprintln("  --define A=B / --meta-src <file>           compile-time option store / explicit unit-B meta sources");
+        __builtin.eprintln("  --meta-lib <path|soname>                   compile-time-only .penguin-lib or native .so/.dll for #fun JIT (never linked)");
         __builtin.eprintln("  -g / --debug                               emit DWARF debug info (function/line/variable) into the .ll");
         __builtin.eprintln("  --dump-index                               dump the GlobalIndex (symbols/types/instances/ifaces/users + fingerprints) to stderr after the semantic passes");
         __builtin.eprintln("  --incremental                             compile through an IncrementalSession (per-file snapshots + parse cache; behaviorally identical to the full compile)");
@@ -138,6 +139,32 @@ initial {
                         rmi = rmi + 1;
                     }
                 }
+                // R5: meta-libs=[...]: compile-time-only .penguin-lib or native
+                // shared libs for unit B (#fun JIT), never linked into the exe.
+                let pmli: mut i64 = 0;
+                while (pmli < cast<i64>(pproj.meta_libs.size())) {
+                    let raw_ml: string = pproj.meta_libs.at(cast<u64>(pmli)).some;
+                    let resolved_ml: mut string = raw_ml;
+                    if (string_length(raw_ml) > 0 && string_char_at(raw_ml, 0) != "/") {
+                        let cand_ml: string = path_combine(pdir, raw_ml);
+                        if (string_char_at(raw_ml, 0) == "." || string_find(raw_ml, "/") >= 0 || _utils.file_exists(cand_ml)) {
+                            resolved_ml = cand_ml;
+                        }
+                    }
+                    let ml_dup: mut bool = false;
+                    let mldi: mut i64 = 0;
+                    while (mldi < cast<i64>(config.meta_lib_paths.size())) {
+                        if (config.meta_lib_paths.at(cast<u64>(mldi)).some == resolved_ml) {
+                            ml_dup = true;
+                        }
+                        mldi = mldi + 1;
+                    }
+                    if (!ml_dup) {
+                        config.meta_lib_paths.push(resolved_ml);
+                        if (config.verbose >= 1) { __builtin.eprintln("[EmperorPenguin Project] meta-lib: " + resolved_ml); }
+                    }
+                    pmli = pmli + 1;
+                }
             }
             pscan = pscan + 1;
         }
@@ -198,6 +225,132 @@ initial {
         lib_state = load_lib_chain(config.lib_paths, compiler_exe_dir());
         if (lib_state.has_error) {
             __builtin.exit(1);
+        }
+    }
+
+    // R5: partition --meta-lib entries into compile-time-only .penguin-libs
+    // (loaded into unit B via load_lib_chain, NEVER into unit A or .libs) and
+    // native shared libraries (.so / .dll / sonames, loaded into JITDylib).
+    let meta_penguin_lib_paths: mut _utils.List<string> = new _utils.List<string>();
+    let meta_native_lib_paths: mut _utils.List<string> = new _utils.List<string>();
+    {
+        let mli: mut i64 = 0;
+        while (mli < cast<i64>(config.meta_lib_paths.size())) {
+            let mp: string = config.meta_lib_paths.at(cast<u64>(mli)).some;
+            let is_plib: mut bool = string_ends_with(mp, ".penguin-lib");
+            if (!is_plib && _utils.file_exists(mp)) {
+                let ft: LibFooter = read_lib_footer(mp);
+                if (ft.found) { is_plib = true; }
+            }
+            if (is_plib) {
+                meta_penguin_lib_paths.push(mp);
+            } else {
+                meta_native_lib_paths.push(mp);
+            }
+            mli = mli + 1;
+        }
+    }
+    if (meta_penguin_lib_paths.size() > 0 && (!config.dl_enabled || !dynlib_available())) {
+        __builtin.eprintln("[EmperorPenguin] Error: --meta-lib with a .penguin-lib requires --enable-dl and a dyn-lib-capable compiler (pass3+ built from EmperorPenguinPass2.penguins)");
+        __builtin.exit(1);
+    }
+    let meta_lib_state: mut LibLoadState = new LibLoadState();
+    if (meta_penguin_lib_paths.size() > 0) {
+        meta_lib_state = load_lib_chain(meta_penguin_lib_paths, compiler_exe_dir());
+        if (meta_lib_state.has_error) {
+            __builtin.exit(1);
+        }
+    }
+
+    // Merge unit-A lib_state + compile-time-only meta_lib_state for unit B,
+    // deduplicating by lib_name while keeping meta_lib_docs 1:1 aligned with
+    // <libdecls:...> entries in meta_lib_sources (deps-first order preserved).
+    let unit_b_lib_sources: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    let unit_b_lib_docs: mut _utils.List<string> = new _utils.List<string>();
+    let unit_b_lib_instances: mut _utils.List<string> = new _utils.List<string>();
+    let unit_b_lib_so_paths: mut _utils.List<string> = new _utils.List<string>();
+    let unit_b_lib_names: mut _utils.List<string> = new _utils.List<string>();
+    {
+        let ci: mut i64 = 0;
+        while (ci < cast<i64>(lib_state.sources.size())) {
+            unit_b_lib_sources.push(lib_state.sources.at(cast<u64>(ci)).some);
+            ci = ci + 1;
+        }
+        ci = 0;
+        while (ci < cast<i64>(lib_state.meta_docs.size())) {
+            unit_b_lib_docs.push(lib_state.meta_docs.at(cast<u64>(ci)).some);
+            ci = ci + 1;
+        }
+        ci = 0;
+        while (ci < cast<i64>(lib_state.instances.size())) {
+            unit_b_lib_instances.push(lib_state.instances.at(cast<u64>(ci)).some);
+            ci = ci + 1;
+        }
+        ci = 0;
+        while (ci < cast<i64>(lib_state.so_paths.size())) {
+            unit_b_lib_so_paths.push(lib_state.so_paths.at(cast<u64>(ci)).some);
+            ci = ci + 1;
+        }
+        ci = 0;
+        while (ci < cast<i64>(lib_state.lib_names.size())) {
+            unit_b_lib_names.push(lib_state.lib_names.at(cast<u64>(ci)).some);
+            ci = ci + 1;
+        }
+        // Append only libs from meta_lib_state not already in unit_b_lib_names.
+        let added_meta_names: mut _utils.List<string> = new _utils.List<string>();
+        let mni: mut i64 = 0;
+        while (mni < cast<i64>(meta_lib_state.lib_names.size())) {
+            let mln: string = meta_lib_state.lib_names.at(cast<u64>(mni)).some;
+            let already: mut bool = false;
+            let ei: mut i64 = 0;
+            while (ei < cast<i64>(unit_b_lib_names.size())) {
+                if (unit_b_lib_names.at(cast<u64>(ei)).some == mln) { already = true; }
+                ei = ei + 1;
+            }
+            if (!already) {
+                unit_b_lib_names.push(mln);
+                added_meta_names.push(mln);
+                if (mni < cast<i64>(meta_lib_state.so_paths.size())) {
+                    unit_b_lib_so_paths.push(meta_lib_state.so_paths.at(cast<u64>(mni)).some);
+                }
+            }
+            mni = mni + 1;
+        }
+        let doc_cursor: mut i64 = 0;
+        let msi: mut i64 = 0;
+        while (msi < cast<i64>(meta_lib_state.sources.size())) {
+            let msrc: SourceInput = meta_lib_state.sources.at(cast<u64>(msi)).some;
+            let is_decl: bool = string_length(msrc.filename) > 10 && string_substring(msrc.filename, 0, 10) == "<libdecls:";
+            let keep: mut bool = false;
+            let ki: mut i64 = 0;
+            while (ki < cast<i64>(added_meta_names.size())) {
+                if (added_meta_names.at(cast<u64>(ki)).some == msrc.lib_name) { keep = true; }
+                ki = ki + 1;
+            }
+            if (keep) {
+                unit_b_lib_sources.push(msrc);
+                if (is_decl && doc_cursor < cast<i64>(meta_lib_state.meta_docs.size())) {
+                    unit_b_lib_docs.push(meta_lib_state.meta_docs.at(cast<u64>(doc_cursor)).some);
+                }
+            }
+            if (is_decl) {
+                doc_cursor = doc_cursor + 1;
+            }
+            msi = msi + 1;
+        }
+        let mii: mut i64 = 0;
+        while (mii < cast<i64>(meta_lib_state.instances.size())) {
+            let minst: string = meta_lib_state.instances.at(cast<u64>(mii)).some;
+            let idup: mut bool = false;
+            let idi: mut i64 = 0;
+            while (idi < cast<i64>(unit_b_lib_instances.size())) {
+                if (unit_b_lib_instances.at(cast<u64>(idi)).some == minst) { idup = true; }
+                idi = idi + 1;
+            }
+            if (!idup) {
+                unit_b_lib_instances.push(minst);
+            }
+            mii = mii + 1;
         }
     }
 
@@ -289,6 +442,7 @@ initial {
             let slot_input: mut SourceInput = new SourceInput(src.filename, "");
             slot_input.is_lib = true;
             slot_input.is_lib_decl_slot = true;
+            slot_input.lib_name = src.lib_name;
             inputs.push(slot_input);
             if (config.verbose >= 1) { __builtin.eprintln("[EmperorPenguin Dynlib] Libmeta decl slot (direct injection): " + src.filename); }
             si = si + 1;
@@ -296,6 +450,7 @@ initial {
         }
         let lib_input: mut SourceInput = new SourceInput(src.filename, src.source);
         lib_input.is_lib = true;
+        lib_input.lib_name = src.lib_name;
         inputs.push(lib_input);
         if (config.verbose >= 1) { __builtin.eprintln("[EmperorPenguin Dynlib] Merged lib source: " + src.filename); }
         si = si + 1;
@@ -363,9 +518,9 @@ initial {
     // Sessions do not carry --meta-src (unit-B recursion is full-compile
     // territory) — such invocations fall back to the plain path with a
     // note.
-    let use_session: bool = config.incremental && cast<i64>(config.meta_source_files.size()) == 0;
+    let use_session: bool = config.incremental && cast<i64>(config.meta_source_files.size()) == 0 && cast<i64>(config.meta_lib_paths.size()) == 0;
     if (config.incremental && !use_session) {
-        __builtin.eprintln("[EmperorPenguin] Note: --incremental is not supported with --meta-src; running the plain full compile.");
+        __builtin.eprintln("[EmperorPenguin] Note: --incremental is not supported with --meta-src or --meta-lib; running the plain full compile.");
     }
     let result: mut BoundCompilationUnit = if (use_session) {
         let session: mut IncrementalSession = new IncrementalSession();
@@ -388,6 +543,14 @@ initial {
                 smi = smi + 1;
             }
         }
+        // R4/R5: forward loaded .penguin-lib + native meta-lib state into unit B.
+        session.meta_lib_sources = unit_b_lib_sources;
+        session.meta_lib_docs = unit_b_lib_docs;
+        session.meta_lib_instances = unit_b_lib_instances;
+        session.meta_lib_so_paths = unit_b_lib_so_paths;
+        session.meta_lib_names = unit_b_lib_names;
+        session.meta_native_libs = meta_native_lib_paths;
+        session.meta_use_direct_libmeta = use_direct_libmeta;
         session.compile_first(inputs);
         // Batch 4.2: the didChange transaction driver (--edit, in order).
         // Each edit is one update()+recompute() transaction; the LAST
@@ -448,6 +611,14 @@ initial {
                 mdi = mdi + 1;
             }
         }
+        // R4/R5: forward loaded .penguin-lib + native meta-lib state into unit B.
+        compiler.meta_lib_sources = unit_b_lib_sources;
+        compiler.meta_lib_docs = unit_b_lib_docs;
+        compiler.meta_lib_instances = unit_b_lib_instances;
+        compiler.meta_lib_so_paths = unit_b_lib_so_paths;
+        compiler.meta_lib_names = unit_b_lib_names;
+        compiler.meta_native_libs = meta_native_lib_paths;
+        compiler.meta_use_direct_libmeta = use_direct_libmeta;
         let r2: mut BoundCompilationUnit = compiler.compile_sources(inputs);
 
         // Batch 3.1: the GlobalIndex reconciliation dump (stderr only — stdout

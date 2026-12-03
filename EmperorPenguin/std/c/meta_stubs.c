@@ -45,6 +45,11 @@ _emperor_string* _emperor_penguin_jit_get_error(void) {
         "meta JIT unavailable in this build (no LLVM ORC linked)");
 }
 
+int _emperor_penguin_jit_load_library(penguin_jit_ctx_t ctx, const _emperor_string* path) {
+    (void)ctx; (void)path;
+    return -1;
+}
+
 int64_t _emperor_penguin_jit_call_i64_0(void* fn) {
     (void)fn;
     return 0;

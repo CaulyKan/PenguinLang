@@ -16,6 +16,15 @@ namespace emperor {
 // from the mut-this pipeline methods, which is a mutable view of the Auto field.
 class LLVMEmitter {
     verbose: i64 = 0;
+    // R4 (unit B JIT module mode): when true, lib globals emit as
+    // `external global`, `@main` is suppressed, and per-lib / local idempotent
+    // init functions (`@__penguin_lib_init_<lib>` / `@__penguin_local_init_<tag>`)
+    // are emitted to register GC roots, store string literal initializers, and
+    // run global `<init>` functions.
+    is_jit_module: bool = false;
+    jit_module_tag: string = "";
+    emitted_jit_lib_inits: _utils.List<string> = new _utils.List<string>();
+    emitted_jit_local_init: bool = false;
     // The emitted IR is platform-independent: the try/catch sjlj landing pad
     // always uses the TWO-argument _setjmp form (jmp_buf, frame). mingw-w64's
     // x64 _setjmp takes (jmp_buf, frame) and needs the explicit NULL frame (a
@@ -310,6 +319,8 @@ class LLVMEmitter {
         this.gc_defidx_enum_defs = new _utils.List<mut BoundEnumDefinition>();
         this.gc_defidx_built = false;
         this.current_unit = new Option<mut BoundCompilationUnit>.some(unit);
+        this.emitted_jit_lib_inits = new _utils.List<string>();
+        this.emitted_jit_local_init = false;
         this.plan = new EmitPlan(this);
         this.debug.debug_init_compile_unit(module.location.filename);
         // ---- Pre-emission sweep: the explicit EmitPlan (batch 1.1). One
@@ -329,7 +340,11 @@ class LLVMEmitter {
         let saved_sb: mut StringBuilder = this.sb;
         this.sb = func_sb;
         this.emit_functions();
-        this.emit_main(module);
+        if (this.is_jit_module) {
+            this.emit_jit_inits(module);
+        } else {
+            this.emit_main(module);
+        }
         this.sb = saved_sb;
         // Now build the full output: types + globals + declarations + functions
         if (this.verbose >= 1) { __builtin.eprintln("[EmperorPenguin LLVM] Emitting type definitions..."); }
@@ -844,6 +859,192 @@ class LLVMEmitter {
         this.gc_frame_local = "%__gcf";
         this.gc_frame_prev_gep = "%__gcf.prev";
         return true;
+    }
+
+    // Emit GC root registration for a single global variable (shared by
+    // emit_main and emit_jit_inits).
+    fun emit_global_gc_root(mut this, gv: IRGlobalVariable) {
+        let global_name: string = "@" + sanitize_name(gv.name);
+        let vc_struct: string = this.types.value_class_struct_type(gv.ir_type);
+        if (string_length(vc_struct) > 0) {
+            let vc_size: i64 = this.types.llvm_type_size(vc_struct);
+            // Match the std extern's ABI (_gc_scan_add(addr: u64, size: i64)).
+            let addr_tmp: string = this.values.next_tmp();
+            this.sb.append("  " + addr_tmp + " = ptrtoint ptr " + global_name + " to i64\n");
+            this.sb.append("  call void @_emperor_gc_scan_add(i64 " + addr_tmp + ", i64 " + cast<string>(vc_size) + ")\n");
+        } else if (this.types.is_string_type(gv.ir_type) || this.types.is_ref_type(gv.ir_type)) {
+            this.sb.append("  call void @_emperor_gc_add_root(ptr " + global_name + ")\n");
+        } else {
+            // ENUM-typed global: storage is an inline {meta, tag, payload}
+            // struct whose payload may hold references — register as a
+            // conservative scan region like value-class globals.
+            let enum_lt: string = this.types.ir_type_to_llvm(gv.ir_type);
+            if (this.string_starts_with(enum_lt, "%enum.")) {
+                let enum_name: string = string_substring(enum_lt, 6, string_length(enum_lt) - 6);
+                if (this.types.find_enum_layout(enum_name).is_none()) {
+                    this.gcscan.ensure_gc_layout(enum_name, false);
+                }
+                let found_enum: Option<EnumLayout> = this.types.find_enum_layout(enum_name);
+                if (found_enum.is_some()) {
+                    let enum_size: i64 = this.types.llvm_type_size(enum_lt);
+                    if (enum_size > 0) {
+                        let addr_tmp: string = this.values.next_tmp();
+                        this.sb.append("  " + addr_tmp + " = ptrtoint ptr " + global_name + " to i64\n");
+                        this.sb.append("  call void @_emperor_gc_scan_add(i64 " + addr_tmp + ", i64 " + cast<string>(enum_size) + ")\n");
+                    }
+                }
+            }
+        }
+    }
+
+    // Emit string-literal runtime store for a single global variable (shared
+    // by emit_main and emit_jit_inits).
+    fun emit_global_string_init(mut this, gv: IRGlobalVariable) {
+        if (this.types.is_string_type(gv.ir_type) && gv.initializer_value != "null" && gv.initializer_value != "") {
+            let val: string = strip_string_quotes(gv.initializer_value);
+            let entry: Option<StringLitEntry> = this.globals.find_string_lit(val);
+            if (entry.is_some()) {
+                let global_name: string = "@" + sanitize_name(gv.name);
+                this.sb.append("  store ptr " + entry.some.global_name() + ", ptr " + global_name + "\n");
+            }
+        }
+    }
+
+    // R4: unit B JIT global initialization & GC root registration (replaces
+    // emit_main in JIT mode). Emits:
+    //   - `define i64 @__penguin_lib_init_<sanitized_lib>()` for each distinct
+    //     non-empty `source_lib_name` that has globals or init functions;
+    //   - `define i64 @__penguin_local_init_<jit_module_tag>()` if any non-lib
+    //     globals or init functions exist.
+    fun emit_jit_inits(mut this, module: IRModule) {
+        let gkeys: mut _utils.List<string> = new _utils.List<string>();
+        let gk: mut i64 = 0;
+        while (gk < cast<i64>(module.global_variables.size())) {
+            gkeys.push(sanitize_name(module.global_variables.at(cast<u64>(gk)).some.name));
+            gk = gk + 1;
+        }
+        let gidx: _utils.List<i64> = merge_sort_string_indices(gkeys);
+
+        // Collect distinct non-empty source_lib_names from lib globals and lib init functions.
+        let lib_names: mut _utils.List<string> = new _utils.List<string>();
+        let gi: mut i64 = 0;
+        while (gi < cast<i64>(gidx.size())) {
+            let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+            if (gv.is_lib_global && string_length(gv.source_lib_name) > 0) {
+                let seen: mut bool = false;
+                let si: mut i64 = 0;
+                while (si < cast<i64>(lib_names.size())) {
+                    if (lib_names.at(cast<u64>(si)).some == gv.source_lib_name) { seen = true; }
+                    si = si + 1;
+                }
+                if (!seen) {
+                    lib_names.push(gv.source_lib_name);
+                }
+            }
+            gi = gi + 1;
+        }
+        let ini: mut i64 = 0;
+        while (ini < cast<i64>(module.init_functions.size())) {
+            let init_func: IRFunction = module.init_functions.at(cast<u64>(ini)).some;
+            if (string_length(init_func.init_source_lib_name) > 0) {
+                let seen2: mut bool = false;
+                let si2: mut i64 = 0;
+                while (si2 < cast<i64>(lib_names.size())) {
+                    if (lib_names.at(cast<u64>(si2)).some == init_func.init_source_lib_name) { seen2 = true; }
+                    si2 = si2 + 1;
+                }
+                if (!seen2) {
+                    lib_names.push(init_func.init_source_lib_name);
+                }
+            }
+            ini = ini + 1;
+        }
+
+        // Emit one idempotent init function per distinct lib name.
+        let li: mut i64 = 0;
+        while (li < cast<i64>(lib_names.size())) {
+            let lname: string = lib_names.at(cast<u64>(li)).some;
+            let fn_sym: string = "@__penguin_lib_init_" + sanitize_jit_ident(lname);
+            this.tmp_counter = 0;
+            this.sb.append("define i64 " + fn_sym + "() {\n");
+            this.sb.append("entry:\n");
+            gi = 0;
+            while (gi < cast<i64>(gidx.size())) {
+                let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+                if (gv.is_lib_global && gv.source_lib_name == lname) {
+                    this.emit_global_gc_root(gv);
+                }
+                gi = gi + 1;
+            }
+            gi = 0;
+            while (gi < cast<i64>(gidx.size())) {
+                let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+                if (gv.is_lib_global && gv.source_lib_name == lname) {
+                    this.emit_global_string_init(gv);
+                }
+                gi = gi + 1;
+            }
+            ini = 0;
+            while (ini < cast<i64>(module.init_functions.size())) {
+                let init_func: IRFunction = module.init_functions.at(cast<u64>(ini)).some;
+                if (init_func.init_source_lib_name == lname) {
+                    this.sb.append("  call void " + this.globals.llvm_func_name(init_func.name) + "()\n");
+                }
+                ini = ini + 1;
+            }
+            this.sb.append("  ret i64 0\n");
+            this.sb.append("}\n");
+            this.emitted_jit_lib_inits.push(lname);
+            li = li + 1;
+        }
+
+        // Emit local (non-lib) global init function if any local globals or init functions exist.
+        let has_local: mut bool = false;
+        gi = 0;
+        while (gi < cast<i64>(gidx.size())) {
+            let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+            if (!gv.is_lib_global) { has_local = true; }
+            gi = gi + 1;
+        }
+        ini = 0;
+        while (ini < cast<i64>(module.init_functions.size())) {
+            let init_func: IRFunction = module.init_functions.at(cast<u64>(ini)).some;
+            if (string_length(init_func.init_source_lib_name) == 0) { has_local = true; }
+            ini = ini + 1;
+        }
+        if (has_local) {
+            let local_sym: string = "@__penguin_local_init_" + sanitize_jit_ident(this.jit_module_tag);
+            this.tmp_counter = 0;
+            this.sb.append("define i64 " + local_sym + "() {\n");
+            this.sb.append("entry:\n");
+            gi = 0;
+            while (gi < cast<i64>(gidx.size())) {
+                let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+                if (!gv.is_lib_global) {
+                    this.emit_global_gc_root(gv);
+                }
+                gi = gi + 1;
+            }
+            gi = 0;
+            while (gi < cast<i64>(gidx.size())) {
+                let gv: IRGlobalVariable = module.global_variables.at(cast<u64>(gidx.at_unchecked(cast<u64>(gi)))).some;
+                if (!gv.is_lib_global) {
+                    this.emit_global_string_init(gv);
+                }
+                gi = gi + 1;
+            }
+            ini = 0;
+            while (ini < cast<i64>(module.init_functions.size())) {
+                let init_func: IRFunction = module.init_functions.at(cast<u64>(ini)).some;
+                if (string_length(init_func.init_source_lib_name) == 0) {
+                    this.sb.append("  call void " + this.globals.llvm_func_name(init_func.name) + "()\n");
+                }
+                ini = ini + 1;
+            }
+            this.sb.append("  ret i64 0\n");
+            this.sb.append("}\n");
+            this.emitted_jit_local_init = true;
+        }
     }
 
     fun emit_main(mut this, module: IRModule) {

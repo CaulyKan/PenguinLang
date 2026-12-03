@@ -87,6 +87,9 @@ FORWARDED SEMANTIC FLAGS (full mode only — passed to the emitter verbatim)
   --libmeta=text|direct               libmeta ingestion mode (default: direct)
   --define A=B                        seed the compile-time option store
   --meta-src <file>                   explicit unit-B meta sources (repeatable)
+  --meta-lib <path|soname>            compile-time-only .penguin-lib or native
+                                      .so/.dll for #fun JIT (repeatable; never
+                                      linked into the final executable)
 
 ENVIRONMENT
   EMPEROR_EMITTER   emitter binary (alternative to --emitter)
@@ -268,7 +271,7 @@ link_exe() {
             # .so's undefined _emperor_penguin_jit_* refs bind from this exe at
             # load time (-rdynamic) — the archive members must be present.
             args+=(-Wl,--whole-archive "$tmp/libpenguin_jit.a" -Wl,--no-whole-archive
-                   -rdynamic -Wl,--export-dynamic -lstdc++)
+                   -rdynamic -Wl,--export-dynamic -lstdc++ -ldl)
         elif [ -n "$llvm_win" ] && [ -f "$tmp/libpenguin_jit.a" ]; then
             if [[ $clang == *mingw* ]]; then
                 args+=("$tmp/libpenguin_jit.a" "$llvm_win/lib/libLLVM-22.dll.a"
@@ -509,6 +512,17 @@ link|link-lib)
                 lib=$(abs_path "$1")
                 EMITTER_ARGS+=(--lib "$lib")
                 LIBS+=("$lib") ;;
+            --meta-lib|-meta-lib)
+                # R5: compile-time-only library for #fun JIT — forwarded ONLY
+                # to the emitter, NEVER added to LIBS.
+                shift; [ $# -gt 0 ] || die "--meta-lib needs a value"
+                mlib=$1
+                if [ -f "$mlib" ]; then mlib=$(abs_path "$mlib"); fi
+                EMITTER_ARGS+=(--meta-lib "$mlib") ;;
+            --meta-lib=*|-meta-lib=*)
+                mlib=${1#*=}
+                if [ -f "$mlib" ]; then mlib=$(abs_path "$mlib"); fi
+                EMITTER_ARGS+=(--meta-lib "$mlib") ;;
             --release|-release) RELEASE=1 ;;   # script flag: never forwarded
             --emitter)
                 shift; [ $# -gt 0 ] || die "--emitter needs a value"

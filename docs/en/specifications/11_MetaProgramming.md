@@ -167,9 +167,18 @@ class foo {
 
 `#error("...")` inside a specializing block aborts compilation for that instantiation. Gates may be `#fun` calls (JIT-evaluated); activated impl slots are read back and injected by the monomorphizer.
 
-## Extra Meta Sources
+## Extra Meta Sources & Meta Libraries
 
 A `#fun` can call user code if the file is listed as a meta source: `--meta-src file.penguin` (or `meta-sources=[...]` in a project file). Meta sources are compiled into unit B verbatim and are the only user code visible at compile time (explicit list, no re-entry).
+
+### Calling `.penguin-lib` and Native Libraries from `#fun`
+
+- **Regular `--lib` / auto-std**: Any `.penguin-lib` loaded via `--lib`, `.penguins` `lib = [...]`, or `--enable-std` (auto-std) is automatically visible inside `#fun` — including exported functions, classes, methods, generics, and globals.
+- **Compile-time-only libraries (`--meta-lib` / `meta-libs`)**: Pass `--meta-lib <path|soname>` (repeatable) or `meta-libs = [...]` in a `.penguins` project file to load a library into unit B **only**, without linking it into the final executable:
+  - `.penguin-lib` paths are loaded through the dependency chain into unit B and never added to the final binary's link inputs.
+  - Native shared libraries (`.so`, `.dll`, `.dylib`, or system sonames such as `libm.so.6`) are loaded into the meta JIT session via `dlopen` / `LoadLibrary`. Missing or unreadable libraries fail compilation with a clear error.
+- **Auto-collected `extern fun` declarations**: User `extern fun` declarations (top-level or inside namespaces) in the compiled sources are automatically collected into unit B (`<meta_user_externs>`). Bare top-level `extern fun` declarations reuse the standard C ABI marshaling (`string` arguments pass their `const char*` payload; `string` returns copy via `_emperor_string_adopt_cstring`), and namespaced `extern fun` declarations map to `<ns>_<name>`.
+- **LSP note**: On POSIX platforms, `dlopen` caches loaded shared libraries by path/soname for the lifetime of a process. In a long-lived LSP server process, rebuilding a `.penguin-lib` or native `.so` in place will continue to resolve the previously loaded image until the server restarts.
 
 ## Not Implemented
 

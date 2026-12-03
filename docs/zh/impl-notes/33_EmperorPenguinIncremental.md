@@ -58,7 +58,7 @@
 
 ### CLI 标志
 
-- `--incremental`——让编译经 `IncrementalSession` 走（per-file 快照 + 解析缓存）。行为与普通全量编译一致；与 `--meta-src` 组合不受支持（改为运行普通全量编译并在 stderr 提示）。
+- `--incremental`——让编译经 `IncrementalSession` 走（per-file 快照 + 解析缓存）。行为与普通全量编译一致；与 `--meta-src` 或 `--meta-lib` 组合不受支持（改为运行普通全量编译并在 stderr 提示）。
 - `--edit=<file>=<replacement>`——配合 `--incremental`：首次编译后，把 `<file>` 的文本替换为 `<replacement>` 的内容并重新编译会话。可重复；编辑按顺序应用。测试套件以此从一次调用驱动两段编译事务。
 
 ## LSP 集成：LspCompileActor

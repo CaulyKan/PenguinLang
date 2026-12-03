@@ -1,0 +1,423 @@
+namespace emperor {
+
+// MetaCallerStub — structured per-call-site caller-stub IR generation and
+// invocation (batch R2: S2 structured StubSpec/StubParam/StubRet with exact
+// primitive widths, C1 handle-based return channels via MetaRegistry, C2
+// canonical full_name keying & collision-free JIT entry symbols, C3 context
+// stack isolation).
+// Registered in ALL 5 source sets:
+// EmperorPenguinPass1.penguins, EmperorPenguinPass2.penguins,
+// EmperorPenguinLib.penguins, MagellanicPenguin/LspServer/LspServerWin.penguins,
+// EmperorPenguin/tools/PenguinToolsWin.penguins.
+
+enum StubParamKind {
+    IntConst;
+    TypeHandle;
+    StringHandle;
+    DoubleHandle;
+    FloatHandle;
+    ObjectHandle;
+}
+
+class StubParam {
+    kind: !mut StubParamKind = new StubParamKind.IntConst();
+    llvm_type: string = "i64";
+    value: i64 = 0;
+
+    fun new(mut this, kind: StubParamKind, llvm_type: string, value: i64) {
+        this.kind = kind;
+        this.llvm_type = llvm_type;
+        this.value = value;
+    }
+}
+
+enum StubRetKind {
+    VoidRet;
+    DirectI64;
+    SignedInt;
+    UnsignedInt;
+    DoubleRet;
+    FloatRet;
+    TypeRet;
+    StringRet;
+    ObjectRet;
+}
+
+class StubRet {
+    kind: !mut StubRetKind = new StubRetKind.DirectI64();
+    llvm_type: string = "i64";
+
+    fun new(mut this, kind: StubRetKind, llvm_type: string) {
+        this.kind = kind;
+        this.llvm_type = llvm_type;
+    }
+}
+
+class StubSpec {
+    callee: string = "";
+    parameters: mut _utils.List<StubParam> = new _utils.List<StubParam>();
+    ret: !mut StubRet = new StubRet(new StubRetKind.DirectI64(), "i64");
+
+    fun new(mut this, callee: string, ret: StubRet) {
+        this.callee = callee;
+        this.ret = ret;
+    }
+}
+
+// Pure helper (S2): map a #fun parameter's (meta_kind, declared_static_type)
+// to the exact LLVM IR parameter type synthesized by MetaFunSynth.
+fun llvm_type_for_param(param_kind: string, declared_type: string) -> string {
+    if (param_kind == "type" || param_kind == "string" || param_kind == "unstructured_ast") {
+        return "ptr";
+    }
+    if (param_kind == "ast") {
+        return "i64";
+    }
+    if (param_kind == "object") {
+        if (string_length(declared_type) > 0) {
+            return "ptr";
+        }
+        // Typeless object param (e.g. synthesized `_template_X` param):
+        // MetaFunSynth types it as i64.
+        return "i64";
+    }
+    let eff: mut string = param_kind;
+    if (string_length(declared_type) > 0) {
+        eff = declared_type;
+    }
+    if (eff == "i8" || eff == "u8" || eff == "bool") { return "i8"; }
+    if (eff == "i16" || eff == "u16") { return "i16"; }
+    if (eff == "i32" || eff == "u32" || eff == "char") { return "i32"; }
+    if (eff == "i64" || eff == "u64") { return "i64"; }
+    if (eff == "float" || eff == "f32") { return "float"; }
+    if (eff == "double" || eff == "f64") { return "double"; }
+    return "i64";
+}
+
+// Pure helper (S2): build a structured StubParam from (param_kind,
+// declared_static_type, baked_i64_value).
+fun stub_param_from_kind(param_kind: string, declared_type: string, value: i64) -> StubParam {
+    let lty: string = llvm_type_for_param(param_kind, declared_type);
+    if (param_kind == "type") {
+        return new StubParam(new StubParamKind.TypeHandle(), lty, value);
+    }
+    if (param_kind == "string" || param_kind == "unstructured_ast") {
+        return new StubParam(new StubParamKind.StringHandle(), lty, value);
+    }
+    if (param_kind == "double") {
+        if (lty == "float") {
+            return new StubParam(new StubParamKind.FloatHandle(), lty, value);
+        }
+        return new StubParam(new StubParamKind.DoubleHandle(), lty, value);
+    }
+    if (param_kind == "object") {
+        if (string_length(declared_type) > 0) {
+            return new StubParam(new StubParamKind.ObjectHandle(), lty, value);
+        }
+        return new StubParam(new StubParamKind.IntConst(), lty, value);
+    }
+    return new StubParam(new StubParamKind.IntConst(), lty, value);
+}
+
+// Pure helper (S2): map a #fun's declared return type spelling to its exact
+// StubRet (LLVM return type + marshaling strategy back to the arity-0 i64
+// trampoline). Reference/type/string/double/float returns register their live
+// result into MetaRegistry and return the unique 1-based i64 handle (C1).
+fun stub_ret_for_type(ret_type_name: string) -> StubRet {
+    if (string_length(ret_type_name) == 0 || ret_type_name == "void") {
+        return new StubRet(new StubRetKind.VoidRet(), "void");
+    }
+    if (ret_type_name == "type") {
+        return new StubRet(new StubRetKind.TypeRet(), "ptr");
+    }
+    if (ret_type_name == "string") {
+        return new StubRet(new StubRetKind.StringRet(), "ptr");
+    }
+    if (ret_type_name == "bool") {
+        return new StubRet(new StubRetKind.UnsignedInt(), "i8");
+    }
+    if (ret_type_name == "i8") {
+        return new StubRet(new StubRetKind.SignedInt(), "i8");
+    }
+    if (ret_type_name == "i16") {
+        return new StubRet(new StubRetKind.SignedInt(), "i16");
+    }
+    if (ret_type_name == "i32") {
+        return new StubRet(new StubRetKind.SignedInt(), "i32");
+    }
+    if (ret_type_name == "u8") {
+        return new StubRet(new StubRetKind.UnsignedInt(), "i8");
+    }
+    if (ret_type_name == "u16") {
+        return new StubRet(new StubRetKind.UnsignedInt(), "i16");
+    }
+    if (ret_type_name == "u32" || ret_type_name == "char") {
+        return new StubRet(new StubRetKind.UnsignedInt(), "i32");
+    }
+    if (ret_type_name == "i64" || ret_type_name == "u64" || ret_type_name == "ast") {
+        return new StubRet(new StubRetKind.DirectI64(), "i64");
+    }
+    if (ret_type_name == "float" || ret_type_name == "f32") {
+        return new StubRet(new StubRetKind.FloatRet(), "float");
+    }
+    if (ret_type_name == "double" || ret_type_name == "f64") {
+        return new StubRet(new StubRetKind.DoubleRet(), "double");
+    }
+    return new StubRet(new StubRetKind.ObjectRet(), "ptr");
+}
+
+// Pure helper (S2): emit the complete LLVM IR module for a caller-stub from a
+// structured StubSpec. No global return slots: reference/double/float returns
+// call the corresponding `@emperor_penguin_meta_register_*` host bridge and
+// return the 1-based MetaRegistry handle directly (C1).
+fun emit_stub_ir(spec: StubSpec, stub_name: string) -> string {
+    let needs_get_type: mut bool = false;
+    let needs_get_string: mut bool = false;
+    let needs_get_double: mut bool = false;
+    let needs_get_object: mut bool = false;
+    let needs_reg_type: mut bool = false;
+    let needs_reg_string: mut bool = false;
+    let needs_reg_double: mut bool = false;
+    let needs_reg_object: mut bool = false;
+
+    let sig_params: mut StringBuilder = new StringBuilder();
+    let call_args: mut StringBuilder = new StringBuilder();
+    let prelude: mut StringBuilder = new StringBuilder();
+
+    let pi: mut i64 = 0;
+    while (pi < cast<i64>(spec.parameters.size())) {
+        if (pi > 0) {
+            sig_params.append(", ");
+            call_args.append(", ");
+        }
+        let p: StubParam = spec.parameters.at(cast<u64>(pi)).some;
+        let idx_s: string = cast<string>(pi);
+        let val_s: string = cast<string>(p.value);
+        sig_params.append(p.llvm_type);
+        if (p.kind is StubParamKind.TypeHandle) {
+            needs_get_type = true;
+            prelude.append("  %bt" + idx_s + " = call ptr @emperor_penguin_meta_get_type(i64 " + val_s + ")\n");
+            call_args.append("ptr %bt" + idx_s);
+        } else if (p.kind is StubParamKind.StringHandle) {
+            needs_get_string = true;
+            prelude.append("  %str" + idx_s + " = call ptr @emperor_penguin_meta_get_string_value(i64 " + val_s + ")\n");
+            call_args.append("ptr %str" + idx_s);
+        } else if (p.kind is StubParamKind.DoubleHandle) {
+            needs_get_double = true;
+            prelude.append("  %dbl" + idx_s + " = call double @emperor_penguin_meta_get_double_value(i64 " + val_s + ")\n");
+            call_args.append("double %dbl" + idx_s);
+        } else if (p.kind is StubParamKind.FloatHandle) {
+            needs_get_double = true;
+            prelude.append("  %dbl" + idx_s + " = call double @emperor_penguin_meta_get_double_value(i64 " + val_s + ")\n");
+            prelude.append("  %flt" + idx_s + " = fptrunc double %dbl" + idx_s + " to float\n");
+            call_args.append("float %flt" + idx_s);
+        } else if (p.kind is StubParamKind.ObjectHandle) {
+            needs_get_object = true;
+            prelude.append("  %obj" + idx_s + " = call ptr @emperor_penguin_meta_get_object(i64 " + val_s + ")\n");
+            call_args.append("ptr %obj" + idx_s);
+        } else {
+            call_args.append(p.llvm_type + " " + val_s);
+        }
+        pi = pi + 1;
+    }
+
+    let body_tail: mut StringBuilder = new StringBuilder();
+    let call_args_s: string = call_args.to_string();
+    let rkind: StubRetKind = spec.ret.kind;
+    let rty: string = spec.ret.llvm_type;
+    if (rkind is StubRetKind.VoidRet) {
+        body_tail.append("  call void @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  ret i64 0\n");
+    } else if (rkind is StubRetKind.DirectI64) {
+        body_tail.append("  %r = call i64 @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  ret i64 %r\n");
+    } else if (rkind is StubRetKind.SignedInt) {
+        body_tail.append("  %r = call " + rty + " @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %r64 = sext " + rty + " %r to i64\n");
+        body_tail.append("  ret i64 %r64\n");
+    } else if (rkind is StubRetKind.UnsignedInt) {
+        body_tail.append("  %r = call " + rty + " @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %r64 = zext " + rty + " %r to i64\n");
+        body_tail.append("  ret i64 %r64\n");
+    } else if (rkind is StubRetKind.DoubleRet) {
+        needs_reg_double = true;
+        body_tail.append("  %r = call double @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %h = call i64 @emperor_penguin_meta_register_double(double %r)\n");
+        body_tail.append("  ret i64 %h\n");
+    } else if (rkind is StubRetKind.FloatRet) {
+        needs_reg_double = true;
+        body_tail.append("  %r = call float @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %rd = fpext float %r to double\n");
+        body_tail.append("  %h = call i64 @emperor_penguin_meta_register_double(double %rd)\n");
+        body_tail.append("  ret i64 %h\n");
+    } else if (rkind is StubRetKind.TypeRet) {
+        needs_reg_type = true;
+        body_tail.append("  %r = call ptr @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %h = call i64 @emperor_penguin_meta_register_type(ptr %r)\n");
+        body_tail.append("  ret i64 %h\n");
+    } else if (rkind is StubRetKind.StringRet) {
+        needs_reg_string = true;
+        body_tail.append("  %r = call ptr @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %h = call i64 @emperor_penguin_meta_register_string(ptr %r)\n");
+        body_tail.append("  ret i64 %h\n");
+    } else {
+        needs_reg_object = true;
+        body_tail.append("  %r = call ptr @" + spec.callee + "(" + call_args_s + ")\n");
+        body_tail.append("  %h = call i64 @emperor_penguin_meta_register_object(ptr %r)\n");
+        body_tail.append("  ret i64 %h\n");
+    }
+
+    let out: mut StringBuilder = new StringBuilder();
+    if (needs_get_type) { out.append("declare ptr @emperor_penguin_meta_get_type(i64)\n"); }
+    if (needs_get_string) { out.append("declare ptr @emperor_penguin_meta_get_string_value(i64)\n"); }
+    if (needs_get_double) { out.append("declare double @emperor_penguin_meta_get_double_value(i64)\n"); }
+    if (needs_get_object) { out.append("declare ptr @emperor_penguin_meta_get_object(i64)\n"); }
+    if (needs_reg_type) { out.append("declare i64 @emperor_penguin_meta_register_type(ptr)\n"); }
+    if (needs_reg_string) { out.append("declare i64 @emperor_penguin_meta_register_string(ptr)\n"); }
+    if (needs_reg_double) { out.append("declare i64 @emperor_penguin_meta_register_double(double)\n"); }
+    if (needs_reg_object) { out.append("declare i64 @emperor_penguin_meta_register_object(ptr)\n"); }
+    out.append("declare " + rty + " @" + spec.callee + "(" + sig_params.to_string() + ")\n");
+    out.append("define i64 @" + stub_name + "() {\n");
+    out.append(prelude.to_string());
+    out.append(body_tail.to_string());
+    out.append("}\n");
+    return out.to_string();
+}
+
+class MetaCallerStub {
+    // Back-reference to the owning engine (the src/llvm & src/bound pass-class
+    // collaborator pattern: `.none()`哑默认 + 构造函数 `.some(engine)` 赋值,
+    // 破除 MetaEngine <-> 本协作类的类环).
+    eng: !mut Option<mut MetaEngine> = new Option<mut MetaEngine>.none();
+
+    fun new(mut this, eng: mut MetaEngine) {
+        this.eng = new Option<mut MetaEngine>.some(eng);
+    }
+
+    // Sanitize a name for use as an LLVM IR symbol, mirroring
+    // LLVMEmitter.sanitize_name: '<', '>', ' ', ',', '.', '$' all become '_'.
+    fun meta_sanitize(this, name: string) -> string {
+        let out: mut StringBuilder = new StringBuilder();
+        let n: i64 = string_length(name);
+        let i: mut i64 = 0;
+        while (i < n) {
+            let ch: string = string_char_at(name, i);
+            if (ch == "." || ch == "<" || ch == ">" || ch == " " || ch == "," || ch == "$") {
+                out.append("_");
+            } else {
+                out.append(ch);
+            }
+            i = i + 1;
+        }
+        return out.to_string();
+    }
+
+    // Build a StubSpec from a BoundMetaFunctionDefinition and its baked i64
+    // call-site arguments.
+    fun build_stub_spec(this, bmf: BoundMetaFunctionDefinition, args: _utils.List<i64>) -> mut StubSpec {
+        let eng: mut MetaEngine = this.eng.some;
+        let callee: string = eng.jit_entry_symbol(bmf);
+        let ret_name: mut string = "";
+        if (bmf.return_type.is_some()) {
+            ret_name = bmf.return_type.some.name;
+        }
+        let spec: mut StubSpec = new StubSpec(callee, stub_ret_for_type(ret_name));
+        let n_params: i64 = cast<i64>(bmf.parameters.size());
+        let ai: mut i64 = 0;
+        while (ai < cast<i64>(args.size())) {
+            let pkind: mut string = "";
+            let pdecl: mut string = "";
+            if (ai < n_params) {
+                let mp: MetaParameter = bmf.parameters.at(cast<u64>(ai)).some;
+                pkind = mp.kind;
+                if (mp.param_type.is_some()) {
+                    pdecl = mp.param_type.some.name;
+                }
+            }
+            spec.parameters.push(stub_param_from_kind(pkind, pdecl, args.at(cast<u64>(ai)).some));
+            ai = ai + 1;
+        }
+        return spec;
+    }
+
+    // Invoke a JIT'd nullary stub under the owning engine/model host context
+    // stack frame (C3) and restored option_view_file (C1).
+    fun invoke_stub_ptr(mut this, stub_ptr: u64, bmf: BoundMetaFunctionDefinition) -> i64 {
+        let eng: mut MetaEngine = this.eng.some;
+        let saved_ovf: string = eng.option_view_file;
+        eng.option_view_file = bmf.location.filename;
+        if (eng.owner_model.is_some()) {
+            push_host_context(eng, eng.owner_model.some);
+        } else {
+            push_host_context_engine_only(eng);
+        }
+        let res: i64 = __builtin.penguin_jit_call_i64_0(stub_ptr);
+        pop_host_context();
+        eng.option_view_file = saved_ovf;
+        return res;
+    }
+
+    // Lazily JIT-compile `bmf` (keyed by canonical full_name, C2), build or
+    // reuse the memoized per-(full_name, args) caller-stub, and execute it.
+    // For type/string/double/object returns, the returned i64 is the 1-based
+    // MetaRegistry handle (C1).
+    fun call_meta_function_stub(mut this, bmf: BoundMetaFunctionDefinition, args: _utils.List<i64>) -> i64 {
+        let eng: mut MetaEngine = this.eng.some;
+        let canonical_key: string = bmf.full_name;
+        // Re-entrancy guard keyed by canonical full_name (C2): a #fun currently
+        // being JIT-compiled must not recursively compile itself, without
+        // blocking a distinct #fun in another namespace that happens to share
+        // the same short name.
+        let gi: mut i64 = 0;
+        while (gi < cast<i64>(eng.compiling_meta_names.size())) {
+            if (eng.compiling_meta_names.at(cast<u64>(gi)).some == canonical_key) {
+                return 0;
+            }
+            gi = gi + 1;
+        }
+        let fn_ptr: mut u64 = eng.find_ptr(canonical_key);
+        if (fn_ptr == 0) {
+            eng.compiling_meta_names.push(canonical_key);
+            let ok: bool = eng.compile_meta_function(bmf);
+            if (cast<i64>(eng.compiling_meta_names.size()) > 0) {
+                eng.compiling_meta_names.pop();
+            }
+            if (!ok) {
+                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + canonical_key + "'", 1);
+            }
+        }
+        let key: mut string = canonical_key + ":";
+        let ai: mut i64 = 0;
+        while (ai < cast<i64>(args.size())) {
+            if (ai > 0) { key = key + ","; }
+            key = key + cast<string>(args.at(cast<u64>(ai)).some);
+            ai = ai + 1;
+        }
+        let si: mut i64 = 0;
+        while (si < cast<i64>(eng.stub_keys.size())) {
+            if (eng.stub_keys.at(cast<u64>(si)).some == key) {
+                return this.invoke_stub_ptr(eng.stub_ptrs.at(cast<u64>(si)).some, bmf);
+            }
+            si = si + 1;
+        }
+        let idx: i64 = cast<i64>(eng.stub_keys.size());
+        let stub_name: string = "__stub_" + this.meta_sanitize(canonical_key) + "_" + cast<string>(idx);
+        let spec: mut StubSpec = this.build_stub_spec(bmf, args);
+        let stub_ir: string = emit_stub_ir(spec, stub_name);
+        let add_result: i32 = __builtin.penguin_jit_add_module(eng.jit_ctx, "stub_module_" + stub_name, stub_ir);
+        if (add_result != 0) {
+            let err: string = __builtin.penguin_jit_get_error();
+            __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_add_module('" + stub_name + "') failed: " + err, 1);
+        }
+        let stub_ptr: u64 = __builtin.penguin_jit_lookup(eng.jit_ctx, stub_name);
+        if (stub_ptr == 0) {
+            let err: string = __builtin.penguin_jit_get_error();
+            __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_lookup('" + stub_name + "') failed: " + err, 1);
+        }
+        eng.stub_keys.push(key);
+        eng.stub_ptrs.push(stub_ptr);
+        return this.invoke_stub_ptr(stub_ptr, bmf);
+    }
+}
+
+}

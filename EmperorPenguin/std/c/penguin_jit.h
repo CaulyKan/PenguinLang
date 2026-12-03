@@ -34,6 +34,16 @@ void _emperor_penguin_jit_destroy(penguin_jit_ctx_t ctx);
  * PenguinLang string (an adopt-copy: the underlying C buffer is transient). */
 _emperor_string* _emperor_penguin_jit_get_error(void);
 
+/* Load a shared library (.penguin-lib or native .so/.dll) into the JIT
+ * session and attach its symbols to MainJITDylib.
+ * Returns:
+ *   0  = freshly loaded into the host process and attached to this session
+ *   1  = library was already loaded in the host process (e.g. compiler's
+ *        DT_NEEDED, or previously loaded) and attached to this session
+ *  -1  = failure (call _emperor_penguin_jit_get_error() for details)
+ */
+int _emperor_penguin_jit_load_library(penguin_jit_ctx_t ctx, const _emperor_string* path);
+
 /* --- Trampolines for calling JIT-compiled functions with various signatures ---
  *
  * Each trampoline takes a raw function pointer (void*) as the first argument

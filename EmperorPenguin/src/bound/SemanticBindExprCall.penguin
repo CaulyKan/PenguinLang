@@ -842,7 +842,7 @@ class BindExprCall {
             if (expr.callee.some is Expression.identifier) {
                 let vid: IdentifierExpression = expr.callee.some.identifier;
                 if (cast<i64>(vid.value_generic_args.size()) > 0) {
-                    if (owner.model.some.bind_meta_calls_pass.find_meta_function(vid.name).is_some()) {
+                    if (owner.model.some.bind_meta_calls_pass.find_meta_function_in_scope(vid.name, scope).is_some()) {
                         let mc: mut MetaCallExpression = new MetaCallExpression();
                         mc.func_name = vid.name;
                         mc.location = new SourceLocation("", 0, 0);

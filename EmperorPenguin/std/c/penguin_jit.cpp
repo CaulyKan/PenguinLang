@@ -20,6 +20,20 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <sys/stat.h>
+#endif
 
 using namespace llvm;
 using namespace llvm::orc;
@@ -30,6 +44,7 @@ using namespace llvm::orc;
 
 struct penguin_jit_ctx_s {
   std::unique_ptr<LLJIT> jit;
+  std::unordered_set<std::string> loaded_libs;
 };
 
 /* Thread-local buffer for the last error message. */
@@ -84,6 +99,39 @@ penguin_jit_ctx_t _emperor_penguin_jit_create(void) {
   return ctx.release();
 }
 
+/* R6-2 (P2): return true iff `fname` belongs to the compiler/stdlib Penguin
+ * symbol namespaces that are safe to resolve against host-exported machine code
+ * when present in the process's dynamic symbol table. Restricting stripping to
+ * these prefixes (and explicitly excluding JIT entry/stub/init/trampoline names)
+ * guarantees we NEVER strip a user #fun whose bare name happens to match a
+ * libc symbol such as `time`, `log`, `abs`, `sin`, `div`, `free`, or `exit`. */
+static bool should_strip_host_symbol(StringRef fname) {
+  if (fname.starts_with("__meta_entry_") ||
+      fname.starts_with("__stub_") ||
+      fname.starts_with("__penguin_lib_init_") ||
+      fname.starts_with("__penguin_local_init_") ||
+      fname.starts_with("__specializing_") ||
+      fname.starts_with("_template_") ||
+      fname.starts_with("__unique_name_")) {
+    return false;
+  }
+  return fname.starts_with("emperor_") ||
+         fname.starts_with("_utils_") ||
+         fname.starts_with("__builtin_") ||
+         fname.starts_with("std_io_");
+}
+
+/* Probe whether `fname` is already exported by the host process (or an already
+ * loaded RTLD_GLOBAL library on POSIX), matching GetForCurrentProcess(). */
+static bool host_exports_symbol(const std::string &fname) {
+#ifdef _WIN32
+  HMODULE self = GetModuleHandleA(nullptr);
+  return self != nullptr && GetProcAddress(self, fname.c_str()) != nullptr;
+#else
+  return dlsym(RTLD_DEFAULT, fname.c_str()) != nullptr;
+#endif
+}
+
 int _emperor_penguin_jit_add_module(penguin_jit_ctx_t ctx,
                            const _emperor_string *name,
                            const _emperor_string *ir_text) {
@@ -110,15 +158,29 @@ int _emperor_penguin_jit_add_module(penguin_jit_ctx_t ctx,
     return 1;
   }
 
-  /* Each #fun is compiled as its own unit-B module that re-emits the whole
-   * stdlib (Option::is_some, string helpers, ...). Adding a second such module
-   * to the same JITDylib would otherwise error with "duplicate definition".
-   * Mark every definition weak so the JIT keeps the first definition and
-   * ignores the re-definitions; the (uniquely-named) #fun itself is unaffected. */
+  /* R6-2 (P2): Strip bodies of non-local compiler/stdlib functions that are
+   * already exported by the host process (converting them into external
+   * declarations resolved via DynamicLibrarySearchGenerator::GetForCurrentProcess)
+   * so ORC does not recompile ~98% of unit B from scratch on every compile.
+   *
+   * Remaining definitions are marked WeakAnyLinkage so adding multiple unit-B
+   * modules to the same JITDylib does not error with "duplicate definition".
+   * Globals are never stripped (R4 already manages lib globals as external). */
   for (auto &F : *M) {
-    if (!F.isDeclaration()) {
-      F.setLinkage(GlobalValue::WeakAnyLinkage);
+    if (F.isDeclaration()) {
+      continue;
     }
+    if (!F.hasLocalLinkage() && should_strip_host_symbol(F.getName())) {
+      std::string fname = F.getName().str();
+      if (host_exports_symbol(fname)) {
+        F.deleteBody();
+        F.setComdat(nullptr);
+        F.setPersonalityFn(nullptr);
+        F.setLinkage(GlobalValue::ExternalLinkage);
+        continue;
+      }
+    }
+    F.setLinkage(GlobalValue::WeakAnyLinkage);
   }
   for (auto &G : M->globals()) {
     if (!G.isDeclaration()) {
@@ -168,6 +230,115 @@ _emperor_string *_emperor_penguin_jit_get_error(void) {
    * c_str() hands out a pointer into that transient buffer — the caller gets
    * a stable GC-allocated PenguinLang string instead. */
   return _emperor_string_adopt_cstring(last_error.c_str());
+}
+
+int _emperor_penguin_jit_load_library(penguin_jit_ctx_t ctx,
+                                      const _emperor_string *path) {
+  if (!ctx) {
+    last_error = "penguin_jit_load_library: null context";
+    return -1;
+  }
+  if (!path || path->length <= 0) {
+    last_error = "penguin_jit_load_library: null or empty path";
+    return -1;
+  }
+
+  std::string resolved(path->data, (size_t)path->length);
+
+#ifdef _WIN32
+  /* If the caller passed a bare filename that exists in the current directory,
+   * prefix with ".\" so loading resolves the local file while leaving bare
+   * system DLL names untouched. */
+  if (resolved.find('/') == std::string::npos &&
+      resolved.find('\\') == std::string::npos &&
+      resolved.find(':') == std::string::npos) {
+    DWORD attr = GetFileAttributesA(resolved.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES &&
+        !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      resolved = ".\\" + resolved;
+    }
+  }
+
+  HMODULE existing = GetModuleHandleA(resolved.c_str());
+  bool already_loaded = (existing != nullptr) ||
+                        (ctx->loaded_libs.find(resolved) != ctx->loaded_libs.end());
+
+  if (ctx->loaded_libs.find(resolved) == ctx->loaded_libs.end()) {
+    JITDylib &JD = ctx->jit->getMainJITDylib();
+    char GlobalPrefix = ctx->jit->getDataLayout().getGlobalPrefix();
+    auto G = DynamicLibrarySearchGenerator::Load(resolved.c_str(), GlobalPrefix);
+    if (!G) {
+      last_error = "DynamicLibrarySearchGenerator::Load('" + resolved + "'): "
+                 + toString(G.takeError());
+      return -1;
+    }
+    JD.addGenerator(std::move(*G));
+    ctx->loaded_libs.insert(resolved);
+  }
+
+  return already_loaded ? 1 : 0;
+#else
+  /* If the caller passed a bare filename that exists in the current directory,
+   * prefix with "./" so dlopen loads the local file instead of searching
+   * LD_LIBRARY_PATH, while leaving bare system sonames (e.g. libm.so.6) intact. */
+  if (resolved.find('/') == std::string::npos) {
+    struct stat st;
+    if (stat(resolved.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) {
+      resolved = "./" + resolved;
+    }
+  }
+
+  void *existing = dlopen(resolved.c_str(), RTLD_NOLOAD | RTLD_NOW);
+  bool matched_by_soname = false;
+  if (existing == nullptr) {
+    /* Also probe by basename (SONAME): e.g. a released/bootstrap compiler
+     * links pass4.d/libemperorpenguin.penguin-lib (SONAME = basename) and then
+     * compiles pass5 against pass5.d/libemperorpenguin.penguin-lib (different
+     * inode, identical SONAME). Loading a second copy would clash with host
+     * globals and re-run lib init over live compiler state. */
+    size_t slash = resolved.rfind('/');
+    if (slash != std::string::npos && slash + 1 < resolved.size()) {
+      std::string base = resolved.substr(slash + 1);
+      existing = dlopen(base.c_str(), RTLD_NOLOAD | RTLD_NOW);
+      if (existing != nullptr) {
+        matched_by_soname = true;
+      }
+    }
+  }
+  if (existing != nullptr) {
+    dlclose(existing);
+  } else {
+    void *h = dlopen(resolved.c_str(), RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
+    if (!h) {
+      const char *err = dlerror();
+      last_error = "dlopen('" + resolved + "'): "
+                 + (err ? std::string(err) : std::string("unknown error"));
+      return -1;
+    }
+  }
+
+  if (matched_by_soname) {
+    /* Already resident in the host process's global symbol scope (DT_NEEDED
+     * or RTLD_GLOBAL); GetForCurrentProcess() already resolves its symbols. */
+    ctx->loaded_libs.insert(resolved);
+    return 1;
+  }
+
+  if (ctx->loaded_libs.find(resolved) == ctx->loaded_libs.end()) {
+    JITDylib &JD = ctx->jit->getMainJITDylib();
+    char GlobalPrefix = ctx->jit->getDataLayout().getGlobalPrefix();
+    auto G = DynamicLibrarySearchGenerator::Load(resolved.c_str(), GlobalPrefix);
+    if (!G) {
+      last_error = "DynamicLibrarySearchGenerator::Load('" + resolved + "'): "
+                 + toString(G.takeError());
+      return -1;
+    }
+    JD.addGenerator(std::move(*G));
+    ctx->loaded_libs.insert(resolved);
+  }
+
+  return existing != nullptr ? 1 : 0;
+#endif
 }
 
 /* ------------------------------------------------------------------ */

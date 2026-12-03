@@ -61,6 +61,13 @@ export class CompilerConfig {
     // is marked by the `export` keyword in its source (instances the lib's own
     // code instantiates are shipped); no --lib-export CLI flag.
     lib_paths: _utils.List<string> = new _utils.List<string>();
+    // R5: --meta-lib <path|soname> (repeatable) / meta-libs=[...] in .penguins:
+    // compile-time-only libraries for unit B (#fun JIT), NEVER linked into the
+    // final executable. Entries ending in .penguin-lib (or carrying a PENGUINLIB
+    // footer) load through load_lib_chain into unit B only; all other entries
+    // (native .so / .dll / .dylib / sonames like libm.so.6) load via
+    // penguin_jit_load_library in MetaSession.
+    meta_lib_paths: _utils.List<string> = new _utils.List<string>();
     // --enable-dl (default on) / --disable-dl: only a compiler built WITH
     // json/vector/hashmap loaded (pass3+) can build/consume .penguin-lib files.
     // Bootstrap pass1/pass2 build with --disable-dl.
@@ -263,7 +270,16 @@ export class CompilerConfig {
                 }
             } else if (string_length(arg) >= 11 && string_substring(arg, 0, 11) == "--meta-src=") {
                 this.meta_source_files.push(string_substring(arg, 11, string_length(arg) - 11));
-            }  else if (arg == "--lib" || arg == "-lib") {
+            } else if (arg == "--meta-lib" || arg == "-meta-lib") {
+                i = i + 1;
+                if (i < cast<i64>(args.size())) {
+                    this.meta_lib_paths.push(args.at(cast<u64>(i)).some);
+                }
+            } else if (string_length(arg) >= 11 && string_substring(arg, 0, 11) == "--meta-lib=") {
+                this.meta_lib_paths.push(string_substring(arg, 11, string_length(arg) - 11));
+            } else if (string_length(arg) >= 10 && string_substring(arg, 0, 10) == "-meta-lib=") {
+                this.meta_lib_paths.push(string_substring(arg, 10, string_length(arg) - 10));
+            } else if (arg == "--lib" || arg == "-lib") {
                 i = i + 1;
                 if (i < cast<i64>(args.size())) {
                     this.lib_paths.push(args.at(cast<u64>(i)).some);

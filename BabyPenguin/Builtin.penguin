@@ -25,6 +25,7 @@ namespace __builtin {
     extern fun penguin_jit_lookup(ctx: u64, name: string) -> u64;
     extern fun penguin_jit_destroy(ctx: u64);
     extern fun penguin_jit_get_error() -> string;
+    extern fun penguin_jit_load_library(ctx: u64, path: string) -> i32;
     extern fun penguin_jit_call_i64_0(fn: u64) -> i64;
     extern fun penguin_jit_call_i64_i64(fn: u64, a: i64) -> i64;
     extern fun penguin_jit_call_i64_i64_i64(fn: u64, a: i64, b: i64) -> i64;

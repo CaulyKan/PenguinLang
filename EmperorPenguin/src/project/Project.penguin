@@ -321,6 +321,9 @@ export class PenguinProject {
     // project dir); unlike sources there is NO default fallback: empty stays
     // empty, the list is exactly what unit B gets.
     meta_sources: _utils.List<string> = new _utils.List<string>();
+    // R5: meta-libs = ["codegen.penguin-lib", "libm.so.6", ...]: compile-time
+    // only libraries for unit B (#fun JIT), never linked into the final binary.
+    meta_libs: _utils.List<string> = new _utils.List<string>();
 
     fun new(mut this) {
 
@@ -328,6 +331,7 @@ export class PenguinProject {
         this.libs = new _utils.List<string>();
         this.flags = new _utils.List<string>();
         this.meta_sources = new _utils.List<string>();
+        this.meta_libs = new _utils.List<string>();
     }
 
     fun load(path: string) -> mut PenguinProject {
@@ -408,6 +412,15 @@ export class PenguinProject {
                 while (msi < cast<i64>(parsed.size())) {
                     this.meta_sources.push(parsed.at(cast<u64>(msi)).some);
                     msi = msi + 1;
+                }
+            }
+
+            if (key == "meta-libs" || key == "meta_libs") {
+                let parsed: _utils.List<string> = parse_string_array(value);
+                let mli: mut i64 = 0;
+                while (mli < cast<i64>(parsed.size())) {
+                    this.meta_libs.push(parsed.at(cast<u64>(mli)).some);
+                    mli = mli + 1;
                 }
             }
 

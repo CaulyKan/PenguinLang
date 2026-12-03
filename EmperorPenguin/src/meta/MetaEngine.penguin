@@ -2,14 +2,21 @@ namespace emperor {
 
 // MetaEngine — JIT compilation and execution engine for #fun meta functions.
 //
-// Phase 4a scope: top-level #fun with integer primitive parameters/returns.
+// Batch R1 (meta-engine refactor): the old 1,962-line monolith was split into
+// focused collaborator modules in this directory — MetaTypes (shared data),
+// MetaSession (JIT session mgmt), MetaFunSynth (#fun synthesis), MetaBodyRewrite
+// (#fun body meta-call rewrite), MetaUnitBuilder (unit-B assembly + nested
+// compile pipeline), MetaCallerStub (caller-stub IR) and MetaHostBridge (the
+// penguin_meta_* host responders + active channels). MetaEngine is now the thin
+// orchestrator: it owns the engine STATE (JIT handles, compiled/stub registries,
+// token/handle/AST registries, the option bridge) and delegates to the
+// collaborators, keeping every external method signature intact.
+//
 // Uses LLVM ORC JIT via the __builtin.penguin_jit_* C API (backed by libpenguin_jit,
 // linked via --enable-meta). These externs are declared in BabyPenguin/Builtin.penguin
 // (for BabyPenguin SemanticCompiler type-checking) and in core_builtin.penguin
 // (for EmperorPenguin compilation with full stdlib).
 //
-// Supports a seed set of trampoline signatures (i64->i64, i64,i64->i64)
-// for calling JIT-compiled code.
 // M4 mutability note: JIT/engine state — compiled_names/compiled_ptrs and
 // the stub registries fill via this.<field>.push(...) chains while seeds
 // and callbacks mutate engine scalars through immutable views; all
@@ -30,9 +37,9 @@ class MetaEngine {
     // File-scoped define view for #fun-internal queries (batch 2.1+2.3): the
     // engine keeps NO store of its own — has_option/get_option/set_option
     // bridge to the owning SemanticModel's unified store (owner_model), keyed
-    // by `option_view_file`. compile_meta_function and every call_meta_function_*
-    // entry set it to the #fun's DEFINING file (bmf.location.filename), so a
-    // #fun sees its own file's defines + the CLI seeds, never another file's.
+    // by `option_view_file`. compile_meta_function and call_meta_function_stub
+    // set it to the #fun's DEFINING file (bmf.location.filename), so a #fun
+    // sees its own file's defines + the CLI seeds, never another file's.
     option_view_file: string = "";
     host_type_registry: mut BoundTypeRegistry = new BoundTypeRegistry();
     global_scope: Option<mut BoundScope> = new Option<mut BoundScope>.none();
@@ -44,7 +51,7 @@ class MetaEngine {
     // calls other #funs by plain name; they must be present as regular functions).
     all_meta_function_defs: mut _utils.List<BoundMetaFunctionDefinition> = new _utils.List<BoundMetaFunctionDefinition>();
     // R1: back-reference to the owning SemanticModel, set by seed_meta_engine.
-    // MetaHost diagnostic responders (penguin_meta_error/warn/info) reach the
+    // MetaHostBridge diagnostic responders (penguin_meta_error/warn/info) reach the
     // active SemanticModel through active_meta.owner_model so a #fun can emit
     // compile-time diagnostics. Restored after the unit-B nested compile clobbers it.
     owner_model: mut Option<mut SemanticModel> = new Option<mut SemanticModel>.none();
@@ -57,35 +64,17 @@ class MetaEngine {
     type_token_keys: mut _utils.List<string> = new _utils.List<string>();
     type_token_values: mut _utils.List<u64> = new _utils.List<u64>();
     next_type_token: mut u64 = 0;
-    // String-value registry: compile-time string literals passed as #fun args are
-    // stored here under a 1-based token; the caller-stub materializes each via
-    // penguin_meta_get_string_value(token) -> ptr (like type tokens via get_type).
-    string_token_values: mut _utils.List<string> = new _utils.List<string>();
-    // Re-entrancy guard: names of #funs currently being JIT-compiled
-    // (call_meta_function_stub). Prevents a #specializing gate from recursively
-    // compiling itself while its own unit-B compilation specializes types.
+    // Unified 1-based value/handle registry (batch R2, S5 / C1): holds all
+    // string, double, returned BoundType, object (IReferenceType), AST
+    // expression, definition and definition_group values in ONE GC-traced
+    // List<MetaValue> (replaces the old parallel string/double/object/AST
+    // lists and global return channels).
+    registry: mut MetaRegistry = new MetaRegistry();
+    // Re-entrancy guard: canonical full_names of #funs currently being
+    // JIT-compiled (call_meta_function_stub, C2). Prevents a #specializing
+    // gate from recursively compiling itself while its own unit-B compilation
+    // specializes types.
     compiling_meta_names: mut _utils.List<string> = new _utils.List<string>();
-    // M6: double-value registry (mirrors string_token_values). A compile-time
-    // double literal passed as a #fun arg is stored here; the caller-stub calls
-    // penguin_meta_get_double_value(token) to materialize the live double.
-    double_token_values: mut _utils.List<f64> = new _utils.List<f64>();
-    // Object-handle registry (the handle bridge): objects crossing the meta
-    // boundary are registered here as LIVE references under a 1-based handle —
-    // never as raw addresses. The list is a GC-traced root (List<IReferenceType>
-    // over a native array with a REFARR refmap), so registered objects stay
-    // alive precisely, with no pin needed. penguin_meta_register_object /
-    // penguin_meta_get_object (MetaHost responders) are the two ends: the
-    // object-return caller-stub calls register_object(ptr) INSIDE the JIT so the
-    // reference never becomes an integer on the host side, and object args /
-    // #fun bodies resolve handles back through get_object.
-    object_values: mut _utils.List<__builtin.IReferenceType> = new _utils.List<__builtin.IReferenceType>();
-    // Phase 5c: AST registry. #create_expression / #create_definition parse a
-    // literal code fragment into a structured AST node and store it here under a
-    // 1-based token (shared counter, so tokens are globally unique). A #fun
-    // returns that token (as i64 via the i64 trampolines); the host resolves
-    // token -> node at the splice site and checks the kind matches the position
-    // (expression vs definition). See class AstToken below.
-    ast_tokens: mut _utils.List<AstToken> = new _utils.List<AstToken>();
     // #compiler() facade: the enclosing class's name while the 5a class-member
     // meta rewrite runs, read by the penguin_meta_get_current_scope responder.
     // Set (and save/restored) in SemanticModel.rewrite_meta_in_def_container.
@@ -95,94 +84,8 @@ class MetaEngine {
     // (each activated slot → bind the matching impl fragment into the specialized
     // class/enum). `emperor.penguin_meta_activate_impl(slot)` pushes here.
     specializing_active_slots: mut _utils.List<i64> = new _utils.List<i64>();
-
-    fun new(mut this) {
-    }
-
-    // Initialise the JIT session (lazy, first call to init).
-    // THROWS (catchable, sjlj) if JIT creation fails — never exit(1): the
-    // LSP server embeds this compiler and must survive documents that use
-    // #fun meta (its recompile() catches, publishes the failure as a
-    // diagnostic, and keeps the last error-free unit). Uncaught — the CLI —
-    // still ends in a nonzero error exit with the message on stderr.
-    fun init(mut this) {
-        if (this.jit_ctx == 0) {
-            this.jit_ctx = __builtin.penguin_jit_create();
-            if (this.jit_ctx == 0) {
-                let err: string = __builtin.penguin_jit_get_error();
-                __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_create failed: " + err, 1);
-            }
-        }
-    }
-
-    // Destroy the JIT session and release all LLJIT resources.
-    fun shutdown(mut this) {
-        if (this.jit_ctx != 0) {
-            __builtin.penguin_jit_destroy(this.jit_ctx);
-            this.jit_ctx = 0;
-        }
-    }
-
-    // Phase 6 v2: extern declarations injected into unit B (only). The reflection
-    // layer is now real-pointer reuse (unit B compiles the real emperor.BoundType,
-    // so t.fields() is a direct method call) — the only host-callback left is the
-    // token→pointer bridge `penguin_meta_get_type`, used by #typeof inside #fun
-    // bodies (so `t == #typeof(i32)` compares two live BoundType pointers). The
-    // caller-stub declares @emperor_penguin_meta_get_type itself for type args.
-    // NOT in core_builtin.penguin: that file is also compiled into the host,
-    // where an extern decl would suppress MetaHost.penguin's definition.
-    fun meta_extern_decls(this) -> string {
-        // Declared in namespace `emperor` (NOT __builtin) so the LLJMEmitter's
-        // extern convention maps them LITERAL to @emperor_penguin_meta_* — matching
-        // the host's MetaHost.penguin free functions (namespace emperor → emperor_*).
-        // (__builtin/_utils externs get the @_emperor_ C-runtime prefix, which would
-        // not match the PenguinLang host responders.)
-        return "namespace emperor {\n"
-            + "    extern fun penguin_meta_get_type(token: i64) -> BoundType;\n"
-            + "    extern fun penguin_meta_create_expression(code: string) -> i64;\n"
-            + "    extern fun penguin_meta_create_definition(code: string) -> i64;\n"
-            + "    extern fun penguin_meta_parse_arguments(code: string) -> i64;\n"
-            + "    extern fun penguin_meta_error(msg: string);\n"
-            + "    extern fun penguin_meta_warn(msg: string);\n"
-            + "    extern fun penguin_meta_info(msg: string);\n"
-            + "    extern fun penguin_meta_get_string_value(token: i64) -> string;\n"
-            + "    extern fun penguin_meta_get_double_value(token: i64) -> double;\n"
-            + "    extern fun penguin_meta_get_ast_expression(token: i64) -> emperor.Expression;\n"
-            + "    extern fun penguin_meta_set_option(key: string, value: string);\n"
-            + "    extern fun penguin_meta_get_option(key: string) -> string;\n"
-            + "    extern fun penguin_meta_has_option(key: string) -> bool;\n"
-            + "    extern fun penguin_meta_resolve_type(name: string) -> mut Option<mut BoundType>;\n"
-            + "    extern fun penguin_meta_resolve_symbol(name: string) -> mut Option<mut BoundSymbol>;\n"
-            + "    extern fun penguin_meta_has_type(name: string) -> bool;\n"
-            + "    extern fun penguin_meta_create_ast(code: string) -> i64;\n"
-            + "    extern fun penguin_meta_create_empty_ast() -> i64;\n"
-            + "    extern fun penguin_meta_create_function_ast(name: string, return_type: mut BoundType, body: string) -> i64;\n"
-            + "    extern fun penguin_meta_get_current_scope() -> BoundType;\n"
-            + "    extern fun penguin_meta_get_definition_kind(token: i64) -> string;\n"
-            + "    extern fun penguin_meta_activate_impl(slot: i64);\n"
-            // M1 (#template -> #fun desugar): the synthesized `_template_<name>`
-            // meta functions (one per #template class/enum/interface) call this
-            // responder, which the host (M3) turns into the actual specialized
-            // BoundType. Declared here so the bodies compile in unit B; the host
-            // responder is wired in M3.
-            + "    extern fun penguin_meta_specialize(name: string) -> BoundType;\n"
-            // Object bridge (handle-based): objects cross the meta boundary as
-            // 1-based handles into the engine's object_values registry (a
-            // GC-traced list of live references — no raw addresses, no pin).
-            // register_object stores a reference and returns its handle;
-            // get_object resolves a handle back to the IReferenceType, which
-            // the #fun body casts down to the concrete type. Implemented in
-            // MetaHost.penguin (plain registry lookup).
-            + "    extern fun penguin_meta_register_object(obj: __builtin.IReferenceType) -> i64;\n"
-            + "    extern fun penguin_meta_get_object(handle: i64) -> __builtin.IReferenceType;\n"
-            + "}\n";
-    }
-
-    // Phase 6 v2: the "base sources" compiled into unit B so a #fun sees the real
-    // emperor types (BoundType etc.) and can call their methods directly. Verified
-    // self-contained (~4271 lines: core_builtin + utils + bound type layer + AST
-    // type layer + ErrorCode). Weak-dedup in penguin_jit means re-emitted defs
-    // resolve to the host's strong exports (emperor_BoundType_fields, …).
+    // Phase 6 v2: the "base sources" flag + user inputs compiled into unit B so
+    // a #fun sees the real emperor types and can call ordinary user functions.
     // --meta-src / meta-sources: user SourceInputs the host compilation
     // lists EXPLICITLY for unit B (seeded by SemanticMetaRewrite) — what you
     // list is what unit B gets. The listed files must be meta-safe by
@@ -192,24 +95,40 @@ class MetaEngine {
     // The host compilation's --enable-coroutine state: forwarded to the unit
     // B compiler (included user sources may reference scheduler types).
     host_coroutine: bool = false;
+    // R4: loaded .penguin-lib state forwarded from the host compilation into
+    // unit B (sources, libmeta docs, shipped instances, deps-first .so paths &
+    // lib names, and whether direct libmeta injection is enabled).
+    meta_lib_sources: _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    meta_lib_docs: _utils.List<string> = new _utils.List<string>();
+    meta_lib_instances: _utils.List<string> = new _utils.List<string>();
+    meta_lib_so_paths: _utils.List<string> = new _utils.List<string>();
+    meta_lib_names: _utils.List<string> = new _utils.List<string>();
+    // R5: native shared libraries (.so/.dll/sonames) for JIT + auto-collected
+    // user `extern fun` declarations injected as `<meta_user_externs>`.
+    meta_native_libs: _utils.List<string> = new _utils.List<string>();
+    meta_user_externs: mut string = "";
+    meta_use_direct_libmeta: bool = true;
+    // R4: monotonic unit-B module sequence counter (used to produce unique
+    // `@__penguin_local_init_<tag>` names across modules in the same session).
+    jit_module_seq: mut i64 = 0;
 
-    fun base_meta_sources(this) -> mut _utils.List<SourceInput> {
-        let result: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
-        let paths: mut _utils.List<string> = base_meta_source_rel_paths();
-        let i: mut i64 = 0;
-        while (i < cast<i64>(paths.size())) {
-            let rel: string = paths.at(cast<u64>(i)).some;
-            // The display name is the BASENAME (historical shape: bound files
-            // appear as "BoundType.penguin", ast files as "AST.penguin").
-            let slash: i64 = base_meta_last_slash(rel);
-            let display: mut string = rel;
-            if (slash >= 0) {
-                display = string_substring(rel, slash + 1, string_length(rel) - slash - 1);
-            }
-            result.push(new SourceInput(display, read_compiler_source(rel)));
-            i = i + 1;
-        }
-        return result;
+    // ── Batch R1: collaborator instances (one concern each) ────────────────
+    // Back-references use the `!mut Option<mut MetaEngine>` pattern (matching
+    // the src/llvm/ and src/bound/ collaborator convention: a !mut field with
+    // a .none() default breaks the class field default-construction cycle),
+    // wired in new() below.
+    session: !mut Option<mut MetaSession> = new Option<mut MetaSession>.none();
+    fun_synth: !mut Option<mut MetaFunSynth> = new Option<mut MetaFunSynth>.none();
+    body_rewrite: !mut Option<mut MetaBodyRewrite> = new Option<mut MetaBodyRewrite>.none();
+    unit_builder: !mut Option<mut MetaUnitBuilder> = new Option<mut MetaUnitBuilder>.none();
+    caller_stub: !mut Option<mut MetaCallerStub> = new Option<mut MetaCallerStub>.none();
+
+    fun new(mut this) {
+        this.session = new Option<mut MetaSession>.some(new MetaSession(this));
+        this.fun_synth = new Option<mut MetaFunSynth>.some(new MetaFunSynth(this));
+        this.body_rewrite = new Option<mut MetaBodyRewrite>.some(new MetaBodyRewrite(this));
+        this.unit_builder = new Option<mut MetaUnitBuilder>.some(new MetaUnitBuilder(this));
+        this.caller_stub = new Option<mut MetaCallerStub>.some(new MetaCallerStub(this));
     }
 
     // -----------------------------------------------------------------
@@ -225,172 +144,8 @@ class MetaEngine {
     //   5. Look up the function by name and store its address internally
     //
     // Returns true on success, false on failure (errors are eprintln'd).
-    // On success, the function can be called via call_meta_function_*.
+    // On success, the function can be called via call_meta_function_stub.
     // -----------------------------------------------------------------
-    // req3+4: synthesize a #fun into a plain FunctionDefinition (the same transform
-    // as the primary synth in compile_meta_function) and return its source text.
-    // Used to include OTHER #funs into unit B so a #fun body can call them.
-    fun synthesize_meta_function_text(mut this, mf: BoundMetaFunctionDefinition) -> string {
-        return this.synthesize_meta_function_def(mf).build_text();
-    }
-
-    // Build the plain FunctionDefinition synthesized from a #fun (parameter /
-    // return-type substitutions + meta-call rewrite). Shared by the primary
-    // unit-B synthesis and the "every other #fun" include below — the latter
-    // also needs the def itself to emit a matching top-level forwarder when
-    // the #fun is namespace-wrapped.
-    fun synthesize_meta_function_def(mut this, mf: BoundMetaFunctionDefinition) -> mut FunctionDefinition {
-        let synth: mut FunctionDefinition = new FunctionDefinition(mf.name);
-        let pi: mut i64 = 0;
-        while (pi < cast<i64>(mf.parameters.size())) {
-            let mp: MetaParameter = mf.parameters.at(cast<u64>(pi)).some;
-            let p: mut Parameter = new Parameter(mp.name);
-            if (string_length(mp.kind) > 0) {
-                let ts: mut TypeSpecifier = new TypeSpecifier();
-                if (mp.kind == "type") {
-                    ts.name = "BoundType";
-                    ts.qualified_parts.push("emperor");
-                } else if (mp.kind == "ast") {
-                    ts.name = "i64";
-                } else if (mp.kind == "unstructured_ast") {
-                    ts.name = "string";
-                } else if (mp.param_type.is_some()) {
-                    // M6-step2 4c: use the DECLARED static type VERBATIM (i32 stays
-                    // i32 — kind "i64" is only the ABI hint; List<i64> for "object").
-                    // Copy name + qualified parts + generic args.
-                    ts.name = mp.param_type.some.name;
-                    let qi: mut i64 = 0;
-                    while (qi < cast<i64>(mp.param_type.some.qualified_parts.size())) {
-                        ts.qualified_parts.push(mp.param_type.some.qualified_parts.at(cast<u64>(qi)).some);
-                        qi = qi + 1;
-                    }
-                    let gi: mut i64 = 0;
-                    while (gi < cast<i64>(mp.param_type.some.generic_args.size())) {
-                        ts.generic_args.push(mp.param_type.some.generic_args.at(cast<u64>(gi)).some);
-                        gi = gi + 1;
-                    }
-                } else if (mp.kind == "object") {
-                    // No declared static type (e.g. a synthesized _template_X
-                    // param) — the body ignores params; type as i64.
-                    ts.name = "i64";
-                } else {
-                    ts.name = mp.kind;
-                }
-                p.type_spec = new Option<mut TypeSpecifier>.some(ts);
-            }
-            synth.parameters.push(p);
-            pi = pi + 1;
-        }
-        if (mf.return_type.is_some()) {
-            let rt: mut TypeSpecifier = mf.return_type.some;
-            if (rt.name == "type") {
-                let s: mut TypeSpecifier = new TypeSpecifier();
-                s.name = "BoundType";
-                s.qualified_parts.push("emperor");
-                synth.return_type = new Option<mut TypeSpecifier>.some(s);
-            } else if (rt.name == "ast") {
-                let s: mut TypeSpecifier = new TypeSpecifier();
-                s.name = "i64";
-                synth.return_type = new Option<mut TypeSpecifier>.some(s);
-            } else {
-                synth.return_type = mf.return_type;
-            }
-        } else {
-            synth.return_type = mf.return_type;
-        }
-        synth.body = mf.body;
-        if (synth.body.is_some()) {
-            synth.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
-        }
-        synth.location = mf.location.mutable_copy();
-        return synth;
-    }
-
-    // Wrap synthesized #fun text in its enclosing (dotted) namespace so the
-    // body resolves sibling user definitions; flat single-level wrap is enough
-    // for v1 (nested paths pass through verbatim — nested namespace syntax is
-    // accepted by the front-end).
-    fun wrap_in_namespace(this, ns: string, usings: _utils.List<string>, text: string) -> string {
-        if (string_length(ns) == 0) { return text; }
-        let head: mut StringBuilder = new StringBuilder();
-        head.append("namespace ");
-        head.append(ns);
-        head.append(" {\n");
-        let i: mut i64 = 0;
-        while (i < usings.size()) {
-            head.append("    using ");
-            head.append(usings.at(cast<u64>(i)).some);
-            head.append(";\n");
-            i = i + 1;
-        }
-        head.append(text);
-        head.append("\n}");
-        return head.to_string();
-    }
-
-    // The namespace wrap applies ONLY under --meta-src / meta-sources (the
-    // feature that needs sibling resolution inside the declaring namespace).
-    // Without the flag every #fun is synthesized at TOP LEVEL as before:
-    // namespaced #funs (e.g. std's json_deserializable_type) are called
-    // UNQUALIFIED from synthesized top-level trampolines, and wrapping them
-    // broke that resolution (pass2 bootstrap's __specializing_Option).
-    // Compiler-synthesized trampolines (_template_*, __specializing_*) are
-    // written for top-level synthesis and are never wrapped.
-    // `fun <name>(<params>) -> <ret> { return <ns>.<name>(<args>); }` —
-    // keeps the bare-name JIT lookup working for a namespace-wrapped #fun.
-    fun synthesize_top_level_forwarder(this, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
-        let sb: mut StringBuilder = new StringBuilder();
-        sb.append("fun ");
-        sb.append(bmf.name);
-        sb.append("(");
-        let pi: mut i64 = 0;
-        let argnames: mut StringBuilder = new StringBuilder();
-        while (pi < cast<i64>(synth.parameters.size())) {
-            let p: Parameter = synth.parameters.at(cast<u64>(pi)).some;
-            if (pi > 0) { sb.append(", "); argnames.append(", "); }
-            sb.append(p.name);
-            sb.append(": ");
-            if (p.type_spec.is_some()) {
-                let ts: mut TypeSpecifier = p.type_spec.some;
-                let qi: mut i64 = 0;
-                while (qi < cast<i64>(ts.qualified_parts.size())) {
-                    sb.append(ts.qualified_parts.at(cast<u64>(qi)).some);
-                    sb.append(".");
-                    qi = qi + 1;
-                }
-                sb.append(ts.name);
-                let gi: mut i64 = 0;
-                if (cast<i64>(ts.generic_args.size()) > 0) { sb.append("<"); }
-                while (gi < cast<i64>(ts.generic_args.size())) {
-                    if (gi > 0) { sb.append(", "); }
-                    sb.append(ts.generic_args.at(cast<u64>(gi)).some.build_text());
-                    gi = gi + 1;
-                }
-                if (cast<i64>(ts.generic_args.size()) > 0) { sb.append(">"); }
-            }
-            argnames.append(p.name);
-            pi = pi + 1;
-        }
-        sb.append(")");
-        let has_ret: bool = synth.return_type.is_some() && synth.return_type.some.name != "void";
-        if (synth.return_type.is_some() && synth.return_type.some.name != "void") {
-            sb.append(" -> ");
-            sb.append(synth.return_type.some.build_text());
-        }
-        sb.append(" { ");
-        if (has_ret) { sb.append("return "); }
-        sb.append(bmf.enclosing_ns + "." + bmf.name + "(" + argnames.to_string() + "); }");
-        return sb.to_string();
-    }
-
-    fun should_wrap_meta_fun(this, bmf: BoundMetaFunctionDefinition) -> bool {
-        if (!this.with_user_sources) { return false; }
-        if (string_length(bmf.enclosing_ns) == 0) { return false; }
-        if (string_starts_with(bmf.name, "_template_")) { return false; }
-        if (string_starts_with(bmf.name, "__specializing_")) { return false; }
-        return true;
-    }
-
     fun compile_meta_function(mut this, bmf: BoundMetaFunctionDefinition) -> bool {
         // Probe/create the JIT session BEFORE the (expensive) unit-B synthesis:
         // on a backend without a meta JIT (pass1 on the BabyPenguin VM) the
@@ -401,641 +156,123 @@ class MetaEngine {
         this.init();
         // The unit-B rewrite folds #defined reads and #define writes
         // against the #fun's DEFINING file's define view (file-scoped store).
+        let saved_ovf: string = this.option_view_file;
         this.option_view_file = bmf.location.filename;
         // ---- Step (a): synthesize a plain FunctionDefinition from bmf ----
-        let synth: mut FunctionDefinition = new FunctionDefinition(bmf.name);
-
-        // Convert each MetaParameter to a Parameter (the kind string becomes
-        // the type-specifier name; if kind is empty, the parameter is untyped).
-        let pi: mut i64 = 0;
-        while (pi < cast<i64>(bmf.parameters.size())) {
-            let mp: MetaParameter = bmf.parameters.at(cast<u64>(pi)).some;
-            let p: mut Parameter = new Parameter(mp.name);
-            if (string_length(mp.kind) > 0) {
-                let ts: mut TypeSpecifier = new TypeSpecifier();
-                if (mp.kind == "type") {
-                    // Phase 6 v2: `type` is the real emperor.BoundType (a reference).
-                    // Unit B compiles the bound types, so the #fun receives a live
-                    // BoundType pointer and can call t.fields()/methods()/variants()
-                    // directly (weak-dedup → host's emperor_BoundType_* exports).
-                    ts.name = "BoundType";
-                    ts.qualified_parts.push("emperor");
-                } else if (mp.kind == "ast") {
-                    ts.name = "i64";
-                } else if (mp.kind == "unstructured_ast") {
-                    ts.name = "string";
-                } else if (mp.param_type.is_some()) {
-                    // M6-step2 4c: use the DECLARED static type VERBATIM (i32 stays
-                    // i32 — kind "i64" is only the ABI hint; List<i64> for "object").
-                    // Copy name + qualified parts + generic args.
-                    ts.name = mp.param_type.some.name;
-                    let qi: mut i64 = 0;
-                    while (qi < cast<i64>(mp.param_type.some.qualified_parts.size())) {
-                        ts.qualified_parts.push(mp.param_type.some.qualified_parts.at(cast<u64>(qi)).some);
-                        qi = qi + 1;
-                    }
-                    let gi: mut i64 = 0;
-                    while (gi < cast<i64>(mp.param_type.some.generic_args.size())) {
-                        ts.generic_args.push(mp.param_type.some.generic_args.at(cast<u64>(gi)).some);
-                        gi = gi + 1;
-                    }
-                } else if (mp.kind == "object") {
-                    // No declared static type (e.g. a synthesized _template_X
-                    // param) — the body ignores params; type as i64.
-                    ts.name = "i64";
-                } else {
-                    ts.name = mp.kind;
-                }
-                p.type_spec = new Option<mut TypeSpecifier>.some(ts);
-            }
-            synth.parameters.push(p);
-            pi = pi + 1;
-        }
-
-        // Copy return type and body from the meta function definition.
-        // Substitute 'type'/'ast' return types to 'i64': unit B does not
-        // recognize them as PenguinLang types, and the opaque token (a small
-        // counter) fits in i64, so every meta call reuses the i64 trampolines.
-        if (let rt := bmf.return_type.some) {
-            if (rt.name == "type") {
-                // Phase 6 v2 Phase 5: `#fun -> type` returns the real
-                // emperor.BoundType (a reference). The caller-stub stores the
-                // returned pointer into the host global active_type_result and
-                // returns i64 0 to the arity-0 trampoline; the host reads it back.
-                let rt_sub: mut TypeSpecifier = new TypeSpecifier();
-                rt_sub.name = "BoundType";
-                rt_sub.qualified_parts.push("emperor");
-                synth.return_type = new Option<mut TypeSpecifier>.some(rt_sub);
-            } else if (rt.name == "ast") {
-                let rt_sub: mut TypeSpecifier = new TypeSpecifier();
-                rt_sub.name = "i64";
-                synth.return_type = new Option<mut TypeSpecifier>.some(rt_sub);
-            } else {
-                // Phase 5: string (and any other real type) returns as-is —
-                // the caller-stub stores a non-i64 return into the matching
-                // host global (active_string_result for string).
-                synth.return_type = bmf.return_type;
-            }
-        } else {
-            synth.return_type = bmf.return_type;
-        }
-        synth.body = bmf.body;
-        if (synth.body.is_some()) {
-            synth.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(synth.body.some));
-        }
-        synth.location = bmf.location.mutable_copy();
-
-        // ---- Step (b): build the unit B source text ----
-        // The synthesized #funs live at top level and call the base sources'
-        // helpers by bare name (e.g. arg_as_bound_type in `namespace emperor`).
-        // Unqualified lookup no longer scans all namespaces, so import emperor
-        // explicitly (like __builtin, it is always implicitly available; this
-        // using just makes its members visible to the synthesized top-level
-        // functions). A #fun declared inside a namespace is wrapped in that
-        // namespace so its body resolves the user's sibling functions (needed
-        // with --meta-src / meta-sources; harmless otherwise).
-        let unit_b_source: mut string = "using emperor;\n" + (if (this.should_wrap_meta_fun(bmf)) {
-            // Wrapped for sibling resolution — but the JIT lookup and the
-            // caller-stub ABI address the BARE top-level name, so also emit a
-            // top-level forwarder delegating to the namespaced definition.
-            this.wrap_in_namespace(bmf.enclosing_ns, bmf.file_usings, synth.build_text())
-                + "\n" + this.synthesize_top_level_forwarder(bmf, synth)
-        } else {
-            synth.build_text()
-        });
-        // req3+4: include every other #fun as a synthesized regular function so a
-        // #fun body can call it by plain name (e.g. a value-template #fun foo
-        // whose body calls #test — after rewrite_meta_calls_in_expr the body has
-        // a plain `test(...)` call, which resolves only if `test` is in unit B).
-        // A wrapped (namespaced) #fun also gets the bare-name TOP-LEVEL
-        // FORWARDER the primary path emits: top-level callers reach it by plain
-        // name too — the __specializing_* gate wrappers are never wrapped and
-        // call gate #funs like std's json_deserializable_type unqualified
-        // (without the forwarder, any Option<T>/Box<T> instantiation under
-        // --meta-src died with "Cannot resolve symbol" in unit B).
-        let oi: mut i64 = 0;
-        while (oi < cast<i64>(this.all_meta_function_defs.size())) {
-            let other: BoundMetaFunctionDefinition = this.all_meta_function_defs.at(cast<u64>(oi)).some;
-            if (other.name != bmf.name) {
-                let other_def: mut FunctionDefinition = this.synthesize_meta_function_def(other);
-                if (this.should_wrap_meta_fun(other)) {
-                    unit_b_source = unit_b_source + "\n" + this.wrap_in_namespace(other.enclosing_ns, other.file_usings, other_def.build_text())
-                        + "\n" + this.synthesize_top_level_forwarder(other, other_def);
-                } else {
-                    unit_b_source = unit_b_source + "\n" + other_def.build_text();
-                }
-            }
-            oi = oi + 1;
-        }
-
-        // Phase 6 v2: unit B sees the real emperor types (base_meta_sources:
-        // core_builtin + utils + bound type layer + AST type layer + ErrorCode),
-        // the token→ptr bridge extern, and the synthesized #fun.
-        let inputs: mut _utils.List<SourceInput> = this.base_meta_sources();
-        // --meta-src: append the explicitly listed user files (verbatim —
-        // they must be meta-safe by construction) so the #fun can call
-        // ordinary user functions.
-        if (this.with_user_sources) {
-            // Included user sources may use scheduler types (_ChanList,
-            // Event): give unit B the same stdlib the host loaded.
-            if (this.host_coroutine) {
-                inputs.push(new SourceInput("scheduler.penguin", read_compiler_source("EmperorPenguin/std/penguin/scheduler.penguin")));
-            }
-            let ui: mut i64 = 0;
-            while (ui < cast<i64>(this.user_inputs.size())) {
-                let uin: SourceInput = this.user_inputs.at(cast<u64>(ui)).some;
-                if (string_length(uin.source) > 0) {
-                    inputs.push(new SourceInput(uin.filename, uin.source));
-                }
-                ui = ui + 1;
-            }
-        }
-        inputs.push(new SourceInput("<meta_externs>", this.meta_extern_decls()));
-        if (string_length(this.meta_class_source) > 0) {
-            inputs.push(new SourceInput("<meta_classes>", this.meta_class_source));
-        }
-        // NOTE: std/penguin/uniquename.penguin (#specializing-injected
-        // IUniqueMangleName impls) is deliberately NOT in the unit-B base
-        // sources. Including it (even only for __unique_name_* trampoline
-        // compiles) currently SEGFAULTS in the JIT'd trampoline execution —
-        // the injected impl's cross-module interaction with the live object is
-        // still broken (see the MetaMangleObjectListArg sentinel). Until that
-        // is fixed, object args on generic std types fail with a clean
-        // E_UNSUPPORTED at the gate instead of crashing.
-        inputs.push(new SourceInput("<unit_b>", unit_b_source));
+        let synth: mut FunctionDefinition = this.synthesize_meta_function_def(bmf);
+        // ---- Step (b): build the unit B source text + input list ----
+        let ub: mut MetaUnitBuilder = this.unit_builder.some;
+        let unit_b_source: mut string = ub.build_unit_b_source(bmf, synth);
+        let inputs: mut _utils.List<SourceInput> = ub.build_unit_b_inputs(bmf, unit_b_source);
 
         if (this.verbose >= 1) {
-            __builtin.eprintln("[MetaEngine] Unit B source for '" + bmf.name + "': " + unit_b_source);
+            __builtin.eprintln("[MetaEngine] Unit B source for '" + bmf.full_name + "': " + unit_b_source);
         }
 
-        // ---- Step (c): compile unit B (parse → bind) ----
-        let compiler: mut EmperorPenguinCompiler = new EmperorPenguinCompiler();
-        compiler.verbose = this.verbose;
-        // Unit B is the compiler's own meta machinery: top-level helpers of the
-        // base sources (arg_as_bound_type etc.) are called by bare name from
-        // synthesized #funs — file namespaces would hide them.
-        compiler.top_level_in_global = true;
-        compiler.is_unit_b = true;
-        compiler.enable_coroutine = this.host_coroutine;
-        let unit_b: mut BoundCompilationUnit = compiler.compile_sources(inputs);
-
-        if (unit_b.has_errors()) {
-            __builtin.eprintln("MetaEngine ERROR: unit B compilation failed for '" + bmf.name + "':");
-            let ei: mut i64 = 0;
-            while (ei < cast<i64>(unit_b.errors.size())) {
-                let err: SemanticError = unit_b.errors.at(cast<u64>(ei)).some;
-                __builtin.eprintln("  " + err.message);
-                ei = ei + 1;
-            }
-            return false;
-        }
-
-        // ---- Step (d): IR generation and LLVM IR emission ----
-        let generator: mut IRGenerator = new IRGenerator();
-        generator.verbose = this.verbose;
-        let module: IRModule = generator.generate(unit_b);
-
-        let emitter: mut LLVMEmitter = new LLVMEmitter();
-        emitter.verbose = this.verbose;
-        let llvm_ir: string = emitter.lower(module, unit_b);
-
-        // Debug output: write the emitted LLVM IR to /tmp/unit_b.ll when
-        // verbose >= 2 so we can inspect what the JIT receives.
-        if (this.verbose >= 2) {
-            _utils.file_write_text("/tmp/unit_b.ll", llvm_ir);
-        }
-
-        // ---- Step (e): JIT compile the module and look up the function ----
-        this.init();
-        let module_name: string = "unit_b_" + bmf.name;
-        let add_result: i32 = __builtin.penguin_jit_add_module(this.jit_ctx, module_name, llvm_ir);
-        if (add_result != 0) {
-            let err: string = __builtin.penguin_jit_get_error();
-            __builtin.eprintln("MetaEngine ERROR: penguin_jit_add_module('" + module_name + "') failed: " + err);
-            return false;
-        }
-
-        let fn_ptr: u64 = __builtin.penguin_jit_lookup(this.jit_ctx, bmf.name);
-        if (fn_ptr == 0) {
-            let err: string = __builtin.penguin_jit_get_error();
-            __builtin.eprintln("MetaEngine ERROR: penguin_jit_lookup('" + bmf.name + "') failed: " + err);
-            return false;
-        }
-
-        // Store the pointer internally.
-        this.compiled_names.push(bmf.name);
-        this.compiled_ptrs.push(fn_ptr);
-
-        if (this.verbose >= 1) {
-            __builtin.eprintln("[MetaEngine] JIT compiled '" + bmf.name + "' -> ptr " + cast<string>(fn_ptr));
-        }
-        // Unit B was compiled above via a NESTED EmperorPenguinCompiler, whose own
-        // SemanticModel.seed_meta_engine called penguin_meta_set_active with ITS
-        // (empty) meta_engine — clobbering the global. Restore active_meta to this
-        // MetaEngine so the upcoming JIT invoke resolves tokens against the right
-        // registry (the one that assigned the call-site type tokens).
-        active_meta = this;
-        // R1: also restore active_model (the unit-B nested compile's seed_meta_engine
-        // clobbered it with unit B's SemanticModel). owner_model is the back-ref to
-        // unit A's model, set by seed_meta_engine.
-        if (this.owner_model.is_some()) {
-            penguin_meta_set_active_model(this.owner_model.some);
-        }
-        return true;
+        // ---- Steps (c)-(e): compile unit B, JIT it, register the pointer ----
+        let ok: bool = ub.compile_unit_b_and_register(bmf, inputs);
+        this.option_view_file = saved_ovf;
+        return ok;
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_i64_i64
-    //
-    // Calls a previously compiled #fun with signature (i64) -> i64.
-    // Lazily compiles the function if not already JIT-compiled.
-    // -----------------------------------------------------------------
-    // -----------------------------------------------------------------
-    // call_meta_function_i64_0
-    //
-    // Calls a previously compiled #fun with signature () -> i64 (used for
-    // arity-0 meta functions, e.g. a #fun returning a #create_expression /
-    // #create_definition token). Lazily compiles if not yet JIT-compiled.
-    // -----------------------------------------------------------------
-    fun call_meta_function_i64_0(mut this, bmf: BoundMetaFunctionDefinition) -> i64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_i64_0(ptr);
+    // ── Thin forwarders onto the collaborators (batch R1) ────────────────
+    // Every external method signature of the old monolith stays on MetaEngine;
+    // the bodies live with their concern now.
+
+    // Initialise the JIT session (lazy, first call to init) — MetaSession.
+    // THROWS (catchable, sjlj) if JIT creation fails — never exit(1): the
+    // LSP server embeds this compiler and must survive documents that use
+    // #fun meta (its recompile() catches, publishes the failure as a
+    // diagnostic, and keeps the last error-free unit). Uncaught — the CLI —
+    // still ends in a nonzero error exit with the message on stderr.
+    fun init(mut this) {
+        let s: mut MetaSession = this.session.some;
+        s.init();
     }
 
-    fun call_meta_function_i64_i64(mut this, bmf: BoundMetaFunctionDefinition, arg: i64) -> i64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_i64_i64(ptr, arg);
+    // Destroy the JIT session and release all LLJIT resources — MetaSession.
+    fun shutdown(mut this) {
+        let s: mut MetaSession = this.session.some;
+        s.shutdown();
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_i64_i64_i64
-    //
-    // Calls a previously compiled #fun with signature (i64, i64) -> i64.
-    // Lazily compiles the function if not already JIT-compiled.
-    // -----------------------------------------------------------------
-    fun call_meta_function_i64_i64_i64(mut this, bmf: BoundMetaFunctionDefinition, a: i64, b: i64) -> i64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_i64_i64_i64(ptr, a, b);
+    // Internal: look up a compiled function pointer by name (MetaSession).
+    // Returns 0 if not found (caller should compile first).
+    fun find_ptr(this, name: string) -> u64 {
+        return this.session.some.find_ptr(name);
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_i64_i64_i64_i64
-    //
-    // Calls a previously compiled #fun with signature (i64, i64, i64) -> i64
-    // (arity 3). Lazily compiles the function if not already JIT-compiled.
-    // -----------------------------------------------------------------
-    fun call_meta_function_i64_i64_i64_i64(mut this, bmf: BoundMetaFunctionDefinition, a: i64, b: i64, c: i64) -> i64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_i64_i64_i64_i64(ptr, a, b, c);
+    // Phase 6 v2: extern declarations injected into unit B (only) — the body
+    // lives on MetaUnitBuilder (the unit-B input concern). Kept as a forwarder:
+    // SemanticMetaSeed's fingerprint folds it and unit B compiles against it.
+    fun meta_extern_decls(this) -> string {
+        return this.unit_builder.some.meta_extern_decls();
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_ptr_ptr
-    //
-    // Calls a previously compiled #fun with signature (u64) -> u64.
-    // Used for meta functions whose parameters are 'type' or 'ast'
-    // (opaque pointers substituted to u64 during unit B compilation).
-    // Lazily compiles the function if not already JIT-compiled.
-    // -----------------------------------------------------------------
-    fun call_meta_function_ptr_ptr(mut this, bmf: BoundMetaFunctionDefinition, arg: u64) -> u64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_ptr_ptr(ptr, arg);
+    // The fixed base source set of unit B (MetaUnitBuilder).
+    fun base_meta_sources(this) -> mut _utils.List<SourceInput> {
+        return this.unit_builder.some.base_meta_sources();
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_ptr_ptr_ptr
-    //
-    // Calls a previously compiled #fun with signature (u64, u64) -> u64.
-    // Used for meta functions with two 'type'/'ast' parameters.
-    // Lazily compiles the function if not already JIT-compiled.
-    // -----------------------------------------------------------------
-    fun call_meta_function_ptr_ptr_ptr(mut this, bmf: BoundMetaFunctionDefinition, a: u64, b: u64) -> u64 {
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (cached calls skip compile_meta_function,
-        // so every call entry re-stamps the view).
-        this.option_view_file = bmf.location.filename;
-        let ptr: mut u64 = this.find_ptr(bmf.name);
-        if (ptr == 0) {
-            let ok: bool = this.compile_meta_function(bmf);
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-            ptr = this.find_ptr(bmf.name);
-        }
-        return __builtin.penguin_jit_call_ptr_ptr_ptr(ptr, a, b);
+    // req3+4: synthesize a #fun into a plain FunctionDefinition (MetaFunSynth).
+    fun synthesize_meta_function_text(mut this, mf: BoundMetaFunctionDefinition) -> string {
+        let fs: mut MetaFunSynth = this.fun_synth.some;
+        return fs.synthesize_meta_function_text(mf);
     }
 
-    // -----------------------------------------------------------------
-    // call_meta_function_stub
-    //
+    // Build the plain FunctionDefinition synthesized from a #fun (MetaFunSynth).
+    fun synthesize_meta_function_def(mut this, mf: BoundMetaFunctionDefinition) -> mut FunctionDefinition {
+        let fs: mut MetaFunSynth = this.fun_synth.some;
+        return fs.synthesize_meta_function_def(mf);
+    }
+
+    // Wrap synthesized #fun text in its enclosing (dotted) namespace (MetaFunSynth).
+    fun wrap_in_namespace(this, ns: string, usings: _utils.List<string>, text: string) -> string {
+        return this.fun_synth.some.wrap_in_namespace(ns, usings, text);
+    }
+
+    // Top-level bare-name forwarder for a namespace-wrapped #fun (MetaFunSynth).
+    fun synthesize_top_level_forwarder(this, bmf: BoundMetaFunctionDefinition, synth: mut FunctionDefinition) -> string {
+        return this.fun_synth.some.synthesize_top_level_forwarder(bmf, synth);
+    }
+
+    // Wrap namespaced #funs so same-named #funs in distinct namespaces stay
+    // isolated in unit B (MetaFunSynth).
+    fun should_wrap_meta_fun(this, bmf: BoundMetaFunctionDefinition) -> bool {
+        return this.fun_synth.some.should_wrap_meta_fun(bmf);
+    }
+
+    // Canonical collision-free LLVM/JIT entry symbol for `bmf` (MetaFunSynth).
+    fun jit_entry_symbol(this, bmf: BoundMetaFunctionDefinition) -> string {
+        return this.fun_synth.some.jit_entry_symbol(bmf);
+    }
+
+    // Pre-walk a #fun body's AST rewriting meta calls (MetaBodyRewrite).
+    fun rewrite_meta_calls_in_expr(mut this, expr: mut Expression) -> mut Expression {
+        let br: mut MetaBodyRewrite = this.body_rewrite.some;
+        return br.rewrite_meta_calls_in_expr(expr);
+    }
+
     // Phase 6 v2: calls a previously compiled #fun through a per-call-site
-    // caller-stub instead of a fixed-arity C trampoline. The arguments are
-    // baked into the stub as i64 constants; the stub calls the #fun under the
-    // full ABI and returns its i64 result, so the host only ever needs the
-    // arity-0 trampoline (penguin_jit_call_i64_0). Stubs are memoized per
-    // (function, argument tuple) so repeated calls reuse the same stub.
-    // Lazily compiles the #fun if not already JIT-compiled.
-    // -----------------------------------------------------------------
+    // caller-stub (MetaCallerStub).
     fun call_meta_function_stub(mut this, bmf: BoundMetaFunctionDefinition, args: _utils.List<i64>) -> i64 {
-        // Re-entrancy guard: a #fun that is CURRENTLY being JIT-compiled must
-        // not recursively compile itself. This happens when a #specializing
-        // gate (e.g. umangleable) fires while its own unit-B compilation is
-        // specializing types — the gate would otherwise recursively compile
-        // itself forever. Return 0 (the gate then evaluates false; the impl is
-        // simply not injected in that pass).
-        let gi: mut i64 = 0;
-        while (gi < cast<i64>(this.compiling_meta_names.size())) {
-            if (this.compiling_meta_names.at(cast<u64>(gi)).some == bmf.name) {
-                return 0;
-            }
-            gi = gi + 1;
-        }
-        // Route option reads/writes during this #fun's execution to its
-        // DEFINING file's define view (see call_meta_function_* above).
-        this.option_view_file = bmf.location.filename;
-        let fn_ptr: mut u64 = this.find_ptr(bmf.name);
-        if (fn_ptr == 0) {
-            this.compiling_meta_names.push(bmf.name);
-            let ok: bool = this.compile_meta_function(bmf);
-            // Pop the guard (always — compile failure exits below, but pop
-            // first so the error path stays clean).
-            if (cast<i64>(this.compiling_meta_names.size()) > 0) {
-                this.compiling_meta_names.pop();
-            }
-            if (!ok) {
-                __builtin.__throw_runtime_error("MetaEngine ERROR: compile_meta_function failed for '" + bmf.name + "'", 1);
-            }
-        }
-        let key: mut string = bmf.name + ":";
-        let ai: mut i64 = 0;
-        while (ai < cast<i64>(args.size())) {
-            if (ai > 0) { key = key + ","; }
-            key = key + cast<string>(args.at(cast<u64>(ai)).some);
-            ai = ai + 1;
-        }
-        let si: mut i64 = 0;
-        while (si < cast<i64>(this.stub_keys.size())) {
-            if (this.stub_keys.at(cast<u64>(si)).some == key) {
-                // The result of an object-kind return is a HANDLE into the
-                // object_values registry — the registry itself holds the live
-                // reference, so no pin is needed here.
-                return __builtin.penguin_jit_call_i64_0(this.stub_ptrs.at(cast<u64>(si)).some);
-            }
-            si = si + 1;
-        }
-        // The JIT'd #fun lives under "@" + sanitized name (ordinary identifiers
-        // sanitize to themselves; dotted/generic names get their specials replaced).
-        let mangled: string = this.meta_sanitize(bmf.name);
-        let idx: i64 = cast<i64>(this.stub_keys.size());
-        let stub_name: string = "__stub_" + mangled + "_" + cast<string>(idx);
-        // Phase 6 v2: for a `type` param the stub materializes the live BoundType
-        // pointer via the get_type bridge (the token is the baked i64 constant);
-        // other params (ast-token / i64 / bool) are baked directly as i64. The
-        // #fun's real signature is therefore a mix of ptr (type) and i64 (rest);
-        // LLVM emits the call under the full ABI. Return is i64 (type-return is
-        // deferred to a later phase; ast-token/i64/bool all fit in i64 here).
-        let n_params: i64 = cast<i64>(bmf.parameters.size());
-        let sig_params: mut string = "";
-        let prelude: mut string = "";
-        let call_args: mut string = "";
-        let needs_get_type: mut bool = false;
-        let needs_get_string: mut bool = false;
-        let needs_get_double: mut bool = false;
-        let needs_get_object: mut bool = false;
-        let ai2: mut i64 = 0;
-        while (ai2 < cast<i64>(args.size())) {
-            if (ai2 > 0) {
-                sig_params = sig_params + ", ";
-                call_args = call_args + ", ";
-            }
-            let param_kind: mut string = "";
-            if (ai2 < n_params) { param_kind = bmf.parameters.at(cast<u64>(ai2)).some.kind; }
-            let arg_val: string = cast<string>(args.at(cast<u64>(ai2)).some);
-            if (param_kind == "type") {
-                needs_get_type = true;
-                let bt_reg: string = "%bt" + cast<string>(ai2);
-                prelude = prelude + "  " + bt_reg + " = call ptr @emperor_penguin_meta_get_type(i64 " + arg_val + ") \n";
-                sig_params = sig_params + "ptr";
-                call_args = call_args + "ptr " + bt_reg;
-            } else if (param_kind == "string" || param_kind == "unstructured_ast") {
-                needs_get_string = true;
-                let bt_reg: string = "%bt" + cast<string>(ai2);
-                prelude = prelude + "  " + bt_reg + " = call ptr @emperor_penguin_meta_get_string_value(i64 " + arg_val + ") \n";
-                sig_params = sig_params + "ptr";
-                call_args = call_args + "ptr " + bt_reg;
-            } else if (param_kind == "bool") {
-                // bool maps to i8 in LLVM; the #fun's real param is i8 (not i64),
-                // so pass the baked 0/1 as i8 to match the callee's signature.
-                sig_params = sig_params + "i8";
-                call_args = call_args + "i8 " + arg_val;
-            } else if (param_kind == "double") {
-                // M6: the baked i64 is a double-registry token; materialize the live
-                // double via the host bridge (the #fun's real param is `double`).
-                needs_get_double = true;
-                let d_reg: string = "%dbl" + cast<string>(ai2);
-                prelude = prelude + "  " + d_reg + " = call double @emperor_penguin_meta_get_double_value(i64 " + arg_val + ") \n";
-                sig_params = sig_params + "double";
-                call_args = call_args + "double " + d_reg;
-            } else if (param_kind == "object") {
-                // Object-kind param: the baked i64 is a HANDLE into the
-                // object_values registry; the stub materializes the live
-                // reference through the MetaHost responder (the #fun's real
-                // param is the reference type = ptr in LLVM). The registry
-                // holds the reference as a GC root, so nothing to pin.
-                needs_get_object = true;
-                let o_reg: string = "%obj" + cast<string>(ai2);
-                prelude = prelude + "  " + o_reg + " = call ptr @emperor_penguin_meta_get_object(i64 " + arg_val + ") \n";
-                sig_params = sig_params + "ptr";
-                call_args = call_args + "ptr " + o_reg;
-            } else {
-                sig_params = sig_params + "i64";
-                call_args = call_args + "i64 " + arg_val;
-            }
-            ai2 = ai2 + 1;
-        }
-        let get_type_decl: mut string = "";
-        if (needs_get_type) {
-            get_type_decl = "declare ptr @emperor_penguin_meta_get_type(i64) \n";
-        }
-        if (needs_get_string) {
-            get_type_decl = get_type_decl + "declare ptr @emperor_penguin_meta_get_string_value(i64) \n";
-        }
-        if (needs_get_double) {
-            get_type_decl = get_type_decl + "declare double @emperor_penguin_meta_get_double_value(i64) \n";
-        }
-        if (needs_get_object) {
-            get_type_decl = get_type_decl + "declare ptr @emperor_penguin_meta_get_object(i64) \n";
-        }
-        // Phase 5: dispatch on the #fun's return kind. type/string return a real
-        // reference (ptr) — the stub stores it into the matching host global and
-        // returns i64 0. i64/ast/bool return the i64 directly (ast token resolved
-        // by the host via get_ast_expression).
-        let ret_kind: mut string = "";
-        if (bmf.return_type.is_some()) { ret_kind = bmf.return_type.some.name; }
-        let foo_ret: mut string = "i64";
-        let result_global: mut string = "";
-        let bool_ret: mut bool = false;
-        let double_ret: mut bool = false;
-        let object_ret: mut bool = false;
-        if (ret_kind == "type") {
-            foo_ret = "ptr";
-            result_global = "@emperor_active_type_result";
-        } else if (ret_kind == "string") {
-            foo_ret = "ptr";
-            result_global = "@emperor_active_string_result";
-        } else if (ret_kind == "bool") {
-            // bool maps to i8 in LLVM; the #fun's real return is i8, so widen the
-            // i8 result back to i64 for the arity-0 trampoline.
-            foo_ret = "i8";
-            bool_ret = true;
-        } else if (ret_kind == "double" || ret_kind == "f64" || ret_kind == "float" || ret_kind == "f32") {
-            // M6: the #fun returns a real double (return type may be spelled
-            // double/f64/float/f32); store it into the host global active_double_result
-            // (the arity-0 trampoline can't carry a double).
-            foo_ret = "double";
-            result_global = "@emperor_active_double_result";
-            double_ret = true;
-        } else if (string_length(ret_kind) > 0 && ret_kind != "ast"
-            && ret_kind != "i8" && ret_kind != "i16" && ret_kind != "i32" && ret_kind != "i64"
-            && ret_kind != "u8" && ret_kind != "u16" && ret_kind != "u32" && ret_kind != "u64"
-            && ret_kind != "char" && ret_kind != "void") {
-            // An OBJECT-typed return (e.g. -> List<i64>) — the callee returns a
-            // real reference (ptr). The stub hands it STRAIGHT to the
-            // register_object responder, so the reference is stored into the
-            // GC-tracked object_values registry before it ever becomes an
-            // integer: the arity-0 trampoline returns the HANDLE (i64), and the
-            // host wraps it as a value arg. Runtime-constant splicing of
-            // object returns stays unsupported (a compile-time object is
-            // meaningless in the generated program).
-            foo_ret = "ptr";
-            object_ret = true;
-            get_type_decl = get_type_decl + "declare i64 @emperor_penguin_meta_register_object(ptr) \n";
-        }
-        let global_decl: mut string = "";
-        let ret_line: mut string = "  ret i64 %r \n";
-        if (bool_ret) {
-            ret_line = "  %r64 = zext i8 %r to i64 \n  ret i64 %r64 \n";
-        } else if (object_ret) {
-            ret_line = "  %h = call i64 @emperor_penguin_meta_register_object(ptr %r) \n  ret i64 %h \n";
-        } else if (double_ret) {
-            global_decl = result_global + " = external global double \n";
-            ret_line = "  store double %r, ptr " + result_global + " \n  ret i64 0 \n";
-        } else if (string_length(result_global) > 0) {
-            global_decl = result_global + " = external global ptr \n";
-            ret_line = "  store ptr %r, ptr " + result_global + " \n  ret i64 0 \n";
-        }
-        let stub_ir: string = get_type_decl + global_decl
-            + "declare " + foo_ret + " @" + mangled + "(" + sig_params + ") \n"
-            + "define i64 @" + stub_name + "() { \n"
-            + prelude
-            + "  %r = call " + foo_ret + " @" + mangled + "(" + call_args + ") \n"
-            + ret_line
-            + "} \n";
-        let add_result: i32 = __builtin.penguin_jit_add_module(this.jit_ctx, "stub_module_" + stub_name, stub_ir);
-        if (add_result != 0) {
-            let err: string = __builtin.penguin_jit_get_error();
-            __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_add_module('" + stub_name + "') failed: " + err, 1);
-        }
-        let stub_ptr: u64 = __builtin.penguin_jit_lookup(this.jit_ctx, stub_name);
-        if (stub_ptr == 0) {
-            let err: string = __builtin.penguin_jit_get_error();
-            __builtin.__throw_runtime_error("MetaEngine ERROR: penguin_jit_lookup('" + stub_name + "') failed: " + err, 1);
-        }
-        this.stub_keys.push(key);
-        this.stub_ptrs.push(stub_ptr);
-        // An object-kind return is a HANDLE here (the stub registered the
-        // reference before returning it) — the registry holds the object alive.
-        return __builtin.penguin_jit_call_i64_0(stub_ptr);
+        let cs: mut MetaCallerStub = this.caller_stub.some;
+        return cs.call_meta_function_stub(bmf, args);
     }
 
     // Sanitize a name for use as an LLVM IR symbol, mirroring
-    // LLVMEmitter.sanitize_name: '<', '>', ' ', ',', '.' all become '_'
-    // (ordinary identifiers pass through unchanged).
+    // LLVMEmitter.sanitize_name (MetaCallerStub).
     fun meta_sanitize(this, name: string) -> string {
-        let out: mut StringBuilder = new StringBuilder();
-        let n: i64 = string_length(name);
-        let i: mut i64 = 0;
-        while (i < n) {
-            let ch: string = string_char_at(name, i);
-            // `$` is the mangle separator (M6): it must not reach unit-B source
-            // as-is (it is not a valid identifier char there until the Lexer
-            // accepts it), so fold it to "_" alongside the other specials.
-            if (ch == "." || ch == "<" || ch == ">" || ch == " " || ch == "," || ch == "$") {
-                out.append("_");
-            } else {
-                out.append(ch);
-            }
-            i = i + 1;
-        }
-        return out.to_string();
+        return this.caller_stub.some.meta_sanitize(name);
     }
 
-    // Internal: look up a compiled function pointer by name.
-    // Returns 0 if not found (caller should compile first).
-    fun find_ptr(this, name: string) -> u64 {
-        let i: mut i64 = 0;
-        while (i < cast<i64>(this.compiled_names.size())) {
-            if (this.compiled_names.at(cast<u64>(i)).some == name) {
-                return this.compiled_ptrs.at(cast<u64>(i)).some;
-            }
-            i = i + 1;
-        }
-        return 0;
+    fun strip_string_quotes(this, quoted: string) -> string {
+        return this.body_rewrite.some.strip_string_quotes(quoted);
+    }
+
+    // Resolve backslash escapes in a raw string-literal value (MetaBodyRewrite).
+    fun unescape_meta_string(this, s: string) -> string {
+        return this.body_rewrite.some.unescape_meta_string(s);
     }
 
     // -----------------------------------------------------------------
@@ -1064,43 +301,6 @@ class MetaEngine {
         // (meta_define_code_write takes `mut this`).
         let m: mut SemanticModel = this.owner_model.some;
         m.meta_define_code_write(this.option_view_file, key, value);
-    }
-
-    fun strip_string_quotes(this, quoted: string) -> string {
-        if (string_length(quoted) >= 2) { return string_substring(quoted, 1, string_length(quoted) - 2); }
-        return "";
-    }
-
-    // Resolve backslash escapes in a raw string-literal value. PenguinLang stores
-    // string_literal.value verbatim (with escapes intact), so a #create_expression
-    // / #create_definition fragment that embeds a string literal (e.g.
-    // "println(\"hi\")") would otherwise reach the Lexer as println(\"hi\") and
-    // fail to tokenize. Handles \" \\ \n \t; unknown escapes pass through.
-    fun unescape_meta_string(this, s: string) -> string {
-        let out: mut StringBuilder = new StringBuilder();
-        let n: i64 = string_length(s);
-        let i: mut i64 = 0;
-        while (i < n) {
-            let ch: string = string_char_at(s, i);
-            if (ch == "\\") {
-                if (i + 1 < n) {
-                    let nx: string = string_char_at(s, i + 1);
-                    if (nx == "\"") { out.append("\""); }
-                    else if (nx == "\\") { out.append("\\"); }
-                    else if (nx == "n") { out.append("\n"); }
-                    else if (nx == "t") { out.append("\t"); }
-                    else { out.append(ch); out.append(nx); }
-                    i = i + 2;
-                } else {
-                    out.append(ch);
-                    i = i + 1;
-                }
-            } else {
-                out.append(ch);
-                i = i + 1;
-            }
-        }
-        return out.to_string();
     }
 
     // Phase 4c2: #typeof wormhole — synthetic u64 token for resolved types.
@@ -1301,662 +501,66 @@ class MetaEngine {
         return new Option<mut BoundType>.none();
     }
 
-    // String-value registry: a compile-time string literal passed as a #fun arg
-    // is stored here; the caller-stub calls penguin_meta_get_string_value(token)
-    // to materialize the live string pointer.
+    // -----------------------------------------------------------------
+    // Unified MetaRegistry accessors (batch R2, S5 / C1).
+    // Every external helper signature stays intact while delegating to the
+    // single GC-traced `this.registry` (List<MetaValue>, 1-based handles).
+    // -----------------------------------------------------------------
     fun register_string_value(mut this, val: string) -> u64 {
-        this.string_token_values.push(val);
-        return cast<u64>(this.string_token_values.size());
+        return cast<u64>(this.registry.register_string(val));
     }
 
     fun get_string_value(this, token: u64) -> Option<string> {
-        if (token >= 1) {
-            if (token <= cast<u64>(this.string_token_values.size())) {
-                return new Option<string>.some(this.string_token_values.at(token - 1).some);
-            }
-        }
-        return new Option<string>.none();
+        return this.registry.get_string(cast<i64>(token));
     }
 
-    // M6: double-value registry accessor (mirrors get_string_value).
     fun register_double_value(mut this, val: f64) -> u64 {
-        this.double_token_values.push(val);
-        return cast<u64>(this.double_token_values.size());
+        return cast<u64>(this.registry.register_double(val));
     }
 
     fun get_double_value(this, token: u64) -> Option<f64> {
-        if (token >= 1) {
-            if (token <= cast<u64>(this.double_token_values.size())) {
-                return new Option<f64>.some(this.double_token_values.at(token - 1).some);
-            }
-        }
-        return new Option<f64>.none();
+        return this.registry.get_double(cast<i64>(token));
     }
 
-    // Object-handle registry accessors (the handle bridge). register_object_value
-    // stores the LIVE reference and returns its 1-based handle; the reference is
-    // kept alive by the list itself (GC-traced), so no pin is involved.
-    // get_object_value throws on an out-of-range handle — handles are only ever
-    // produced here, so an invalid one is a compiler bug or a forged value.
+    fun register_type_value(mut this, bt: mut BoundType) -> i64 {
+        return this.registry.register_type(bt);
+    }
+
+    fun get_registered_type(this, handle: i64) -> mut Option<mut BoundType> {
+        return this.registry.get_type(handle);
+    }
+
     fun register_object_value(mut this, obj: __builtin.IReferenceType) -> i64 {
-        this.object_values.push(obj);
-        return cast<i64>(this.object_values.size());
+        return this.registry.register_object(obj);
     }
 
     fun get_object_value(this, handle: i64) -> __builtin.IReferenceType {
-        if (handle >= 1) {
-            if (handle <= cast<i64>(this.object_values.size())) {
-                return this.object_values.at(cast<u64>(handle - 1)).some;
-            }
-        }
-        // Unreachable in practice (the throw is an sjlj jump); the trailing
-        // return only satisfies the return-path check.
-        __builtin.__throw_runtime_error("MetaEngine: invalid object handle " + cast<string>(handle), 1);
-        return this.object_values.at(cast<u64>(0)).some;
+        return this.registry.get_object(handle);
     }
 
-    // -----------------------------------------------------------------
-    // Phase 5c: AST token registry (single, kind-tagged).
-    //
-    // #create_expression / #create_definition store a parsed AST node here
-    // under a 1-based token; a #fun returns the token (as i64 via the i64
-    // trampolines) and the host resolves token -> node at the splice site.
-    // get_ast_expression / get_ast_definition return none when the stored kind
-    // does not match, so a position mismatch (e.g. a definition returned where
-    // an expression is expected) is detected instead of silently spliced wrong.
-    // -----------------------------------------------------------------
     fun register_ast_expression(mut this, expr: mut Expression) -> u64 {
-        let t: mut AstToken = new AstToken();
-        t.kind = "expression";
-        t.expr = new Option<mut Expression>.some(expr);
-        this.ast_tokens.push(t);
-        return cast<u64>(this.ast_tokens.size());
+        return cast<u64>(this.registry.register_ast_expression(expr));
     }
 
     fun get_ast_expression(this, token: u64) -> mut Option<mut Expression> {
-        if (token >= 1) {
-            if (token <= cast<u64>(this.ast_tokens.size())) {
-                let t: AstToken = this.ast_tokens.at(token - 1).some;
-                if (t.kind == "expression") {
-                    return t.expr;
-                }
-            }
-        }
-        return new Option<mut Expression>.none();
+        return this.registry.get_ast_expression(cast<i64>(token));
     }
 
     fun register_ast_definition(mut this, def: mut Definition) -> u64 {
-        let t: mut AstToken = new AstToken();
-        t.kind = "definition";
-        t.def = new Option<mut Definition>.some(def);
-        this.ast_tokens.push(t);
-        return cast<u64>(this.ast_tokens.size());
+        return cast<u64>(this.registry.register_ast_definition(def));
     }
 
     fun get_ast_definition(this, token: u64) -> mut Option<mut Definition> {
-        if (token >= 1) {
-            if (token <= cast<u64>(this.ast_tokens.size())) {
-                let t: AstToken = this.ast_tokens.at(token - 1).some;
-                if (t.kind == "definition") {
-                    return t.def;
-                }
-                // A multi-definition group used where a single definition is
-                // expected resolves to its FIRST element (the common case:
-                // a group whose later elements are the re-emitted originals).
-                if (t.kind == "definition_group") {
-                    if (cast<i64>(t.defs.size()) >= 1) {
-                        return new Option<mut Definition>.some(t.defs.at(cast<u64>(0)).some);
-                    }
-                }
-            }
-        }
-        return new Option<mut Definition>.none();
+        return this.registry.get_ast_definition(cast<i64>(token));
     }
 
-    // Multi-definition form: #create_definition parses a definition LIST
-    // (e.g. an annotation #fun returning "generated marker + re-emitted
-    // field") and registers all of it under one token; the def-position
-    // splice (try_splice_meta_fun_def) expands the whole group in order.
     fun register_ast_definition_group(mut this, defs: _utils.List<mut Definition>) -> u64 {
-        let t: mut AstToken = new AstToken();
-        t.kind = "definition_group";
-        let i: mut i64 = 0;
-        while (i < cast<i64>(defs.size())) {
-            t.defs.push(defs.at(cast<u64>(i)).some);
-            i = i + 1;
-        }
-        this.ast_tokens.push(t);
-        return cast<u64>(this.ast_tokens.size());
+        return cast<u64>(this.registry.register_ast_definition_group(defs));
     }
 
     fun get_ast_definition_list(this, token: u64) -> Option<_utils.List<mut Definition>> {
-        if (token >= 1) {
-            if (token <= cast<u64>(this.ast_tokens.size())) {
-                let t: AstToken = this.ast_tokens.at(token - 1).some;
-                if (t.kind == "definition_group") {
-                    return new Option<_utils.List<mut Definition>>.some(t.defs);
-                }
-                if (t.kind == "definition") {
-                    let single: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
-                    single.push(t.def.some);
-                    return new Option<_utils.List<mut Definition>>.some(single);
-                }
-            }
-        }
-        return new Option<_utils.List<mut Definition>>.none();
+        return this.registry.get_ast_definition_list(cast<i64>(token));
     }
-
-    // -----------------------------------------------------------------
-    // rewrite_meta_calls_in_expr
-    //
-    // Pre-walk an Expression AST, replacing #defined(K)/#define(K,V)
-    // MetaCallExpression nodes with resolved literals. Container expressions
-    // are rebuilt with rewritten children. Leaves (constant/identifier/
-    // string_literal/bool_literal/void_literal) pass through unchanged.
-    // -----------------------------------------------------------------
-    fun rewrite_meta_calls_in_expr(mut this, expr: mut Expression) -> mut Expression {
-        if (expr is Expression.meta_call) { return this.rewrite_meta_call_dispatch(expr.meta_call); }
-        if (expr is Expression.parenthesized) {
-            let e: mut ParenthesizedExpression = expr.parenthesized;
-            let r: mut ParenthesizedExpression = new ParenthesizedExpression();
-            if (e.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(e.inner.some)); }
-            return new Expression.parenthesized(r);
-        }
-        if (expr is Expression.binary) {
-            let b: mut BinaryExpression = expr.binary;
-            let r: mut BinaryExpression = new BinaryExpression();
-            let oi: mut i64 = 0;
-            while (oi < cast<i64>(b.operators.size())) { r.operators.push(b.operators.at(cast<u64>(oi)).some); oi = oi + 1; }
-            let ai: mut i64 = 0;
-            while (ai < cast<i64>(b.operands.size())) { r.operands.push(this.rewrite_meta_calls_in_expr(b.operands.at(cast<u64>(ai)).some)); ai = ai + 1; }
-            return new Expression.binary(r);
-        }
-        if (expr is Expression.unary) {
-            let u: mut UnaryExpression = expr.unary;
-            let r: mut UnaryExpression = new UnaryExpression();
-            r.operator_value = u.operator_value;
-            if (u.operand.is_some()) { r.operand = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(u.operand.some)); }
-            return new Expression.unary(r);
-        }
-        if (expr is Expression.member_access) {
-            let m: mut MemberAccessExpression = expr.member_access;
-            let r: mut MemberAccessExpression = new MemberAccessExpression();
-            if (m.base_expr.is_some()) { r.base_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(m.base_expr.some)); }
-            r.member_name = m.member_name;
-            let gi: mut i64 = 0;
-            while (gi < cast<i64>(m.generic_args.size())) { r.generic_args.push(m.generic_args.at(cast<u64>(gi)).some); gi = gi + 1; }
-            return new Expression.member_access(r);
-        }
-        if (expr is Expression.function_call) {
-            let f: mut FunctionCallExpression = expr.function_call;
-            // compiler() — the bare form (no `#`) used in #fun bodies → the real
-            // proxy object. `compiler().member(args)` parses as
-            // function_call(callee=member_access(base=function_call(compiler)));
-            // the recursion below rewrites the inner function_call(compiler) to
-            // new_expr, so the outer member_access becomes a plain method call on
-            // the unit-B CompilerContext class. (#compiler() with `#` is handled
-            // in rewrite_meta_call_dispatch.)
-            if (f.callee.is_some()) {
-                let callee: mut Expression = f.callee.some;
-                if (callee is Expression.identifier) {
-                    if (callee.identifier.name == "compiler") {
-                        if (cast<i64>(f.arguments.size()) == 0) {
-                            // Honor user shadowing: a user-defined `#fun compiler`
-                            // is synthesized into unit B under that name — don't
-                            // rewrite it to the builtin proxy.
-                            let shadowed: mut bool = false;
-                            let si: mut i64 = 0;
-                            while (si < cast<i64>(this.all_meta_function_defs.size())) {
-                                if (this.all_meta_function_defs.at(cast<u64>(si)).some.name == "compiler") { shadowed = true; }
-                                si = si + 1;
-                            }
-                            if (!shadowed) {
-                                let ne: mut NewExpression = new NewExpression();
-                                ne.type_name = "emperor.CompilerContext";
-                                return new Expression.new_expr(ne);
-                            }
-                        }
-                    }
-                }
-            }
-            let r: mut FunctionCallExpression = new FunctionCallExpression();
-            if (f.callee.is_some()) { r.callee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(f.callee.some)); }
-            let ai: mut i64 = 0;
-            while (ai < cast<i64>(f.arguments.size())) { r.arguments.push(this.rewrite_meta_calls_in_expr(f.arguments.at(cast<u64>(ai)).some)); ai = ai + 1; }
-            return new Expression.function_call(r);
-        }
-        if (expr is Expression.if_expr) {
-            let ie: mut IfExpression = expr.if_expr;
-            let r: mut IfExpression = new IfExpression();
-            if (ie.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.condition.some)); }
-            if (ie.then_block.is_some()) { r.then_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.then_block.some)); }
-            if (ie.else_block.is_some()) { r.else_block = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ie.else_block.some)); }
-            return new Expression.if_expr(r);
-        }
-        if (expr is Expression.while_expr) {
-            let we: mut WhileExpression = expr.while_expr;
-            let r: mut WhileExpression = new WhileExpression();
-            if (we.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.condition.some)); }
-            if (we.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.body.some)); }
-            return new Expression.while_expr(r);
-        }
-        if (expr is Expression.code_block) {
-            let cb: mut CodeBlockExpression = expr.code_block;
-            let r: mut CodeBlockExpression = new CodeBlockExpression();
-            let si: mut i64 = 0;
-            while (si < cast<i64>(cb.statements.size())) { r.statements.push(this.rewrite_meta_calls_in_stmt(cb.statements.at(cast<u64>(si)).some)); si = si + 1; }
-            if (cb.trailing_expr.is_some()) { r.trailing_expr = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cb.trailing_expr.some)); }
-            return new Expression.code_block(r);
-        }
-        if (expr is Expression.cast_expr) {
-            let ce: mut CastExpression = expr.cast_expr;
-            let r: mut CastExpression = new CastExpression();
-            r.type_name = ce.type_name;
-            if (ce.target_type.is_some()) { r.target_type = new Option<mut TypeSpecifier>.some(ce.target_type.some); }
-            r.location = ce.location.mutable_copy();
-            if (ce.inner.is_some()) { r.inner = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ce.inner.some)); }
-            return new Expression.cast_expr(r);
-        }
-        if (expr is Expression.new_expr) {
-            let ne: mut NewExpression = expr.new_expr;
-            let r: mut NewExpression = new NewExpression();
-            r.type_name = ne.type_name;
-            let gi: mut i64 = 0;
-            while (gi < cast<i64>(ne.generic_args.size())) { r.generic_args.push(ne.generic_args.at(cast<u64>(gi)).some); gi = gi + 1; }
-            let ai: mut i64 = 0;
-            while (ai < cast<i64>(ne.arguments.size())) { r.arguments.push(this.rewrite_meta_calls_in_expr(ne.arguments.at(cast<u64>(ai)).some)); ai = ai + 1; }
-            return new Expression.new_expr(r);
-        }
-        if (expr is Expression.lambda_expr) {
-            let le: mut LambdaFunctionExpression = expr.lambda_expr;
-            let r: mut LambdaFunctionExpression = new LambdaFunctionExpression();
-            let pi: mut i64 = 0;
-            while (pi < cast<i64>(le.parameters.size())) { r.parameters.push(le.parameters.at(cast<u64>(pi)).some); pi = pi + 1; }
-            if (le.return_type.is_some()) { r.return_type = new Option<mut TypeSpecifier>.some(le.return_type.some); }
-            r.is_async = le.is_async;
-            if (le.body.is_some()) { r.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(le.body.some)); }
-            return new Expression.lambda_expr(r);
-        }
-        if (expr is Expression.spawn_async) {
-            let sa: mut SpawnAsyncExpression = expr.spawn_async;
-            let r: mut SpawnAsyncExpression = new SpawnAsyncExpression();
-            if (sa.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(sa.expression.some)); }
-            return new Expression.spawn_async(r);
-        }
-        if (expr is Expression.wait_expr) {
-            let we: mut WaitExpression = expr.wait_expr;
-            let r: mut WaitExpression = new WaitExpression();
-            if (we.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(we.expression.some)); }
-            return new Expression.wait_expr(r);
-        }
-        if (expr is Expression.try_bind) {
-            let tb: mut TryBindExpression = expr.try_bind;
-            let r: mut TryBindExpression = new TryBindExpression();
-            r.variable_name = tb.variable_name;
-            if (tb.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(tb.type_spec.some); }
-            if (tb.rhs.is_some()) { r.rhs = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(tb.rhs.some)); }
-            r.location = tb.location.mutable_copy();
-            return new Expression.try_bind(r);
-        }
-        if (expr is Expression.match_expr) {
-            // The binding-time match rewrite (BindExprMatch) moves arm
-            // guards/bodies into synthesized if/try-bind chains LONG after
-            // this walk — a bare compiler() call (or #defined/#error/another
-            // #fun) inside an arm body must be rewritten HERE, while the
-            // tree is still a match. Without this case the arm subtrees fell
-            // through to the leaf passthrough unvisited and unit-B binding
-            // failed with "Cannot resolve symbol 'compiler'" (calls in plain
-            // if/else blocks worked because if_expr has a case above) — the
-            // MetaMatchArmCompilerSymbol sentinel.
-            let me: MatchExpression = expr.match_expr;
-            let r: mut MatchExpression = new MatchExpression();
-            r.location = me.location.mutable_copy();
-            if (me.scrutinee.is_some()) { r.scrutinee = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(me.scrutinee.some)); }
-            let ai: mut i64 = 0;
-            while (ai < cast<i64>(me.arms.size())) {
-                let arm: MatchArm = me.arms.at(cast<u64>(ai)).some;
-                let ra: mut MatchArm = new MatchArm();
-                ra.pattern = arm.pattern;
-                if (arm.guard.is_some()) { ra.guard = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.guard.some)); }
-                if (arm.body.is_some()) { ra.body = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(arm.body.some)); }
-                ra.location = arm.location.mutable_copy();
-                r.arms.push(ra);
-                ai = ai + 1;
-            }
-            return new Expression.match_expr(r);
-        }
-        // Leaves: pass through unchanged
-        return expr;
-    }
-
-    // -----------------------------------------------------------------
-    // rewrite_meta_call_dispatch
-    //
-    // Dispatch a MetaCallExpression by func_name. Handles:
-    //   #defined(K)         -> BoolLiteral(true|false)
-    //   #option(K)          -> RETIRED (batch 2.3) — passthrough, unit-A error
-    //   #define(K,V)        -> set_option(K,V); VoidLiteral (side effect)
-    //   #typeof / #compiler / unknown -> passthrough (unchanged)
-    // -----------------------------------------------------------------
-    fun rewrite_meta_call_dispatch(mut this, mc: mut MetaCallExpression) -> mut Expression {
-        // req3+4: a meta call to another user #fun, inside a #fun body — rewrite it
-        // to a plain function call so it resolves to the synthesized regular
-        // function in unit B (every user #fun is synthesized into unit B). This
-        // lets a value-template #fun call other #funs (#test(N) -> test(N)).
-        let umi: mut i64 = 0;
-        while (umi < cast<i64>(this.all_meta_function_defs.size())) {
-            if (this.all_meta_function_defs.at(cast<u64>(umi)).some.name == mc.func_name) {
-                let id: mut IdentifierExpression = new IdentifierExpression(mc.func_name);
-                let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                fc.callee = new Option<mut Expression>.some(new Expression.identifier(id));
-                let ai: mut i64 = 0;
-                while (ai < cast<i64>(mc.arguments.size())) {
-                    fc.arguments.push(this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(ai)).some));
-                    ai = ai + 1;
-                }
-                return new Expression.function_call(fc);
-            }
-            umi = umi + 1;
-        }
-        if (mc.func_name == "defined") {
-            if (cast<i64>(mc.arguments.size()) >= 1) {
-                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
-                if (arg is Expression.string_literal) {
-                    let key: string = this.strip_string_quotes(arg.string_literal.value);
-                    let bl: mut BoolLiteralExpression = new BoolLiteralExpression();
-                    if (this.has_option(key)) { bl.value = "true"; } else { bl.value = "false"; }
-                    return new Expression.bool_literal(bl);
-                }
-            }
-            return new Expression.meta_call(mc);
-        }
-        // #option(K) — RETIRED (batch 2.3, redesign §3): the global option
-        // table is gone, replaced by the file-scoped #define store + bare-name
-        // condition reads. No unit-B fold here: the meta call passes through
-        // unchanged and the unit-A bind reports the unknown # call.
-        if (mc.func_name == "define") {
-            if (cast<i64>(mc.arguments.size()) >= 2) {
-                let arg_k: mut Expression = mc.arguments.at(cast<u64>(0)).some;
-                let arg_v: mut Expression = mc.arguments.at(cast<u64>(1)).some;
-                if (arg_k is Expression.string_literal) {
-                    if (arg_v is Expression.string_literal) {
-                        let key: string = this.strip_string_quotes(arg_k.string_literal.value);
-                        let val: string = this.strip_string_quotes(arg_v.string_literal.value);
-                        this.set_option(key, val);
-                        let vl: mut VoidLiteralExpression = new VoidLiteralExpression();
-                        vl.value = "";
-                        return new Expression.void_literal(vl);
-                    }
-                }
-            }
-            return new Expression.meta_call(mc);
-        }
-        // R1: #error(msg) / #warn(msg) / #info(msg) — rewrite to a host-callback
-        // call that routes to the active SemanticModel's report_error/warning/info.
-        if (mc.func_name == "error" || mc.func_name == "warn" || mc.func_name == "info") {
-            if (cast<i64>(mc.arguments.size()) >= 1) {
-                let host_name: string = "penguin_meta_" + mc.func_name;
-                let rewritten_arg: mut Expression = this.rewrite_meta_calls_in_expr(mc.arguments.at(cast<u64>(0)).some);
-                let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
-                let ma: mut MemberAccessExpression = new MemberAccessExpression();
-                ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
-                ma.member_name = host_name;
-                let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
-                fc.arguments.push(rewritten_arg);
-                return new Expression.function_call(fc);
-            }
-            return new Expression.meta_call(mc);
-        }
-        // #typeof(T) — Phase 6 v2: resolve T to a compile-time token, then emit a
-        // call to the token→pointer bridge __builtin.penguin_meta_get_type so the
-        // #fun receives the LIVE BoundType pointer (not an opaque token). This makes
-        // `t == #typeof(i32)` a reference comparison between two interned pointers.
-        // (Reflection itself is now real-reuse: t.fields()/methods()/variants() are
-        // direct method calls on the real emperor.BoundType — no per-op host callback.)
-        if (mc.func_name == "typeof") {
-            if (cast<i64>(mc.arguments.size()) >= 1) {
-                let arg: mut Expression = mc.arguments.at(cast<u64>(0)).some;
-                if (arg is Expression.identifier) {
-                    let type_name: string = arg.identifier.name;
-                    let bt_opt: Option<mut BoundType> = this.resolve_type_by_name(type_name);
-                    if (bt_opt.is_some()) {
-                        let token: u64 = this.get_or_assign_type_token(type_name);
-                        // emperor.penguin_meta_get_type(<token>)  -> BoundType
-                        let token_ce: mut ConstantExpression = new ConstantExpression(cast<string>(cast<i64>(token)));
-                        let base_id: mut IdentifierExpression = new IdentifierExpression("emperor");
-                        let ma: mut MemberAccessExpression = new MemberAccessExpression();
-                        ma.base_expr = new Option<mut Expression>.some(new Expression.identifier(base_id));
-                        ma.member_name = "penguin_meta_get_type";
-                        let fc: mut FunctionCallExpression = new FunctionCallExpression();
-                        fc.callee = new Option<mut Expression>.some(new Expression.member_access(ma));
-                        fc.arguments.push(new Expression.constant(token_ce));
-                        return new Expression.function_call(fc);
-                    }
-                    if (this.verbose >= 1) { __builtin.eprintln("[MetaEngine] #typeof: type '" + type_name + "' not resolved; passthrough"); }
-                }
-            }
-            return new Expression.meta_call(mc);
-        }
-        // #compiler() — return a real CompilerContext proxy. Unit B compiles
-        // meta_runtime.penguin (base_meta_sources), so `compiler().member(args)`
-        // becomes member_access(base=new emperor.CompilerContext(), member), which
-        // binds as a method call on the class; each method forwards to an
-        // emperor.penguin_meta_* host responder. `let c = compiler()` works
-        // (stateless instance). Must stay after the user-#fun probe loop above so a
-        // user-defined `#fun compiler` still shadows the builtin.
-        if (mc.func_name == "compiler") {
-            if (cast<i64>(mc.arguments.size()) == 0) {
-                let ne: mut NewExpression = new NewExpression();
-                ne.type_name = "emperor.CompilerContext";
-                return new Expression.new_expr(ne);
-            }
-            return new Expression.meta_call(mc);  // arity != 0: leave for the unit-A diagnostic
-        }
-        // unknown -> passthrough
-        return new Expression.meta_call(mc);
-    }
-
-    // -----------------------------------------------------------------
-    // rewrite_meta_calls_in_stmt
-    //
-    // Pre-walk a Statement AST, rewriting Expression-bearing sub-nodes.
-    // Meta control statements (#if/#while/#for/#break/#continue) and
-    // plain continue pass through unchanged.
-    // -----------------------------------------------------------------
-    fun rewrite_meta_calls_in_stmt(mut this, stmt: mut Statement) -> mut Statement {
-        if (stmt is Statement.expression) {
-            let es: mut ExpressionStatement = stmt.expression;
-            let r: mut ExpressionStatement = new ExpressionStatement();
-            if (es.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(es.expression.some)); }
-            r.location = es.location.mutable_copy();
-            return new Statement.expression(r);
-        }
-        if (stmt is Statement.block_expr) {
-            let bs: mut BlockExpressionStatement = stmt.block_expr;
-            let r: mut BlockExpressionStatement = new BlockExpressionStatement();
-            if (bs.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.expression.some)); }
-            r.location = bs.location.mutable_copy();
-            return new Statement.block_expr(r);
-        }
-        if (stmt is Statement.assignment) {
-            let as: mut AssignmentStatement = stmt.assignment;
-            let r: mut AssignmentStatement = new AssignmentStatement();
-            if (as.target.is_some()) { r.target = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.target.some)); }
-            r.operator_value = as.operator_value;
-            if (as.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(as.value.some)); }
-            r.location = as.location.mutable_copy();
-            return new Statement.assignment(r);
-        }
-        if (stmt is Statement.if_stmt) {
-            let ifs: mut IfStatement = stmt.if_stmt;
-            let r: mut IfStatement = new IfStatement();
-            r.location = ifs.location.mutable_copy();
-            if (ifs.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ifs.condition.some)); }
-            if (ifs.then_statement.is_some()) { r.then_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.then_statement.some)); }
-            if (ifs.else_statement.is_some()) { r.else_statement = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ifs.else_statement.some)); }
-            return new Statement.if_stmt(r);
-        }
-        if (stmt is Statement.while_stmt) {
-            let ws: mut WhileStatement = stmt.while_stmt;
-            let r: mut WhileStatement = new WhileStatement();
-            r.location = ws.location.mutable_copy();
-            if (ws.condition.is_some()) { r.condition = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ws.condition.some)); }
-            if (ws.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ws.body.some)); }
-            return new Statement.while_stmt(r);
-        }
-        if (stmt is Statement.for_stmt) {
-            let fs: mut ForStatement = stmt.for_stmt;
-            let r: mut ForStatement = new ForStatement();
-            r.variable_name = fs.variable_name;
-            r.variable_type = fs.variable_type;
-            r.is_mutable = fs.is_mutable;
-            r.location = fs.location.mutable_copy();
-            if (fs.iterable.is_some()) { r.iterable = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(fs.iterable.some)); }
-            if (fs.body.is_some()) { r.body = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(fs.body.some)); }
-            return new Statement.for_stmt(r);
-        }
-        if (stmt is Statement.return_stmt) {
-            let rs: mut ReturnStatement = stmt.return_stmt;
-            let r: mut ReturnStatement = new ReturnStatement();
-            r.location = rs.location.mutable_copy();
-            if (rs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(rs.value.some)); }
-            return new Statement.return_stmt(r);
-        }
-        if (stmt is Statement.break_stmt) {
-            let bs: mut BreakStatement = stmt.break_stmt;
-            let r: mut BreakStatement = new BreakStatement();
-            r.location = bs.location.mutable_copy();
-            if (bs.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(bs.value.some)); }
-            return new Statement.break_stmt(r);
-        }
-        if (stmt is Statement.let_decl) {
-            let ld: mut LetDeclarationStatement = stmt.let_decl;
-            let r: mut LetDeclarationStatement = new LetDeclarationStatement();
-            r.is_mutable = ld.is_mutable;
-            r.variable_name = ld.variable_name;
-            r.variable_type = ld.variable_type;
-            if (ld.type_spec.is_some()) { r.type_spec = new Option<mut TypeSpecifier>.some(ld.type_spec.some); }
-            r.location = ld.location.mutable_copy();
-            if (ld.initializer.is_some()) { r.initializer = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ld.initializer.some)); }
-            return new Statement.let_decl(r);
-        }
-        if (stmt is Statement.connect_stmt) {
-            let cs: mut ConnectStatement = stmt.connect_stmt;
-            let r: mut ConnectStatement = new ConnectStatement();
-            r.location = cs.location.mutable_copy();
-            if (cs.source.is_some()) { r.source = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.source.some)); }
-            if (cs.sink.is_some()) { r.sink = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(cs.sink.some)); }
-            return new Statement.connect_stmt(r);
-        }
-        if (stmt is Statement.try_stmt) {
-            let ts: mut TryStatement = stmt.try_stmt;
-            let r: mut TryStatement = new TryStatement();
-            r.location = ts.location.mutable_copy();
-            r.catch_var_name = ts.catch_var_name;
-            if (ts.catch_type_spec.is_some()) { r.catch_type_spec = new Option<mut TypeSpecifier>.some(ts.catch_type_spec.some); }
-            if (ts.try_block.is_some()) { r.try_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.try_block.some)); }
-            if (ts.catch_block.is_some()) { r.catch_block = new Option<mut Statement>.some(this.rewrite_meta_calls_in_stmt(ts.catch_block.some)); }
-            return new Statement.try_stmt(r);
-        }
-        if (stmt is Statement.yield_stmt) {
-            let ys: mut YieldStatement = stmt.yield_stmt;
-            let r: mut YieldStatement = new YieldStatement();
-            r.location = ys.location.mutable_copy();
-            if (ys.value.is_some()) { r.value = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ys.value.some)); }
-            return new Statement.yield_stmt(r);
-        }
-        if (stmt is Statement.signal_stmt) {
-            let ss: mut SignalStatement = stmt.signal_stmt;
-            let r: mut SignalStatement = new SignalStatement();
-            r.location = ss.location.mutable_copy();
-            if (ss.expression.is_some()) { r.expression = new Option<mut Expression>.some(this.rewrite_meta_calls_in_expr(ss.expression.some)); }
-            return new Statement.signal_stmt(r);
-        }
-        // Meta control statements and continue_stmt: passthrough
-        return stmt;
-    }
-}
-
-// Phase 5c: a kind-tagged slot in MetaEngine's AST registry. Exactly one of
-// expr / def is some, identified by kind ("expression" | "definition" |
-// "definition_group" — the last carries `defs`, the whole list a multi-
-// definition #create_definition registered). The shared registry gives
-// globally-unique tokens so a splice-position mismatch is detectable (the
-// kind check fails) rather than silently wrong.
-class AstToken {
-    kind: mut string = "";
-    expr: mut Option<mut Expression> = new Option<mut Expression>.none();
-    def: mut Option<mut Definition> = new Option<mut Definition>.none();
-    defs: mut _utils.List<mut Definition> = new _utils.List<mut Definition>();
-}
-
-// Batch 5 (whole-seed memo, redesign §7): the FIXED base source set of unit B
-// as exe-relative paths, in compile order. SHARED by MetaEngine.base_meta_sources
-// (the actual unit-B inputs) and the seed-fingerprint computation in
-// SemanticMetaRewrite — one list, so the fingerprint can never drift from what
-// unit B actually compiles (a missing file here = a missing fingerprint
-// component = a stale seed).
-fun base_meta_source_rel_paths() -> mut _utils.List<string> {
-    let paths: mut _utils.List<string> = new _utils.List<string>();
-    paths.push("EmperorPenguin/std/penguin/core_builtin.penguin");
-    paths.push("EmperorPenguin/src/utils.penguin");
-    // #compiler() facade: ICompiler + CompilerContext, unit-B only (never in
-    // EmperorPenguinPass1.penguins), so its emperor.penguin_meta_* extern calls
-    // resolve against the <meta_externs> injected in compile_meta_function.
-    paths.push("EmperorPenguin/src/meta/meta_runtime.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundType.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundDefinition.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundSymbol.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundScope.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundExpression.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundStatement.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundTypeRegistry.penguin");
-    paths.push("EmperorPenguin/src/bound/BoundCompilationUnit.penguin");
-    paths.push("EmperorPenguin/src/ast/AST.penguin");
-    paths.push("EmperorPenguin/src/ast/Token.penguin");
-    paths.push("EmperorPenguin/src/ast/SourceLocation.penguin");
-    paths.push("EmperorPenguin/src/project/ErrorCode.penguin");
-    return paths;
-}
-
-// Index of the last '/' in a path (-1 when none) — basename extraction for
-// base_meta_sources' display names.
-fun base_meta_last_slash(rel: string) -> i64 {
-    let i: mut i64 = string_length(rel) - 1;
-    while (i >= 0) {
-        if (string_char_at(rel, i) == "/") { return i; }
-        i = i - 1;
-    }
-    return -1;
-}
-
-// Locate one of the compiler's own source files for unit B. The historical
-// read was cwd-relative, which only worked when the process ran from the
-// repo root (the Makefile bootstrap; the test runner also spawns compilers
-// with a repo-root cwd, masking this) — an editor-launched LSP server, or
-// any deployed compiler invoked from a foreign folder, failed unit B with
-// unresolved BoundType/Expression. Resolution order: cwd first (repo-root
-// invocations), then beside the executable and an upward walk from it
-// (deployed trees ship EmperorPenguin/ next to the binary). "" when not
-// found (unit B then reports the unresolved types as compile errors).
-fun read_compiler_source(rel: string) -> string {
-    if (_utils.file_exists(rel)) {
-        return _utils.file_read_text(rel);
-    }
-    let dir: mut string = compiler_exe_dir();
-    let hops: mut i64 = 0;
-    while (hops < 12) {
-        let cand: string = dir + "/" + rel;
-        if (_utils.file_exists(cand)) {
-            return _utils.file_read_text(cand);
-        }
-        let parent: string = get_parent_dir(dir);
-        if (parent == "" || parent == "." || parent == dir) { break; }
-        dir = parent;
-        hops = hops + 1;
-    }
-    return "";
 }
 
 }

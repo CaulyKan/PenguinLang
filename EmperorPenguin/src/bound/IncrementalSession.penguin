@@ -621,6 +621,14 @@ class IncrementalSession {
     cli_define_values: mut _utils.List<string> = new _utils.List<string>();
     lib_instances: mut _utils.List<string> = new _utils.List<string>();
     prebuilt_lib_metas: mut _utils.List<string> = new _utils.List<string>();
+    // R4: loaded .penguin-lib state forwarded to unit B.
+    meta_lib_sources: mut _utils.List<SourceInput> = new _utils.List<SourceInput>();
+    meta_lib_docs: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_instances: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_so_paths: mut _utils.List<string> = new _utils.List<string>();
+    meta_lib_names: mut _utils.List<string> = new _utils.List<string>();
+    meta_native_libs: mut _utils.List<string> = new _utils.List<string>();
+    meta_use_direct_libmeta: bool = true;
 
     // input ledger (built by the first compile; file order is the order of
     // the FIRST inputs list — didChange never reorders)
@@ -628,6 +636,7 @@ class IncrementalSession {
     input_sources: mut _utils.List<string> = new _utils.List<string>();
     input_is_lib: mut _utils.List<bool> = new _utils.List<bool>();
     input_is_decl_slot: mut _utils.List<bool> = new _utils.List<bool>();
+    input_lib_name: mut _utils.List<string> = new _utils.List<string>();
     // per-input post-parse AST defs of the CURRENT state (null entry = not
     // parsed yet in this session — every entry is filled after a compile)
     input_ast_cache: mut _utils.List<_utils.List<mut Definition>> = new _utils.List<_utils.List<mut Definition>>();
@@ -802,6 +811,7 @@ class IncrementalSession {
             let si: mut SourceInput = new SourceInput(this.input_files.at(cast<u64>(i)).some, src);
             si.is_lib = this.input_is_lib.at(cast<u64>(i)).some;
             si.is_lib_decl_slot = this.input_is_decl_slot.at(cast<u64>(i)).some;
+            si.lib_name = this.input_lib_name.at(cast<u64>(i)).some;
             // Bugfix #4 (batch 5 handover): META-BEARING FILES NEVER REPLAY
             // from the parse cache. The cache slot holds references into the
             // very AST objects the prepass splices IN PLACE — for a
@@ -860,6 +870,13 @@ class IncrementalSession {
             compiler.prebuilt_lib_metas.push(this.prebuilt_lib_metas.at(cast<u64>(mi)).some);
             mi = mi + 1;
         }
+        compiler.meta_lib_sources = this.meta_lib_sources;
+        compiler.meta_lib_docs = this.meta_lib_docs;
+        compiler.meta_lib_instances = this.meta_lib_instances;
+        compiler.meta_lib_so_paths = this.meta_lib_so_paths;
+        compiler.meta_lib_names = this.meta_lib_names;
+        compiler.meta_native_libs = this.meta_native_libs;
+        compiler.meta_use_direct_libmeta = this.meta_use_direct_libmeta;
         let t_pipeline: mut i64 = 0;
         if (this.timing_enabled) { t_inputs = __builtin.now_ms() - t_total; }
         let result: mut BoundCompilationUnit = compiler.compile_sources(inputs);
@@ -949,6 +966,7 @@ class IncrementalSession {
         this.input_sources = new _utils.List<string>();
         this.input_is_lib = new _utils.List<bool>();
         this.input_is_decl_slot = new _utils.List<bool>();
+        this.input_lib_name = new _utils.List<string>();
         this.input_ast_cache = new _utils.List<_utils.List<mut Definition>>();
         let i: mut i64 = 0;
         while (i < cast<i64>(inputs.size())) {
@@ -957,6 +975,7 @@ class IncrementalSession {
             this.input_sources.push(si.source);
             this.input_is_lib.push(si.is_lib);
             this.input_is_decl_slot.push(si.is_lib_decl_slot);
+            this.input_lib_name.push(si.lib_name);
             this.input_ast_cache.push(new _utils.List<mut Definition>());
             i = i + 1;
         }
